@@ -20,6 +20,7 @@
 | `creator publish` 自动入库的笔记 `xsec_token` 为空，`track --all` 对它必然失败 | `refresh_tracked_notes` 遇到空 token 先调 `resolve_note_token_from_html`（计入限流/预算、461/471 停机）解析后再拉取并把 token 回写库内；mock 端到端覆盖发布→`track --all` | 发布→追踪闭环 | 
 | `track --all` 每次全量刷新，刚采样过的笔记也会重复请求浪费预算；`collect` 归档缺人类可读文档 | `track --all --stale-hours N` 按最新样本时间过滤并返回 `skipped_fresh`；`collect` 每篇额外输出 `note.md`（标题/作者/链接/互动/话题/正文/媒体，便于入 Obsidian）；CLI 端到端覆盖 | 省预算 + 归档可读 |
 | `scripts/install.sh` 解压后按 `$tmp/xhsctl` 安装，但 release.yml 打包目录是 `xhsctl-<target>/xhsctl`，安装必然失败；且不校验 `.sha256` | 安装脚本改为定位 `xhsctl-<target>/xhsctl`（兼容旧包根目录）、下载并校验 `.sha256`（`shasum`/`sha256sum` 自动选择）、支持 `XHSCTL_DOWNLOAD_BASE` 镜像基址（本地 HTTP 镜像端到端验证）、release 构建加 `--locked` | 安装脚本可用且校验完整性 |
+| CLI 缺少 shell 补全，命令多、上手靠手敲 | 引入 `clap_complete` 并新增 `xhsctl completions bash|zsh|fish|powershell|elvish`（直接写 stdout，不包 JSON 信封，便于重定向）；端到端测试覆盖脚本特征与非法 shell 退出 2 | 终端补全可用 |
 | 选题库有 plan_date 但没有日历视图，运营无法按周查看待发与逾期 | 新增 `xhsctl-core::calendar`（UTC 日期/天数互转，闰年与非法日期校验单测）；`topic calendar [--days 30] [--as-of YYYY-MM-DD] [--md file]` 输出按日期分组 + 逾期未完成 + Markdown，表格同步渲染；MCP 同步新增 `xhs_topic_calendar`；端到端测试覆盖 | 内容日历可直接用于选题会 |
 | 复盘只有当前窗口增量，无法判断增长加速还是减速 | `analytics::previous_comparison` 对比上一等长窗口互动增量并给出变化；`report` 每行新增 `previous`，HTML 新增“较上期”列，XLSX Notes 新增 `previous_engagement`/`delta_change` 列；单测与端到端断言 | 复盘可看趋势变化 |
 | `collect user/search` 对每条结果都拉一次笔记详情，大批量采集耗时且消耗预算 | 新增 `--no-detail` 快速模式：跳过逐条详情请求，直接用列表条目归档（info.json/detail.txt/note.md/CSV/XLSX 一致），与 `--with-media` 互斥；mock 端到端断言无 `/feed` 请求 | 批量导出更快更省预算 |

@@ -80,6 +80,7 @@ xhsctl im inbox --limit 20                          # 私信未读会话 + 待�
 | 通知 / 私信 / 直播 | `notify unread|mentions|likes|connections|inbox`、`im chats|history|unread|following|inbox`、`live categories|square|room|listen` |
 | 下载去水印 | `xhsctl download <url> --out dir` |
 | 审计 / 风控 | `xhsctl audit list`、`risk status|verify|clear` |
+| 终端体验 | `xhsctl completions bash|zsh|fish|powershell|elvish` 输出补全脚本（直接写 stdout） |
 | MCP | `xhsctl mcp`（stdio）、`xhsctl mcp --http 127.0.0.1:8765`（非回环需 `--token`） |
 
 所有命令支持 `--format auto|json|table`（`auto`：终端表格、管道 JSON 信封

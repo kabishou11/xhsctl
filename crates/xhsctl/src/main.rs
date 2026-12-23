@@ -10,7 +10,7 @@ use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 use serde_json::{Value, json};
 
 use xhsctl_core::analytics::{assign_ranks, note_report, previous_comparison, render_report_html};
@@ -852,6 +852,12 @@ enum Command {
     },
     /// 自检
     Doctor,
+    /// 输出 shell 补全脚本（bash / zsh / fish / powershell / elvish）
+    Completions {
+        /// Shell 名称
+        #[arg(value_parser = ["bash", "zsh", "fish", "powershell", "elvish"])]
+        shell: String,
+    },
     /// MCP 服务（stdio，或 --http 启动 Streamable HTTP）
     Mcp {
         /// 用 Streamable HTTP 监听（如 127.0.0.1:8765）；缺省 stdio
@@ -1012,6 +1018,20 @@ enum Command {
     },
 }
 
+fn generate_completions(shell_name: &str) -> Result<String, CtlError> {
+    let shell = shell_name.parse::<clap_complete::Shell>().map_err(|_| {
+        CtlError::new(
+            ErrorKind::Usage,
+            format!("不支持的 shell: {shell_name}（可用 bash / zsh / fish / powershell / elvish）"),
+        )
+    })?;
+    let mut command = Cli::command();
+    let mut buffer = Vec::new();
+    clap_complete::generate(shell, &mut command, "xhsctl", &mut buffer);
+    String::from_utf8(buffer)
+        .map_err(|err| CtlError::new(ErrorKind::Failure, format!("生成补全脚本失败: {err}")))
+}
+
 fn main() {
     let cli = Cli::parse();
     let _ = SIGN_FORMAT.set(cli.sign_format.clone());
@@ -1021,6 +1041,17 @@ fn main() {
         _ => !std::io::stdout().is_terminal(),
     };
     let format = cli.format.clone();
+    // 补全脚本直接写 stdout（不包 JSON 信封），便于重定向到 shell 配置
+    if let Command::Completions { shell } = &cli.command {
+        match generate_completions(shell) {
+            Ok(script) => print!("{script}"),
+            Err(err) => {
+                eprintln!("错误: {}", err.message());
+                std::process::exit(i32::from(err.exit_code().code()));
+            }
+        }
+        return;
+    }
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -1480,6 +1511,10 @@ async fn run(cli: Cli) -> Result<(Value, Value), CtlError> {
         } => cmd_user(&url, notes, likes, collects, limit).await,
         Command::Feed { category, limit } => cmd_feed(&category, limit).await,
         Command::Doctor => cmd_doctor(),
+        Command::Completions { shell } => {
+            let _ = generate_completions(&shell)?;
+            Ok((json!({"shell": shell}), json!({})))
+        }
         Command::Mcp {
             action: Some(McpAction::Install { client }),
             ..

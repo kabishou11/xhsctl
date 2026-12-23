@@ -30,6 +30,7 @@ xhsctl login --phone 13800138000               # 发送验证码并从 stdin 读
 xhsctl login --cookie ./cookies.txt            # 或直接传 "a1=...; web_session=..." 字符串
 xhsctl doctor                                  # 本地自检（不联网）
 xhsctl config show                             # 默认限流/重试参数与本地文件路径
+xhsctl completions zsh > ~/.zfunc/_xhsctl       # shell 补全（bash / zsh / fish / powershell / elvish）
 
 # 选题与对标调研
 xhsctl research "露营装备" --limit 20 --save --md brief.md   # 4 项互动分布 + 词频；--save 入库，--md 导出简报

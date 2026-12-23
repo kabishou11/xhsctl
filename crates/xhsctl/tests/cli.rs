@@ -91,6 +91,31 @@ fn usage_error_uses_exit_2() {
 }
 
 #[test]
+fn completions_emit_raw_scripts_for_shells() {
+    let home = temp_home();
+    for (shell, marker) in [
+        ("bash", "_xhsctl"),
+        ("zsh", "#compdef xhsctl"),
+        ("fish", "complete -c xhsctl"),
+        ("powershell", "xhsctl"),
+    ] {
+        let (code, stdout, stderr) = run_raw_env(&["completions", shell], &home, &[]);
+        assert_eq!(code, 0, "{shell}: {stderr}");
+        assert!(stdout.contains(marker), "{shell}: {stdout}");
+        assert!(
+            !stdout.trim_start().starts_with("{\n  \"ok\""),
+            "{shell} 应输出原始脚本而不是 JSON 信封"
+        );
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_xhsctl"))
+        .args(["completions", "tcsh"])
+        .env("XHSCTL_HOME", &home)
+        .output()
+        .expect("运行 xhsctl");
+    assert_eq!(output.status.code(), Some(2));
+}
+
+#[test]
 fn report_and_export_on_empty_db() {
     let home = temp_home();
     // report：会创建空的指标库

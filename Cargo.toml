@@ -11,6 +11,8 @@ rust-version = "1.88"
 license-file = "LICENSE"
 authors = ["kabishou11"]
 repository = "https://github.com/kabishou11/xhsctl"
+keywords = ["xiaohongshu", "xhs", "mcp", "cli", "research"]
+categories = ["command-line-utilities"]
 
 [workspace.lints.rust]
 unsafe_code = "deny"

@@ -29,6 +29,7 @@
 | 对标账号只能登记清单，无法直接分析其近期内容表现 | `benchmark analyze <url|user_id> --limit N` 复用 `get_user_all_notes` + `analyze_notes`，输出 profile / 互动分布 / 标题高频词 / 按点赞排序的代表笔记；MCP 同步新增 `xhs_analyze_user`（共用 `analyze_user_notes`）；只读、受限流/预算/风控约束；CLI/MCP mock 端到端覆盖 | 对标分析闭环 |
 | 调研结果只有 JSON/终端输出，无法直接作为选题简报交付 | `research --md <file>` 输出 Markdown 调研简报（结论、四项互动分布表、标题高频词、按点赞降序的代表笔记与链接）；端到端测试覆盖 | 调研结论可直接入知识库/选题会 |
 | MCP 只能看追踪/审计，看不到选题、对标、素材与发布历史，AI Agent 无法闭环规划 | 抽出 CLI/MCP 共用本地列表 helper（`topic_list_data`/`benchmark_list_data`/`asset_list_data`/`publish_history_data`），新增 4 个本地只读工具 `xhs_list_topics`/`xhs_list_benchmarks`/`xhs_list_assets`/`xhs_list_publish_history`（支持 limit/fields/summary，不联网） | MCP 工具 40 个，运营状态全可读 |
+| `research` 只能按默认综合排序采样，不能限定时间/类型 | CLI 与 MCP `xhs_research` 增加 `sort` / `note_time` / `note_type`（范围收敛到 0–4/0–3/0–2），与 `search` 筛选语义一致；返回 `filters` 便于复现；端到端断言 | 调研样本可定向 |
 | MCP 安装器不支持 Codex CLI（TOML 配置） | 引入 `toml_edit`，`mcp install --client codex` / `auto` 读取并合并 `~/.codex/config.toml`，写入 `[mcp_servers.xhsctl]` 且保留原有配置、写前备份、重复安装不重复建表；端到端测试覆盖 | 覆盖主流 AI CLI 接入 |
 | 选题→发布仍需手工抄标题和结论 | `creator publish --from-topic <id>` 解析选题关键词/结论作为默认标题/正文（显式 `--title`/`--desc` 优先），自动关联 `topic_id`；冲突/不存在选题/缺少标题分别校验；dry-run 端到端测试覆盖 | 内容日历到发布一键衔接 |
 | 选题库与发布、复盘之间缺少闭环 | `creator publish --topic-id` / `creator retry` 成功后自动把关联选题标记 `published` 并写入 note_id/标题（options 落库，重试同样生效）；`overview` 运维块新增按计划日期排序的 `upcoming_topics`（表格同步展示）；`report --xlsx` 输出 Summary/Notes/Daily 三工作表（含速率浮点列） | 调研→选题→发布→复盘串成闭环 |

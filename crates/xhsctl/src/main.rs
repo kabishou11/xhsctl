@@ -953,6 +953,15 @@ enum Command {
         /// 额外输出 Markdown 调研简报（结论/互动分布/高频词/代表笔记）
         #[arg(long)]
         md: Option<String>,
+        /// 排序：0 综合 1 最新 2 最多点赞 3 最多评论 4 最多收藏
+        #[arg(long, default_value_t = 0)]
+        sort: i64,
+        /// 时间范围：0 不限 1 一天内 2 一周内 3 半年内
+        #[arg(long, default_value_t = 0)]
+        note_time: i64,
+        /// 笔记类型：0 不限 1 视频 2 普通
+        #[arg(long, default_value_t = 0)]
+        note_type: i64,
     },
     /// 选题库 / 内容日历（本地 SQLite）
     Topic {
@@ -1550,7 +1559,21 @@ async fn run(cli: Cli) -> Result<(Value, Value), CtlError> {
             limit,
             save,
             md,
-        } => cmd_research(&keyword, limit, save, md.as_deref()).await,
+            sort,
+            note_time,
+            note_type,
+        } => {
+            cmd_research(
+                &keyword,
+                limit,
+                save,
+                md.as_deref(),
+                sort,
+                note_time,
+                note_type,
+            )
+            .await
+        }
         Command::Topic { action } => cmd_topic(&action),
         Command::Benchmark { action } => cmd_benchmark(&action).await,
         Command::Discover { action } => cmd_discover(action).await,
@@ -3810,8 +3833,19 @@ async fn cmd_research(
     limit: usize,
     save: bool,
     md_out: Option<&str>,
+    sort: i64,
+    note_time: i64,
+    note_type: i64,
 ) -> Result<(Value, Value), CtlError> {
-    let params = SearchNoteParams::new(keyword);
+    let sort = sort.clamp(0, 4);
+    let note_time = note_time.clamp(0, 3);
+    let note_type = note_type.clamp(0, 2);
+    let params = SearchNoteParams {
+        sort_type_choice: sort,
+        note_time,
+        note_type,
+        ..SearchNoteParams::new(keyword)
+    };
     let limit = limit.clamp(1, MAX_ITEMS_LIMIT);
     let mut api = load_api()?;
     let collected = api
@@ -3858,6 +3892,7 @@ async fn cmd_research(
     Ok((
         json!({
             "keyword": keyword,
+            "filters": {"sort": sort, "note_time": note_time, "note_type": note_type},
             "analysis": analysis,
             "items": items,
             "saved_topic_id": saved_topic_id,

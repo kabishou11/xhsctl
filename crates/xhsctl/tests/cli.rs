@@ -1821,12 +1821,21 @@ fn mock_endpoints_end_to_end_flow() {
             "--save",
             "--md",
             &research_md,
+            "--sort",
+            "2",
+            "--note-time",
+            "2",
+            "--note-type",
+            "2",
         ],
         &home,
         &env,
     );
     assert_eq!(code, 0, "{json}");
     assert_eq!(json["data"]["analysis"]["count"], 2);
+    assert_eq!(json["data"]["filters"]["sort"], 2, "{json}");
+    assert_eq!(json["data"]["filters"]["note_time"], 2, "{json}");
+    assert_eq!(json["data"]["filters"]["note_type"], 2, "{json}");
     assert!(json["data"]["saved_topic_id"].is_i64());
     assert_eq!(json["data"]["md_out"], research_md);
     let brief = std::fs::read_to_string(&research_md).expect("调研简报");

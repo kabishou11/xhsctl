@@ -33,7 +33,7 @@ xhsctl config show                             # 默认限流/重试参数与本
 xhsctl completions zsh > ~/.zfunc/_xhsctl       # shell 补全（bash / zsh / fish / powershell / elvish）
 
 # 选题与对标调研
-xhsctl research "露营装备" --limit 20 --save --md brief.md   # 4 项互动分布 + 词频；--save 入库，--md 导出简报
+xhsctl research "露营装备" --limit 20 --sort 2 --note-time 2 --save --md brief.md  # 调研：支持排序/时间/类型筛选，--save 入库，--md 导出简报
 xhsctl --sign-format xyw user "<user_url>" --notes            # 可选：数据接口改用 XYW_ 签名（默认 XYS_）
 xhsctl discover trending                       # 热搜词；channels / onebox / filter / board / dqa / suggest "关键词"
 xhsctl search "露营装备" --sort 2 --note-time 2 --limit 40   # 6 维筛选

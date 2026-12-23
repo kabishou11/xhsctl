@@ -305,9 +305,15 @@ fn tools() -> Vec<Tool> {
         ),
         read_only_tool(
             "xhs_research",
-            "选题调研：按关键词搜索并聚合（条数 + 互动分布 + 标题词频）",
+            "选题调研：按关键词搜索并聚合（条数 + 互动分布 + 标题词频，支持排序/时间/类型筛选）",
             schema(
-                json!({"keyword": {"type": "string"}, "limit": {"type": "integer", "description": "默认 20"}}),
+                json!({
+                    "keyword": {"type": "string"},
+                    "limit": {"type": "integer", "description": "默认 20"},
+                    "sort": {"type": "integer", "description": "0 综合 1 最新 2 最多点赞 3 最多评论 4 最多收藏"},
+                    "note_time": {"type": "integer", "description": "0 不限 1 一天内 2 一周内 3 半年内"},
+                    "note_type": {"type": "integer", "description": "0 不限 1 视频 2 普通"}
+                }),
                 &["keyword"],
             ),
         ),
@@ -1020,7 +1026,12 @@ async fn dispatch_research(args: &JsonObject) -> Result<Value, CtlError> {
     let keyword =
         get_str(args, "keyword").ok_or_else(|| CtlError::new(ErrorKind::Usage, "缺少 keyword"))?;
     let limit = get_usize(args, "limit").unwrap_or(20).clamp(1, 500);
-    let params = SearchNoteParams::new(&keyword);
+    let params = SearchNoteParams {
+        sort_type_choice: get_i64(args, "sort").unwrap_or(0).clamp(0, 4),
+        note_time: get_i64(args, "note_time").unwrap_or(0).clamp(0, 3),
+        note_type: get_i64(args, "note_type").unwrap_or(0).clamp(0, 2),
+        ..SearchNoteParams::new(&keyword)
+    };
     let mut api = load_api()?;
     let collected = api
         .search_some_note(&params, limit)

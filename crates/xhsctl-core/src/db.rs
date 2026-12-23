@@ -5,9 +5,9 @@
 //! - `note_metrics`：互动数据时间序列（点赞 / 收藏 / 评论 / 分享）；
 //! - `audit_log`：写操作与关键动作的审计记录。
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OpenFlags, params};
 
 use crate::store::app_dir;
 
@@ -355,6 +355,71 @@ impl Db {
             .map_err(|err| format!("统计 audit_log 失败: {err}"))
     }
 
+    /// 用 `VACUUM INTO` 生成一致性的备份文件（目标已存在时拒绝覆盖）。
+    ///
+    /// # Errors
+    /// 目标已存在、建目录失败或 SQL 执行失败。
+    pub fn backup_to(&self, out: &Path) -> Result<(), String> {
+        if out.exists() {
+            return Err(format!("备份目标已存在，拒绝覆盖: {}", out.display()));
+        }
+        if let Some(parent) = out.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|err| format!("创建备份目录失败: {err}"))?;
+        }
+        let escaped = out.to_string_lossy().replace('\'', "''");
+        self.conn
+            .execute_batch(&format!("VACUUM INTO '{escaped}'"))
+            .map_err(|err| format!("备份数据库失败: {err}"))?;
+        Ok(())
+    }
+
+    /// 用备份文件替换当前数据库：先校验备份可读且完整，再把当前库自动备份到
+    /// `<target>.bak-<ts>` 后覆盖。
+    ///
+    /// 返回自动备份的路径（当前库不存在时为 `None`）。
+    ///
+    /// # Errors
+    /// 备份不存在 / 不是有效 SQLite、自动备份或覆盖失败。
+    pub fn restore_from(backup: &Path, target: &Path) -> Result<Option<PathBuf>, String> {
+        if !backup.exists() {
+            return Err(format!("备份文件不存在: {}", backup.display()));
+        }
+        {
+            let conn = Connection::open_with_flags(backup, OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(|err| format!("打开备份文件失败: {err}"))?;
+            let check: String = conn
+                .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+                .map_err(|err| format!("校验备份文件失败: {err}"))?;
+            if !check.eq_ignore_ascii_case("ok") {
+                return Err(format!("备份文件完整性校验失败: {check}"));
+            }
+        }
+        let auto_backup = if target.exists() {
+            let stamp = crate::session::now_ms();
+            let backup_path = target.with_extension(format!("db.bak-{stamp}"));
+            std::fs::copy(target, &backup_path)
+                .map_err(|err| format!("自动备份当前库失败: {err}"))?;
+            Some(backup_path)
+        } else {
+            None
+        };
+        if let Some(parent) = target.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|err| format!("创建目录失败: {err}"))?;
+        }
+        std::fs::copy(backup, target).map_err(|err| format!("恢复数据库失败: {err}"))?;
+        // 清理可能残留的 WAL/SHM，避免旧日志作用到新库
+        for suffix in ["-wal", "-shm"] {
+            let mut sidecar = target.as_os_str().to_owned();
+            sidecar.push(suffix);
+            let _ = std::fs::remove_file(PathBuf::from(sidecar));
+        }
+        Ok(auto_backup)
+    }
+
     /// 查询审计记录（按 ID 倒序，最新在前）。
     ///
     /// # Errors
@@ -491,6 +556,54 @@ mod tests {
         let limited = db.audit_query(None, None, None, 1).expect("limit");
         assert_eq!(limited.len(), 1);
         assert_eq!(limited[0].id, 4);
+    }
+
+    #[test]
+    fn backup_and_restore_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("xhsctl-db-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("建目录");
+        let source_path = dir.join("source.db");
+        let db = Db::open(&source_path).expect("打开源库");
+        db.upsert_note(&TrackedNote {
+            note_id: "n1".to_owned(),
+            xsec_token: "tok".to_owned(),
+            title: "备份标题".to_owned(),
+            user_id: "u1".to_owned(),
+            user_name: "作者".to_owned(),
+            updated_at: 1,
+        })
+        .expect("写笔记");
+        let backup_path = dir.join("backup.db");
+        db.backup_to(&backup_path).expect("备份");
+        assert!(backup_path.exists());
+        assert!(db.backup_to(&backup_path).is_err(), "不覆盖已有备份");
+        drop(db);
+
+        // 修改源库后再恢复
+        let db = Db::open(&source_path).expect("重开");
+        db.upsert_note(&TrackedNote {
+            note_id: "n2".to_owned(),
+            xsec_token: "tok2".to_owned(),
+            title: "新笔记".to_owned(),
+            user_id: "u1".to_owned(),
+            user_name: "作者".to_owned(),
+            updated_at: 2,
+        })
+        .expect("写 n2");
+        drop(db);
+
+        let auto_backup = Db::restore_from(&backup_path, &source_path).expect("恢复");
+        let auto = auto_backup.expect("应自动备份当前库");
+        assert!(auto.exists());
+        let restored = Db::open(&source_path).expect("打开恢复后的库");
+        let notes = restored.tracked_notes().expect("查询");
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].note_id, "n1");
+
+        // 非 SQLite 文件被拒绝
+        let bogus = dir.join("bogus.db");
+        std::fs::write(&bogus, b"not a database").expect("写垃圾文件");
+        assert!(Db::restore_from(&bogus, &source_path).is_err());
     }
 
     #[test]

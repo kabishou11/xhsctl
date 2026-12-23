@@ -472,3 +472,104 @@ fn mcp_http_non_loopback_requires_token() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("--token"), "{stderr}");
 }
+
+#[test]
+fn track_all_and_overview_offline_on_empty_db() {
+    let home = temp_home();
+    let (code, json, _) = run(&["--format", "json", "track", "--all"], &home);
+    assert_eq!(code, 0);
+    assert_eq!(json["data"]["refreshed"], true);
+    assert_eq!(json["data"]["tracked_total"], 0);
+    assert_eq!(json["data"]["items"], serde_json::json!([]));
+
+    let (code, json, _) = run(&["--format", "json", "overview", "--offline"], &home);
+    assert_eq!(code, 0);
+    assert_eq!(json["data"]["offline"], true);
+    assert_eq!(json["data"]["notes"]["tracked_total"], 0);
+    assert_eq!(json["data"]["notifications"], Value::Null);
+    assert_eq!(json["data"]["notifications_skipped"], Value::Null);
+
+    // 既没 url 也没 --all → 用法错误
+    let (code, json, _) = run(&["--format", "json", "track"], &home);
+    assert_eq!(code, 2);
+    assert!(
+        json["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("--all")
+    );
+}
+
+#[test]
+fn export_series_and_json_variants() {
+    let home = temp_home();
+    let series_csv = format!("{home}/series.csv");
+    let (code, json, _) = run(
+        &[
+            "--format",
+            "json",
+            "export",
+            "--out",
+            &series_csv,
+            "--series",
+        ],
+        &home,
+    );
+    assert_eq!(code, 0);
+    assert_eq!(json["data"]["series"], true);
+    let csv = std::fs::read_to_string(&series_csv).expect("series csv");
+    assert!(csv.starts_with("note_id,title,user_id,user_name,ts,liked,collected,comment,share\n"));
+
+    let json_out = format!("{home}/snapshot.json");
+    let (code, json, _) = run(
+        &[
+            "--format", "json", "export", "--out", &json_out, "--json", "--series",
+        ],
+        &home,
+    );
+    assert_eq!(code, 0);
+    assert_eq!(json["data"]["format"], "json");
+    let payload: Value =
+        serde_json::from_str(&std::fs::read_to_string(&json_out).expect("json file"))
+            .expect("json");
+    assert_eq!(payload["notes"], serde_json::json!([]));
+}
+
+#[test]
+fn db_backup_and_restore_require_yes() {
+    let home = temp_home();
+    let backup = format!("{home}/backup.db");
+    let (code, json, _) = run(
+        &["--format", "json", "db", "backup", "--out", &backup],
+        &home,
+    );
+    assert_eq!(code, 0);
+    assert_eq!(json["data"]["backed_up"], true);
+    assert!(std::path::Path::new(&backup).exists());
+
+    // 重复备份拒绝覆盖
+    let (code, json, _) = run(
+        &["--format", "json", "db", "backup", "--out", &backup],
+        &home,
+    );
+    assert_eq!(code, 1);
+    assert!(
+        json["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("已存在")
+    );
+
+    // restore 未带 --yes → write-blocked
+    let (code, json, _) = run(&["--format", "json", "db", "restore", &backup], &home);
+    assert_eq!(code, 8);
+    assert_eq!(json["error"]["kind"], "write-blocked");
+
+    let (code, json, _) = run(
+        &["--format", "json", "db", "restore", &backup, "--yes"],
+        &home,
+    );
+    assert_eq!(code, 0);
+    assert_eq!(json["data"]["restored"], true);
+    assert!(json["data"]["auto_backup"].is_string());
+}

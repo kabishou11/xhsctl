@@ -18,6 +18,8 @@ unsafe_code = "deny"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+# 传递依赖的版本不受我们控制
+multiple_crate_versions = "allow"
 pedantic = { level = "warn", priority = -1 }
 cargo = { level = "warn", priority = -1 }
 # 允许在文档注释里使用 Markdown 风格的章节标题

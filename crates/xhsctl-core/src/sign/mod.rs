@@ -10,6 +10,9 @@
 //! | [`xs`] | `x-s` 信封与 webSsk 扩展字段 |
 //! | [`xs_common`] | `x-s-common` |
 //! | [`b1`] | `b1` 环境快照 |
+//! | [`ids`] | `a1`、`webId`、trace id、搜索 id、`xy-direction` |
+//! | [`ssk`] | 账号 SSK 握手（X25519 + AES-256-GCM） |
+//! | [`profile`] | `profileData` 设备档案 |
 //!
 //! 所有函数都是确定性变换：时间、随机量、会话计数一律由调用方显式传入。
 
@@ -25,7 +28,10 @@
 pub mod b1;
 pub mod encoding;
 pub mod hash;
+pub mod ids;
 pub mod mns;
+pub mod profile;
+pub mod ssk;
 pub mod xs;
 pub mod xs_common;
 

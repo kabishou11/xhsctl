@@ -15,11 +15,15 @@
 
 use std::path::{Path, PathBuf};
 
+use base64::Engine as _;
 use serde_json::{Map, Value};
 use xhsctl_core::sign::b1::{self, B1Options, FeatureValue, TelemetryOptions, TelemetryProfile};
 use xhsctl_core::sign::encoding::{self, ALPHABET_MNS, ALPHABET_MNS_0101};
 use xhsctl_core::sign::hash;
+use xhsctl_core::sign::ids;
 use xhsctl_core::sign::mns::{self, DsSig, Keystreams, MnsInput, Tier};
+use xhsctl_core::sign::profile::{self, ProfileOptions, ProfileTemplate};
+use xhsctl_core::sign::ssk;
 use xhsctl_core::sign::xs::{self, Body, SignFullInput, SignProfile, WebSsk};
 use xhsctl_core::sign::xs_common::{self, XsCommonOptions};
 
@@ -327,6 +331,9 @@ fn known_answer_vectors() {
         check_mns_sign(&vectors, &keystreams),
         check_web_ssk(&vectors, &keystreams),
         check_sign_full(&vectors, &keystreams),
+        check_ids(&vectors, &keystreams),
+        check_ssk(&vectors, &keystreams),
+        check_profile(&vectors, &keystreams),
     ];
 
     // 汇总
@@ -625,6 +632,159 @@ fn check_sign_full(vectors: &Value, keystreams: &Keystreams) -> Tally {
                     .starts_with(expected["prefix"].as_str().unwrap_or("\0")),
             "长度或前缀门禁不一致",
         );
+    }
+    t
+}
+
+fn check_ids(vectors: &Value, _keystreams: &Keystreams) -> Tally {
+    let mut t = Tally::new("ids");
+    let section = &vectors["ids"];
+    for case in section["a1"].as_array().into_iter().flatten() {
+        let input = &case["input"];
+        let mut random = [0u8; 30];
+        for (slot, value) in random.iter_mut().zip(bytes_of(&input["random"])) {
+            *slot = value;
+        }
+        t.check(
+            "",
+            &ids::generate_a1(u64_of(&input["now_ms"]), &random),
+            &case["output"],
+        );
+    }
+    for case in section["web_id"].as_array().into_iter().flatten() {
+        t.check(
+            "",
+            &ids::generate_web_id(case["input"].as_str().unwrap_or("")),
+            &case["output"],
+        );
+    }
+    for case in section["b3"].as_array().into_iter().flatten() {
+        let mut random = [0u8; 16];
+        for (slot, value) in random.iter_mut().zip(bytes_of(&case["input"]["random"])) {
+            *slot = value;
+        }
+        t.check("", &ids::generate_x_b3_traceid(&random), &case["output"]);
+    }
+    for case in section["xray"].as_array().into_iter().flatten() {
+        let random64 = case["input"]["random64"]
+            .as_str()
+            .and_then(|text| text.parse::<u64>().ok());
+        match random64 {
+            Some(random64) => t.check(
+                "",
+                &ids::generate_xray_traceid(
+                    u64_of(&case["input"]["now_ms"]),
+                    u32_of(&case["input"]["seq"]),
+                    random64,
+                ),
+                &case["output"],
+            ),
+            None => t
+                .failures
+                .push("[ids] xray 的 random64 不是十六进制".to_owned()),
+        }
+    }
+    for case in section["search_id"].as_array().into_iter().flatten() {
+        t.check(
+            "",
+            &ids::generate_search_id(
+                u64_of(&case["input"]["now_ms"]),
+                u64_of(&case["input"]["random_part"]),
+            ),
+            &case["output"],
+        );
+    }
+    for case in section["request_id"].as_array().into_iter().flatten() {
+        t.check(
+            "",
+            &ids::generate_search_request_id(
+                u64_of(&case["input"]["random_part"]),
+                u64_of(&case["input"]["now_ms"]),
+            ),
+            &case["output"],
+        );
+    }
+    for case in section["xy_direction"].as_array().into_iter().flatten() {
+        t.check(
+            "",
+            &ids::xy_direction(case["input"].as_str().unwrap_or("")).to_string(),
+            &case["output"],
+        );
+    }
+    t
+}
+
+fn check_ssk(vectors: &Value, _keystreams: &Keystreams) -> Tally {
+    let mut t = Tally::new("ssk");
+    for case in vectors["ssk"].as_array().into_iter().flatten() {
+        let private = <[u8; 32]>::try_from(bytes_of(&case["input"]["private_raw"]).as_slice())
+            .expect("32 字节私钥");
+        t.check(
+            "client_public_key_base64",
+            &ssk::public_key_base64(&private),
+            &case["output"]["client_public_key_base64"],
+        );
+        let encrypted = bytes_of(&case["input"]["encrypted"]);
+        match ssk::decrypt_ssk(&private, &encrypted, &ssk::SERVER_PUBLIC_KEY) {
+            Ok(plain) => {
+                let encoded = base64::engine::general_purpose::STANDARD.encode(plain);
+                t.check("ssk_base64", &encoded, &case["output"]["ssk_base64"]);
+            }
+            Err(err) => t.failures.push(format!("[ssk] 解密失败：{err}")),
+        }
+    }
+    t
+}
+
+fn check_profile(vectors: &Value, _keystreams: &Keystreams) -> Tally {
+    let mut t = Tally::new("profile");
+    let Some(template) = ProfileTemplate::from_web_profile(&vectors["profile"]["reference"]) else {
+        t.failures.push("[profile] 参考档案缺少 fields".to_owned());
+        return t;
+    };
+    for case in vectors["profile"]["cases"].as_array().into_iter().flatten() {
+        let label = case["label"].as_str().unwrap_or("");
+        let input = &case["input"];
+        let options = ProfileOptions {
+            timestamp_ms: input["timestampMs"].as_i64(),
+            ets: input["ets"].as_i64(),
+            i12_seed: input["i12Seed"].as_u64().map(|value| value as u32),
+            telemetry_fi: input["telemetryFi"].as_u64().map(|value| value as u32),
+            document_cookie: opt_str(input, "documentCookie"),
+            time_origin: opt_str(input, "timeOrigin"),
+            fields_overrides: input["fields"]
+                .as_object()
+                .map(|map| {
+                    map.iter()
+                        .map(|(key, value)| (key.clone(), value.clone()))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            exact_fields: (input["exactFields"].as_bool() == Some(true))
+                .then(|| input["fields"].as_object().cloned().unwrap_or_default()),
+        };
+        match profile::build_profile_fields(&template, &options) {
+            Ok(fields) => {
+                let expected_fields = case["output"]["fields"].to_string();
+                let actual_fields = Value::Object(fields.clone()).to_string();
+                if actual_fields == expected_fields {
+                    t.passed += 1;
+                } else {
+                    t.failures.push(format!(
+                        "[profile] {label} 字段表不一致：{}",
+                        diverge(&actual_fields, &expected_fields)
+                    ));
+                }
+                t.check(
+                    label,
+                    &profile::encode_profile_data(&fields),
+                    &case["output"]["profileData"],
+                );
+            }
+            Err(err) => t
+                .failures
+                .push(format!("[profile] {label} 装配失败：{err}")),
+        }
     }
     t
 }

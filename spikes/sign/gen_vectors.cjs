@@ -13,6 +13,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 
 const [, , coreJsDir, pcJsDir, outFile] = process.argv;
 if (!coreJsDir || !pcJsDir || !outFile) {
@@ -317,6 +318,155 @@ fullCase('now 未注入时取 Date.now（仅校验结构，不比对字节）', 
   now: undefined,
 });
 
+// ---------- 标识符与追踪头（镜像 common_util.py / params.py 的纯函数） ----------
+const zlib = require('zlib');
+const A1_CHARSET = 'abcdefghijklmnopqrstuvwxyz1234567890';
+const B3_CHARSET = 'abcdef0123456789';
+const BASE36 = '0123456789abcdefghijklmnopqrstuvwxyz';
+
+function mirrorA1(nowMs, randomBytes30) {
+  const tsHex = nowMs.toString(16);
+  const randomStr = [...randomBytes30].map((b) => A1_CHARSET[b % 36]).join('');
+  const aPart = `${tsHex}${randomStr}5000`;
+  const crc = zlib.crc32(Buffer.from(aPart, 'utf8')) >>> 0;
+  return (aPart + String(crc)).slice(0, 52);
+}
+function toBase36Big(value) {
+  if (value === 0n) return '0';
+  let out = '';
+  while (value > 0n) { out = BASE36[Number(value % 36n)] + out; value /= 36n; }
+  return out;
+}
+function murmur3(data, seed) {
+  const bytes = Buffer.from(data, 'utf8');
+  const len = bytes.length;
+  let h = seed >>> 0;
+  const nblocks = Math.floor(len / 4);
+  for (let i = 0; i < nblocks; i++) {
+    let k = (bytes[4 * i] | (bytes[4 * i + 1] << 8) | (bytes[4 * i + 2] << 16) | (bytes[4 * i + 3] << 24)) >>> 0;
+    k = Math.imul(k, 0xcc9e2d51) >>> 0;
+    k = ((k << 15) | (k >>> 17)) >>> 0;
+    k = Math.imul(k, 0x1b873593) >>> 0;
+    h = (h ^ k) >>> 0;
+    h = ((h << 13) | (h >>> 19)) >>> 0;
+    h = (Math.imul(h, 5) + 0xe6546b64) >>> 0;
+  }
+  const tail = 4 * nblocks;
+  let k = 0;
+  const rem = len % 4;
+  if (rem === 3) k ^= bytes[tail + 2] << 16;
+  if (rem >= 2) k ^= bytes[tail + 1] << 8;
+  if (rem >= 1) {
+    k ^= bytes[tail];
+    k = Math.imul(k, 0xcc9e2d51) >>> 0;
+    k = ((k << 15) | (k >>> 17)) >>> 0;
+    k = Math.imul(k, 0x1b873593) >>> 0;
+    h = (h ^ k) >>> 0;
+  }
+  h = (h ^ len) >>> 0;
+  h = (h ^ (h >>> 16)) >>> 0;
+  h = Math.imul(h, 0x85ebca6b) >>> 0;
+  h = (h ^ (h >>> 13)) >>> 0;
+  h = Math.imul(h, 0xc2b2ae35) >>> 0;
+  h = (h ^ (h >>> 16)) >>> 0;
+  return h >>> 0;
+}
+
+vectors.ids = { a1: [], web_id: [], b3: [], xray: [], search_id: [], request_id: [], xy_direction: [] };
+for (const [nowMs, seed] of [[1760000000000, 0x5eed0001], [1735689600000, 0xabcdef02], [2147483647000, 0x13579bd3]]) {
+  const rnd = prng(seed);
+  const random30 = Array.from({ length: 30 }, () => rnd() & 255);
+  const a1 = mirrorA1(nowMs, random30);
+  vectors.ids.a1.push({ input: { now_ms: nowMs, random: random30 }, output: a1 });
+  vectors.ids.web_id.push({ input: a1, output: crypto.createHash('md5').update(a1).digest('hex') });
+}
+{
+  const rnd = prng(0xcafe1234);
+  const random16 = Array.from({ length: 16 }, () => rnd() & 255);
+  vectors.ids.b3.push({ input: { random: random16 }, output: random16.map((b) => B3_CHARSET[b % 16]).join('') });
+  const random16b = Array.from({ length: 16 }, () => rnd() & 255);
+  vectors.ids.b3.push({ input: { random: random16b }, output: random16b.map((b) => B3_CHARSET[b % 16]).join('') });
+}
+for (const [nowMs, seq, hi, lo] of [[1760000000123, 5, 0xdeadbeef, 0xcafebabe], [1, 0x7fffff, 0x01234567, 0x89abcdef]]) {
+  const rnd64 = (BigInt(hi) << 32n) | BigInt(lo);
+  const part1 = ((BigInt(nowMs) << 23n) | BigInt(seq & 0x7fffff)) & 0xffffffffffffffffn;
+  vectors.ids.xray.push({
+    input: { now_ms: nowMs, seq, random64: rnd64.toString() },
+    output: part1.toString(16).padStart(16, '0') + rnd64.toString(16).padStart(16, '0'),
+  });
+}
+for (const [nowMs, rand] of [[1760000000000, 2147483646], [1735689600000, 1]]) {
+  vectors.ids.search_id.push({
+    input: { now_ms: nowMs, random_part: rand },
+    output: toBase36Big((BigInt(nowMs) << 64n) + BigInt(rand)),
+  });
+  vectors.ids.request_id.push({ input: { random_part: rand, now_ms: nowMs }, output: `${rand}-${nowMs}` });
+}
+for (const user of ['5ff0e6a1000000000101', '0', 'a', '5ffb87a4000000000102', '66123456000000000103']) {
+  vectors.ids.xy_direction.push({ input: user, output: murmur3(user, 151488) % 100 + 1 });
+}
+
+// ---------- SSK 握手（Node 侧加密，与上游 acceptSsk 同一布局） ----------
+const webSsk = require(path.join(pcJsDir, 'web_ssk.js'));
+vectors.ssk = [];
+for (const seed of [0x11111111, 0x7f3ac59b]) {
+  const rnd = prng(seed);
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('x25519');
+  const privateRaw = privateKey.export({ format: 'der', type: 'pkcs8' }).subarray(-32);
+  const publicRaw = publicKey.export({ format: 'der', type: 'spki' }).subarray(-32);
+  const serverPublic = webSsk.publicKeyFromRaw(webSsk.SERVER_PUBLIC_KEY);
+  const shared = crypto.diffieHellman({ privateKey, publicKey: serverPublic });
+  const nonce = Buffer.from(Array.from({ length: 12 }, () => rnd() & 255));
+  const ssk = Buffer.from(Array.from({ length: 32 }, () => rnd() & 255));
+  const cipher = crypto.createCipheriv('aes-256-gcm', shared, nonce);
+  const encrypted = Buffer.concat([
+    nonce,
+    cipher.update(ssk),
+    cipher.final(),
+    cipher.getAuthTag(),
+  ]);
+  vectors.ssk.push({
+    input: {
+      private_raw: [...privateRaw],
+      encrypted: [...encrypted],
+    },
+    output: {
+      client_public_key_base64: publicRaw.toString('base64'),
+      ssk_base64: ssk.toString('base64'),
+    },
+  });
+}
+
+// ---------- profileData（上游 profile.js + 参考档案） ----------
+const profileMod = require(path.join(pcJsDir, 'profile.js'));
+vectors.profile = {
+  reference: JSON.parse(fs.readFileSync(path.join(pcJsDir, 'reference_profile.json'), 'utf8')).webProfile,
+  cases: [],
+};
+const PROFILE_CASES = [
+  ['全量注入', { timestampMs: 1760000001234, ets: 1759999999999, i12Seed: 66, telemetryFi: 2151, documentCookie: 'a1=abc; webBuild=6.57.6; loadts=1760000000000' }],
+  ['缺省 ets 与 cookie', { timestampMs: 1735689600000 }],
+  ['旧构建号 6.32.2', { timestampMs: 1760000001234, documentCookie: 'webBuild=6.32.2' }],
+  ['字段覆盖', { timestampMs: 1760000001234, fields: { x61: 'overridden-value' } }],
+  ['时间原点', { timestampMs: 1760000001234, timeOrigin: '1759999999082.9' }],
+];
+for (const [label, options] of PROFILE_CASES) {
+  const fields = profileMod.buildProfileFields(options);
+  const profileData = profileMod.encodeProfileData(fields);
+  vectors.profile.cases.push({ label, input: options, output: { fields, profileData, length: profileData.length } });
+}
+{
+  const captured = JSON.parse(JSON.stringify(vectors.profile.reference.fields));
+  const firstKey = Object.keys(captured)[0];
+  captured[firstKey] = 'exact-replay';
+  const fields = profileMod.buildProfileFields({ exactFields: true, fields: captured });
+  vectors.profile.cases.push({
+    label: '完整回放 exactFields',
+    input: { exactFields: true, fields: captured },
+    output: { fields, profileData: profileMod.encodeProfileData(fields), length: 0 },
+  });
+}
+
 fs.mkdirSync(path.dirname(outFile), { recursive: true });
 fs.writeFileSync(outFile, JSON.stringify(vectors, null, 1) + '\n', 'utf8');
 const total = Object.values(vectors).reduce((n, v) => n + (Array.isArray(v) ? v.length : 0), 0);
@@ -324,4 +474,5 @@ console.log(`已写出 ${total} 条向量 → ${outFile}`);
 console.log(`  gens9=${vectors.gens9.length} xs_common=${vectors.xs_common.length} b1=${vectors.b1.length} ` +
   `b1_encode=${vectors.b1_encode.length} base64=${vectors.base64_custom.length} base58=${vectors.base58_custom.length} ` +
   `dsf=${vectors.dsf.length} pack=${vectors.mns_pack.length} sign=${vectors.mns_sign.length} full=${vectors.sign_full.length}`);
+console.log(`  ids a1/web/b3/xray/search/xy=${vectors.ids.a1.length}/${vectors.ids.web_id.length}/${vectors.ids.b3.length}/${vectors.ids.xray.length}/${vectors.ids.search_id.length}/${vectors.ids.xy_direction.length} ssk=${vectors.ssk.length} profile=${vectors.profile.cases.length}`);
 console.log(`  b1 长度=${REAL_B1.length}`);

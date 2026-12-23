@@ -57,6 +57,7 @@ xhsctl collect note 1 --out ./archive --with-media             # 单篇笔记归
 xhsctl track "<分享链接 / 整段分享文案 / xhslink.com 短链>"  # 自动提取 URL 与 xsec_token
 xhsctl track --all                             # 复用库内 xsec_token 批量刷新（遇 461 立即停止）
 xhsctl track --all --stale-hours 24            # 仅刷新超过 24 小时未采样的笔记（省预算）
+xhsctl track --file notes.txt                 # 批量追踪（每行一个链接/分享文案/短序号，# 注释）
 xhsctl report --days 7                         # 速率 / 每日分桶 / 拐点 / 同账号排名
 xhsctl report --days 7 --html report.html      # 额外输出自包含 HTML 复盘报告（内嵌条图，无外网依赖）
 xhsctl report --days 7 --xlsx report.xlsx     # 额外输出 XLSX 复盘工作簿（Summary / Notes / Daily）

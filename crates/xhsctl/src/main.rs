@@ -905,6 +905,9 @@ enum Command {
         /// 仅刷新超过 N 小时未采样的笔记（配合 --all，节省预算）
         #[arg(long)]
         stale_hours: Option<i64>,
+        /// 从文件批量登记/更新笔记（每行一个链接/分享文案/短序号，# 开头为注释）
+        #[arg(long)]
+        file: Option<String>,
     },
     /// 生成追踪笔记的增长报告（速率 / 每日分桶 / 拐点 / 同账号排名）
     Report {
@@ -1604,7 +1607,8 @@ async fn run(cli: Cli) -> Result<(Value, Value), CtlError> {
             all,
             limit,
             stale_hours,
-        } => cmd_track(url.as_deref(), all, limit, stale_hours).await,
+            file,
+        } => cmd_track(url.as_deref(), all, limit, stale_hours, file.as_deref()).await,
         Command::Report { days, html, xlsx } => cmd_report(days, html.as_deref(), xlsx.as_deref()),
         Command::Export {
             out,
@@ -2904,12 +2908,164 @@ pub(crate) async fn resolve_note_ref(
     Ok((note_id, token, source))
 }
 
+/// 批量追踪文件中的笔记：同一进程共享限流/预算；风险/限流错误立即停止，其余单条失败继续。
+#[expect(
+    clippy::too_many_lines,
+    reason = "批量追踪含逐条解析、失败汇总与防风控传播逻辑"
+)]
+async fn track_batch(refs: &[String]) -> Result<(Value, Value), CtlError> {
+    let mut api = load_api()?;
+    let db = Db::open_default().map_err(db_err)?;
+    let mut items = Vec::new();
+    let mut ok_count = 0usize;
+    let mut failed_count = 0usize;
+    for raw in refs {
+        let (note_id, token, source) = match resolve_note_ref(raw, None).await {
+            Ok(value) => value,
+            Err(err) => {
+                if matches!(err.kind(), ErrorKind::RiskVerify | ErrorKind::RateLimited) {
+                    return Err(err);
+                }
+                failed_count += 1;
+                items.push(json!({
+                    "input": raw,
+                    "status": "failed",
+                    "error": err.message(),
+                }));
+                continue;
+            }
+        };
+        let (xsec_token, xsec_source) =
+            match ensure_note_token(&mut api, &note_id, token, source).await {
+                Ok(value) => value,
+                Err(err) => {
+                    if matches!(err.kind(), ErrorKind::RiskVerify | ErrorKind::RateLimited) {
+                        return Err(err);
+                    }
+                    failed_count += 1;
+                    items.push(json!({
+                        "note_id": note_id,
+                        "status": "failed",
+                        "error": err.message(),
+                    }));
+                    continue;
+                }
+            };
+        let result = match api.get_note_info(&note_id, &xsec_token, &xsec_source).await {
+            Ok(result) => result,
+            Err(err) => {
+                let ctl = api_err(&err);
+                if ctl.kind() == ErrorKind::RiskVerify
+                    || matches!(err, ApiError::RiskVerify { .. } | ApiError::RateLimited(_))
+                {
+                    return Err(ctl);
+                }
+                failed_count += 1;
+                items.push(json!({
+                    "note_id": note_id,
+                    "status": "failed",
+                    "error": ctl.message(),
+                    "hint": TOKEN_HINT,
+                }));
+                continue;
+            }
+        };
+        if !result.success {
+            failed_count += 1;
+            items.push(json!({
+                "note_id": note_id,
+                "status": "failed",
+                "error": result.msg,
+                "hint": TOKEN_HINT,
+            }));
+            continue;
+        }
+        let Some(summary) = extract_note_summary(result.data()) else {
+            failed_count += 1;
+            items.push(json!({
+                "note_id": note_id,
+                "status": "failed",
+                "error": "响应中找不到笔记卡片（xsec_token 可能失效）",
+                "hint": TOKEN_HINT,
+            }));
+            continue;
+        };
+        let ts = now_ms();
+        db.upsert_note(&TrackedNote {
+            note_id: summary.note_id.clone(),
+            xsec_token,
+            title: summary.title.clone(),
+            user_id: summary.user_id.clone(),
+            user_name: summary.user_name.clone(),
+            updated_at: ts,
+        })
+        .map_err(db_err)?;
+        db.record_metrics(
+            &summary.note_id,
+            &MetricPoint {
+                ts,
+                liked: summary.liked,
+                collected: summary.collected,
+                comment: summary.comment,
+                share: summary.share,
+            },
+        )
+        .map_err(db_err)?;
+        ok_count += 1;
+        items.push(json!({
+            "note_id": summary.note_id,
+            "title": summary.title,
+            "status": "ok",
+            "metrics": metrics_json(ts, &summary),
+        }));
+    }
+    let count = items.len();
+    Ok((
+        json!({
+            "tracked": ok_count > 0,
+            "batch": true,
+            "items": items,
+            "ok_count": ok_count,
+            "failed_count": failed_count,
+        }),
+        json!({"count": count, "ok": ok_count, "failed": failed_count}),
+    ))
+}
+
 async fn cmd_track(
     url: Option<&str>,
     all: bool,
     limit: Option<usize>,
     stale_hours: Option<i64>,
+    file: Option<&str>,
 ) -> Result<(Value, Value), CtlError> {
+    if let Some(path) = file {
+        if all || url.is_some() || stale_hours.is_some() {
+            return Err(CtlError::new(
+                ErrorKind::Usage,
+                "--file 不能与笔记链接、--all 或 --stale-hours 同时使用",
+            ));
+        }
+        let raw = std::fs::read_to_string(path).map_err(|err| {
+            CtlError::new(
+                ErrorKind::Failure,
+                format!("读取批量文件失败 {path}: {err}"),
+            )
+        })?;
+        let refs: Vec<String> = raw
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .map(ToOwned::to_owned)
+            .collect();
+        if refs.is_empty() {
+            return Err(CtlError::new(
+                ErrorKind::Usage,
+                format!("批量文件 {path} 中没有可用笔记链接"),
+            ));
+        }
+        return track_batch(&refs).await;
+    }
     if all {
         if stale_hours.is_some_and(|hours| hours <= 0) {
             return Err(CtlError::new(ErrorKind::Usage, "--stale-hours 必须大于 0"));

@@ -1741,10 +1741,37 @@ fn mock_endpoints_end_to_end_flow() {
             .any(|request| request.starts_with("GET /explore/note-3"))
     );
 
-    // 5) track / track --all / report
+    // 5) track / track --file 批量 / track --all / report
     let (code, json, _) = run_env(&["--format", "json", "track", note_url], &home, &env);
     assert_eq!(code, 0, "{json}");
     assert_eq!(json["data"]["metrics"]["liked"], 12000);
+    let list_path = format!("{home}/track-list.txt");
+    std::fs::write(
+        &list_path,
+        format!("# 批量追踪清单\n\n{note_url}\nftp://example.com/not-a-note\n"),
+    )
+    .expect("写批量追踪文件");
+    let (code, json, _) = run_env(
+        &["--format", "json", "track", "--file", &list_path],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["batch"], true);
+    assert_eq!(json["data"]["ok_count"], 1, "{json}");
+    assert_eq!(json["data"]["failed_count"], 1, "{json}");
+    assert_eq!(json["meta"]["ok"], 1);
+    assert_eq!(json["meta"]["failed"], 1);
+    assert_eq!(json["data"]["items"][0]["status"], "ok");
+    assert_eq!(json["data"]["items"][0]["note_id"], "note-1");
+    assert_eq!(json["data"]["items"][1]["status"], "failed");
+    let (code, json, _) = run_env(
+        &["--format", "json", "track", "--file", &list_path, "--all"],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 2);
+    assert_eq!(json["error"]["kind"], "usage");
     let (code, json, _) = run_env(&["--format", "json", "track", "--all"], &home, &env);
     assert_eq!(code, 0, "{json}");
     assert_eq!(json["data"]["ok_count"], 1);

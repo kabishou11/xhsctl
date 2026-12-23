@@ -29,6 +29,7 @@
 | 对标账号只能登记清单，无法直接分析其近期内容表现 | `benchmark analyze <url|user_id> --limit N` 复用 `get_user_all_notes` + `analyze_notes`，输出 profile / 互动分布 / 标题高频词 / 按点赞排序的代表笔记；MCP 同步新增 `xhs_analyze_user`（共用 `analyze_user_notes`）；只读、受限流/预算/风控约束；CLI/MCP mock 端到端覆盖 | 对标分析闭环 |
 | 调研结果只有 JSON/终端输出，无法直接作为选题简报交付 | `research --md <file>` 输出 Markdown 调研简报（结论、四项互动分布表、标题高频词、按点赞降序的代表笔记与链接）；端到端测试覆盖 | 调研结论可直接入知识库/选题会 |
 | MCP 只能看追踪/审计，看不到选题、对标、素材与发布历史，AI Agent 无法闭环规划 | 抽出 CLI/MCP 共用本地列表 helper（`topic_list_data`/`benchmark_list_data`/`asset_list_data`/`publish_history_data`），新增 4 个本地只读工具 `xhs_list_topics`/`xhs_list_benchmarks`/`xhs_list_assets`/`xhs_list_publish_history`（支持 limit/fields/summary，不联网） | MCP 工具 40 个，运营状态全可读 |
+| 追踪只能逐条命令或用库内历史刷新，无法从文件批量登记新笔记 | `track --file <file>` 每行一个引用（链接/分享文案/短序号，# 注释），同进程共享限流与预算；单条失败继续并汇总，遇风控/限流立即停止；与 url/--all/--stale-hours 互斥；端到端测试覆盖成功/失败/冲突 | 批量建库更省事 |
 | `overview` 只有终端/JSON，无法作为运营周报交付 | `overview --md <file>` 输出 Markdown 运营概览（追踪表现 Top、运维状态、待发选题、账号与通知）；端到端测试覆盖 | 运营周报可直接入知识库 |
 | `collect user` 未从分享文案提取链接，`collect search` 不支持搜索筛选 | `collect_user` 接入 `normalize_user_ref`（与 `user`/`benchmark` 一致）；`collect search` 增加 `--sort/--note-time/--note-type` 并回显 `filters`；端到端测试覆盖 | 采集入口一致且可控样本 |
 | `doctor` 不检查 DB 完整性，且对 Codex TOML 配置误判未安装 | 新增 `Db::integrity_check` 并在 `doctor` 输出 `db_integrity_ok`；`doctor` 的 `mcp_clients` 识别 TOML `[mcp_servers.xhsctl]`；测试覆盖 | 自检更可信 |

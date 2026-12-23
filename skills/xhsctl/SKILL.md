@@ -48,6 +48,7 @@ xhsctl creator publish --title "标题" --desc "正文" --images cover.png --yes
 xhsctl track "<note_url_with_xsec_token>"           # 需要分享链接里的 xsec_token
 xhsctl track --all --limit 50                       # 批量刷新（token 失效会给重新登记提示）
 xhsctl track --all --stale-hours 24                 # 只刷新过期样本（跳过刚采样的笔记）
+xhsctl track --file notes.txt                       # 批量追踪文件（每行一个引用）
 
 # 5) 复盘（纯本地）
 xhsctl report --days 7                              # 速率/每日分桶/拐点/同账号排名/互动构成
@@ -75,7 +76,7 @@ xhsctl im inbox --limit 20                          # 私信未读会话 + 待�
 | 选题与对标 | `research "词" [--sort N] [--note-time N] [--note-type N] [--save] [--md file]`、`topic add|list|update|remove|calendar`（`--plan-date` 校验 YYYY-MM-DD）、`benchmark add|list|remove`、`benchmark analyze <user> [--limit N] [--md file]`（只读互动分布/词频/代表笔记 + Markdown 简报）；`overview` 展示待发选题；`creator publish --from-topic` 带入标题/结论并自动关联，`--topic-id` 成功后回写选题为已发布 |
 | 蒲公英 / 千帆（只读） | `pgy categories|users|user|fans|fans-history|notes|self-info`、`qf categories|users|user|cooperation|shop|item|fans` |
 | 批量采集 | `collect note <引用>`（单篇归档，含 note.md）、`collect user <url>`、`collect search "词"`（`--out`、`--limit`、`--with-media`、`--xlsx` 另写 `notes.xlsx`、`--no-detail` 跳过逐条详情快速导出、`--sort/--note-time/--note-type` 筛选） |
-| 追踪 / 复盘 | `track <url>`、`track --all [--stale-hours N]`、`report --days 7 [--html file] [--xlsx file]`、`overview [--offline] [--md file]`（本地表现 + 运维状态 + 在线账号/通知，Markdown 概览）、`export`（CSV/JSON/XLSX） |
+| 追踪 / 复盘 | `track <url>`、`track --file <file>`、`track --all [--stale-hours N]`、`report --days 7 [--html file] [--xlsx file]`、`overview [--offline] [--md file]`（本地表现 + 运维状态 + 在线账号/通知，Markdown 概览）、`export`（CSV/JSON/XLSX） |
 | 数据库维护 | `db backup --out file`、`db restore file --yes` |
 | 素材 / 发布历史 | `asset add|scan|list|remove`、`creator history`、`creator publish ... [--asset-ids 1,2]`、`creator retry <id> --yes`（复用已上传 fileIds 重试提交） |
 | 通知 / 私信 / 直播 | `notify unread|mentions|likes|connections|inbox`、`im chats|history|unread|following|inbox`、`live categories|square|room|listen` |

@@ -1,0 +1,27 @@
+[workspace]
+resolver = "3"
+members = ["crates/xhsctl-core", "crates/xhsctl"]
+exclude = ["spikes"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+authors = ["kabishou11"]
+repository = "https://github.com/kabishou11/xhsctl"
+# 许可门槛解除前不发布，见 AGENTS.md 与 docs/compliance.md
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+cargo = { level = "warn", priority = -1 }
+# 允许在文档注释里使用 Markdown 风格的章节标题
+doc_markdown = { level = "allow", priority = 0 }
+missing_errors_doc = { level = "allow", priority = 0 }
+missing_panics_doc = { level = "allow", priority = 0 }
+module_name_repetitions = { level = "allow", priority = 0 }

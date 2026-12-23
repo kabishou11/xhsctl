@@ -1,0 +1,23 @@
+[package]
+name = "xhsctl-core"
+description = "xhsctl 核心库：小红书协议、签名、会话与接口"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64 = "0.22"
+md-5 = "0.10"
+serde_json = { version = "1", features = ["preserve_order"] }
+sha1 = "0.10"
+thiserror = "2"
+
+[dev-dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[lints]
+workspace = true

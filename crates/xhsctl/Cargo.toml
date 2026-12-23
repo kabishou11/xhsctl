@@ -1,0 +1,19 @@
+[package]
+name = "xhsctl"
+description = "小红书控制面：CLI 与 MCP 服务，单二进制"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "xhsctl"
+path = "src/main.rs"
+
+[dependencies]
+
+[lints]
+workspace = true

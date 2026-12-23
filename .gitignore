@@ -1,0 +1,26 @@
+# Rust 构建产物
+target/
+**/*.rs.bk
+
+# 抓取的真实线上样本（可能含会话数据），永不入库
+spikes/**/captures/
+/captures/
+
+# 本地数据与密钥
+*.db
+*.db-shm
+*.db-wal
+.env
+.env.*
+*.pem
+*.key
+
+# 上游参考仓库放在仓库之外，这里只是保险
+/_ref/
+
+# macOS
+.DS_Store
+
+# IDE
+.idea/
+.vscode/

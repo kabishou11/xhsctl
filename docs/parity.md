@@ -29,7 +29,7 @@
 | 登录：PC 二维码 create / poll / status | `qrcode_login` | 测试通过 | mock 端到端（get-login-mode、X25519 握手） |
 | 登录：PC 手机号（send_code / check_code / login/code） | `phone_login` | 测试通过 | mock 端到端 |
 | JS 引擎：`websectiga` | `websectiga_cli.js` | 暂缓 | M1 剩余（rquickjs） |
-| 限流 / 重试 / 错误退出码 | —（上游缺失） | 暂缓 | M1 剩余 |
+| 限流 / 重试 / 错误退出码 | —（上游缺失） | 测试通过 | 令牌桶 1rps/突发3/日预算800、429/5xx 退避 3 次、461/471 交人工、退出码 0–8 |
 | 登录：Creator 冷启动 / 派生 | `xhs_creator_login_apis.py` | 暂缓 | M5 |
 | 业务：PC 读接口 | `apis/xhs_pc_apis.py` | 暂缓 | M2 |
 | 业务：PC 写接口 | 同域 | 暂缓 | 按合规边界单次 + 人工确认 |

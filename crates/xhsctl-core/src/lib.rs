@@ -5,11 +5,14 @@
 //! 版本常量外置在 [`profile`]，平台更新时改配置不改编译。
 //!
 //! 模块随里程碑逐步落地：签名层 [`sign`]、HTTP 线上形态 [`http`]、
-//! 会话状态机 [`session`]、签名请求参数装配 [`params`]、登录链 [`api`]。
+//! 会话状态机 [`session`]、签名请求参数装配 [`params`]、登录链 [`api`]、
+//! 限流与退避 [`policy`]、错误与退出码 [`error`]。
 
 pub mod api;
+pub mod error;
 pub mod http;
 pub mod params;
+pub mod policy;
 pub mod profile;
 pub mod session;
 pub mod sign;

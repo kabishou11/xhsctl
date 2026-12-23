@@ -54,7 +54,9 @@ xhsctl/
 | `session/device.rs` | `PcDeviceProfile` 编排（纯状态） | `PcDeviceProfile` |
 | `session/dsl.rs` | DS 锚点解析与格式化 | `dsl.py` / `state.py` |
 | `params.rs` | 校验 + 签名 + 头模板 → 可发送请求 | `generate_request_params` |
-| `api/pc_login.rs` | PC 冷启动链与签名请求编排 | `XHSLoginApi` |
+| `api/pc_login.rs` | PC 冷启动链、webprofile、二维码/手机号登录、签名请求编排 | `XHSLoginApi` |
+| `policy.rs` | 令牌桶限流 + 日预算、状态分类、指数退避与 461/471 停机 | —（上游缺失） |
+| `error.rs` | 退出码约定（0–8）、错误类别与下一步提示 | —（上游缺失） |
 
 ## 3. 一次签名请求的数据流
 
@@ -93,6 +95,9 @@ http::client::WireClient::execute()    wreq（Chrome 模拟、默认头关闭）
 - **契约显式化。** 头顺序表是最核心的风控契约：缺头或多头直接报 `Drift`，
   不做静默兜底。
 - **无 unsafe。** workspace 级 `unsafe_code = "deny"`。
+- **默认限流是产品的一部分。** 令牌桶（默认 1 rps / 突发 3 / 日预算 800 / 抖动）
+  与 429、5xx 的指数退避（最多 3 次）、461/471 立即停机交人工；
+  错误按退出码 0–8 分类并带「下一步命令」提示。
 - **边界用 trait。** 服务端下发的程序（`websectiga`）通过 `WebsectigaRuntime`
   trait 注入，纯算法层不感知 JS 引擎实现。
 - **正确性以向量锁定。** 签名层有 194 项已知答案测试（与参考实现逐字节一致）；

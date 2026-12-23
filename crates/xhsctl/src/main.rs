@@ -824,7 +824,7 @@ enum Command {
     },
     /// 首页推荐
     Feed {
-        /// 频道
+        /// 频道（homefeed_recommend / homefeed.food_v3 等，也可用别名 food/fashion/cosmetics/movie/career/love/home/gaming/travel/fitness）
         #[arg(long, default_value = "homefeed_recommend")]
         category: String,
         /// 拉取条数
@@ -2453,12 +2453,30 @@ async fn cmd_user(
     ))
 }
 
+/// 频道别名 → 频道名（常见热榜频道与参考仓库保持一致）。
+fn normalize_feed_category(category: &str) -> String {
+    match category.trim() {
+        "fashion" => "homefeed.fashion_v3".to_owned(),
+        "food" => "homefeed.food_v3".to_owned(),
+        "cosmetics" => "homefeed.cosmetics_v3".to_owned(),
+        "movie" | "movie_and_tv" => "homefeed.movie_and_tv_v3".to_owned(),
+        "career" => "homefeed.career_v3".to_owned(),
+        "love" => "homefeed.love_v3".to_owned(),
+        "home" | "household" => "homefeed.household_product_v3".to_owned(),
+        "gaming" => "homefeed.gaming_v3".to_owned(),
+        "travel" => "homefeed.travel_v3".to_owned(),
+        "fitness" => "homefeed.fitness_v3".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
 async fn cmd_feed(category: &str, limit: usize) -> Result<(Value, Value), CtlError> {
     let limit = limit.clamp(1, MAX_ITEMS_LIMIT);
+    let category = normalize_feed_category(category);
     let mut api = load_api()?;
     api.aggregate_limits.max_items = limit;
     let collected = api
-        .get_homefeed_recommend_by_num(category, limit)
+        .get_homefeed_recommend_by_num(&category, limit)
         .await
         .map_err(|err| api_err(&err))?;
     if !collected.success {
@@ -6567,5 +6585,23 @@ mod tests {
             json: serde_json::json!({"success": true}),
         };
         assert!(ensure_success(&ok).is_ok());
+    }
+
+    #[test]
+    fn feed_category_aliases_map_to_channel_names() {
+        assert_eq!(normalize_feed_category("food"), "homefeed.food_v3");
+        assert_eq!(normalize_feed_category("movie"), "homefeed.movie_and_tv_v3");
+        assert_eq!(
+            normalize_feed_category("home"),
+            "homefeed.household_product_v3"
+        );
+        assert_eq!(
+            normalize_feed_category("homefeed_recommend"),
+            "homefeed_recommend"
+        );
+        assert_eq!(
+            normalize_feed_category("homefeed.custom_v1"),
+            "homefeed.custom_v1"
+        );
     }
 }

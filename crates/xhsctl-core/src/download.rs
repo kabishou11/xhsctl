@@ -38,12 +38,11 @@ pub fn filename_for(url: &str) -> String {
     }
 }
 
-/// 下载单个媒体 URL 的字节。
+/// 用一个共享的客户端抓单个媒体 URL 的字节（下载一批时复用客户端，省去重复构造）。
 ///
 /// # Errors
 /// 传输失败或 HTTP 非 2xx。
-pub async fn fetch_media(url: &str) -> Result<Vec<u8>, String> {
-    let http = WireClient::new("chrome146").map_err(|err| err.to_string())?;
+pub async fn fetch_media_with(http: &WireClient, url: &str) -> Result<Vec<u8>, String> {
     let release = PcReleaseProfile::v6_57_6();
     let request = WireRequest {
         method: "GET".to_owned(),
@@ -70,6 +69,15 @@ pub async fn fetch_media(url: &str) -> Result<Vec<u8>, String> {
     Ok(response.body)
 }
 
+/// 下载单个媒体 URL 的字节（便捷入口，内部新建客户端）。
+///
+/// # Errors
+/// 传输失败或 HTTP 非 2xx。
+pub async fn fetch_media(url: &str) -> Result<Vec<u8>, String> {
+    let http = WireClient::new("chrome146").map_err(|err| err.to_string())?;
+    fetch_media_with(&http, url).await
+}
+
 /// 下载一组媒体 URL 到目录（自动建目录），返回落盘路径列表。
 ///
 /// # Errors
@@ -79,9 +87,10 @@ pub async fn download_media_to_dir(
     out_dir: &Path,
 ) -> Result<Vec<PathBuf>, String> {
     std::fs::create_dir_all(out_dir).map_err(|err| format!("创建下载目录失败: {err}"))?;
+    let http = WireClient::new("chrome146").map_err(|err| err.to_string())?;
     let mut saved = Vec::new();
     for url in urls {
-        let bytes = fetch_media(url).await?;
+        let bytes = fetch_media_with(&http, url).await?;
         let mut name = filename_for(url);
         let mut path = out_dir.join(&name);
         let mut counter = 1;

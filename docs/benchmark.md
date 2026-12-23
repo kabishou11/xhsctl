@@ -18,7 +18,14 @@
 - 纯签名开销可离线测：`cargo test -p xhsctl-core --lib` 中 `sign_full` 的单元测试即可循环计时；
 - 端到端需真实会话与 `XHSCTL_LIVE=1`；**不要**用基准脚本压测线上（默认限流本身即目标）。
 
-## 已测（本地、非正式）
+## 已测（本机 macOS arm64，2026-12-23）
 
+| 项 | debug | release |
+|---|---|---|
+| `sign_full` + 头模板（业务 POST，含 webSsk x6/x7） | ~95 µs/次 | **~10.4 µs/次** |
+| `next_sign_context`（tier + 材料 + seq） | ~0.9 µs/次 | **~0.6 µs/次** |
+
+- 复现：`cargo test -q -p xhsctl-core --test bench_sign -- --ignored --nocapture`
+- 对照：上游每次签名至少 spawn 一个 `node` 进程（约 200ms 量级）。
 - KAT 194 项 + b1 链路对拍：单测套件整套 0.16s 内跑完（签名核心为纯 Rust，无子进程）。
-- 对比：上游每次签名至少 spawn 一个 `node` 进程（`xhs_pc/runtime.py` 注释与上游 README 均说明）。
+- 吞吐被内置限流（默认 1 请求/秒）有意封顶——「更快」指开销，不是绕过限流。

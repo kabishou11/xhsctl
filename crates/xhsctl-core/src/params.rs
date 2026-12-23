@@ -234,7 +234,7 @@ fn signed_headers(
         ds_sig: DsSig::Static,
         b1: Some(b1),
         dsl_pair: input.dsl_pair,
-        keystreams: &Keystreams::embedded(),
+        keystreams: Keystreams::embedded(),
         sign_count: input.sign_count,
         web_ssk: input.web_ssk,
         ssk_random,

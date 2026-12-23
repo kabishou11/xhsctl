@@ -145,8 +145,9 @@ impl Keystreams {
     /// 内嵌的线上密钥流（`data/mns_keystreams.json` 与 `data/mns_0101_keystream.json`）。
     ///
     /// 与上游 `xhs_core/js` 下的同名文件逐字节一致；`parse` 失败视为程序错误。
+    /// 返回 `&'static` 共享引用：每次签名不再克隆两份密钥流（每次请求省 ~2KB 分配）。
     #[must_use]
-    pub fn embedded() -> Self {
+    pub fn embedded() -> &'static Self {
         static EMBEDDED: std::sync::LazyLock<Keystreams> = std::sync::LazyLock::new(|| {
             fn read(name: &str) -> String {
                 let text = match name {
@@ -163,7 +164,7 @@ impl Keystreams {
             Keystreams::from_base64(&read("main"), &read("0101"))
                 .unwrap_or_else(|err| panic!("内嵌密钥流解析失败: {err}"))
         });
-        EMBEDDED.clone()
+        &EMBEDDED
     }
 }
 

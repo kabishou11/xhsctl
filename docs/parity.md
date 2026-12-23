@@ -41,6 +41,7 @@
 | 业务：PC 写接口 | 同域 | 暂缓 | 按合规边界单次 + 人工确认 |
 | Creator 接口 / 发布 | `apis/xhs_creator_*.py` | 暂缓 | M5 |
 | 私信 / 直播 | `apis/xhs_live.py` 等 | 暂缓 | M6；弹幕、批量合作邀请列为高风险 |
-| 蒲公英 / 千帆 | `xhs_pugongying_util.py` 等 | 暂缓 | M7 |
+| 蒲公英（pgy） | `xhs_pugongying_apis.py` | 测试通过 | 签名头（只签 x-s/x-t 轻量路径，API 不含 query）、ensure_ascii JSON、类目解析、博主列表三步请求、详情/粉丝/笔记、self_info（不签名）、抓包回放、send_invite |
+| 千帆（qf） | `xhs_qianfan_apis.py` | 测试通过 | 无签名头模板、类目数据/分页、详情/合作/店铺/商品/粉丝（distribuitor 拼写原样保留） |
 | 数据下载（去水印） | `xhs_utils/download_util.py` | 暂缓 | M3（修掉上游并发/去重缺陷） |
 | 无人值守循环 / 自动回复 / 模拟互动 / 多账号矩阵 / 代理池 / 验证码自动绕过 | 上游部分脚本提供 | 不做 | 平台合规边界（见 [compliance.md](compliance.md)） |

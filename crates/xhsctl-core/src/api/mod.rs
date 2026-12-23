@@ -5,6 +5,8 @@
 pub mod pc;
 pub mod pc_auth;
 pub mod pc_login;
+pub mod pgy;
+pub mod qf;
 
 pub use pc::{
     ApiError, ApiResult, Collected, HomefeedParams, PcApi, RequestBody, SearchNoteParams,
@@ -12,6 +14,8 @@ pub use pc::{
 };
 pub use pc_auth::{AuthError, LoginSource, PcAuth, PcAuthInput};
 pub use pc_login::{PcLoginClient, PcLoginError, WebsectigaRuntime};
+pub use pgy::{CapturedPgyHeaders, PgyCategory, PgyClient};
+pub use qf::QfClient;
 
 /// 拉取 DS 锚点文档并提取 `getdss()` 值（GET `{security}/api/sec/v1/ds?appId=xhs-pc-web`，8 秒超时，无 Cookie）。
 pub(crate) async fn fetch_dsl(

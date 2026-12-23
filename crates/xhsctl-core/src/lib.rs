@@ -6,11 +6,15 @@
 //!
 //! 模块随里程碑逐步落地：签名层 [`sign`]、HTTP 线上形态 [`http`]、
 //! 会话状态机 [`session`]、签名请求参数装配 [`params`]、登录链 [`api`]、
-//! 限流与退避 [`policy`]、错误与退出码 [`error`]、JS 运行时 [`vm`]、会话存储 [`store`]。
+//! 限流与退避 [`policy`]、错误与退出码 [`error`]、JS 运行时 [`vm`]、会话存储 [`store`]、
+//! 指标库 [`db`]、响应模型辅助 [`model`]、媒体下载 [`download`]。
 
 pub mod api;
+pub mod db;
+pub mod download;
 pub mod error;
 pub mod http;
+pub mod model;
 pub mod params;
 pub mod policy;
 pub mod profile;

@@ -1,0 +1,317 @@
+//! 响应模型辅助：笔记摘要提取、互动计数解析与选题聚合。
+//!
+//! 上游只透传 `data`，字段形状以线上为准（规格 §7 未确认清单 #1）；这里对
+//! 常见字段做容错读取（`note_card` / `interact_info` 等），缺失时返回空值。
+
+use std::collections::HashMap;
+
+use serde_json::{Value, json};
+
+/// 笔记摘要（从 `get_note_info` 的响应提取）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoteSummary {
+    /// 笔记 ID。
+    pub note_id: String,
+    /// 标题。
+    pub title: String,
+    /// 作者 ID。
+    pub user_id: String,
+    /// 作者昵称。
+    pub user_name: String,
+    /// 点赞数。
+    pub liked: i64,
+    /// 收藏数。
+    pub collected: i64,
+    /// 评论数。
+    pub comment: i64,
+    /// 分享数。
+    pub share: i64,
+}
+
+/// 互动计数文本 → 整数：`"1.2万"` → 12000、`"1234"` → 1234、`"1.2亿"` → 120000000。
+#[must_use]
+pub fn parse_count(text: &str) -> i64 {
+    let text = text.trim();
+    if text.is_empty() {
+        return 0;
+    }
+    let (number_part, multiplier) = if let Some(rest) = text.strip_suffix('万') {
+        (rest, 10_000.0)
+    } else if let Some(rest) = text.strip_suffix('亿') {
+        (rest, 100_000_000.0)
+    } else {
+        (text, 1.0)
+    };
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "计数文本量级受控，舍入到整数"
+    )]
+    number_part
+        .parse::<f64>()
+        .map_or(0, |value| (value * multiplier).round() as i64)
+}
+
+fn count_of(value: Option<&Value>) -> i64 {
+    match value {
+        Some(Value::Number(number)) => number.as_i64().unwrap_or(0),
+        Some(Value::String(text)) => parse_count(text),
+        _ => 0,
+    }
+}
+
+/// 从 `get_note_info` 的 `data` 提取笔记摘要（兼容 `items[0].note_card` 与平铺形态）。
+#[must_use]
+pub fn extract_note_summary(data: &Value) -> Option<NoteSummary> {
+    let item = data.get("items")?.as_array()?.first()?;
+    let card = item.get("note_card").unwrap_or(item);
+    let note_id = item
+        .get("id")
+        .and_then(Value::as_str)
+        .or_else(|| card.get("note_id").and_then(Value::as_str))
+        .unwrap_or_default()
+        .to_owned();
+    if note_id.is_empty() {
+        return None;
+    }
+    let title = card
+        .get("display_title")
+        .or_else(|| card.get("title"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let user = card.get("user").cloned().unwrap_or(Value::Null);
+    let user_id = user
+        .get("user_id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let user_name = user
+        .get("nickname")
+        .or_else(|| user.get("name"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let interact = card.get("interact_info").cloned().unwrap_or(Value::Null);
+    Some(NoteSummary {
+        note_id,
+        title,
+        user_id,
+        user_name,
+        liked: count_of(interact.get("liked_count")),
+        collected: count_of(interact.get("collected_count")),
+        comment: count_of(interact.get("comment_count")),
+        share: count_of(interact.get("share_count")),
+    })
+}
+
+/// 递归收集响应中所有 `xhscdn.com` 的 http(s) 链接（去重、保序）。
+#[must_use]
+pub fn extract_xhscdn_urls(value: &Value) -> Vec<String> {
+    fn walk(value: &Value, out: &mut Vec<String>) {
+        match value {
+            Value::String(text) => {
+                if text.starts_with("http") && text.contains("xhscdn.com") && !out.contains(text) {
+                    out.push(text.clone());
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    walk(item, out);
+                }
+            }
+            Value::Object(map) => {
+                for item in map.values() {
+                    walk(item, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(value, &mut out);
+    out
+}
+
+fn is_cjk(ch: char) -> bool {
+    ('\u{4e00}'..='\u{9fff}').contains(&ch)
+}
+
+fn tokenize_title(title: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut latin = String::new();
+    let mut cjk: Vec<char> = Vec::new();
+    let flush_latin = |latin: &mut String, tokens: &mut Vec<String>| {
+        if latin.chars().count() >= 2 {
+            tokens.push(latin.to_lowercase());
+        }
+        latin.clear();
+    };
+    let flush_cjk = |cjk: &mut Vec<char>, tokens: &mut Vec<String>| {
+        if cjk.len() >= 2 {
+            for pair in cjk.windows(2) {
+                tokens.push(pair.iter().collect::<String>());
+            }
+        }
+        cjk.clear();
+    };
+    for ch in title.chars() {
+        if ch.is_ascii_alphanumeric() {
+            flush_cjk(&mut cjk, &mut tokens);
+            latin.push(ch);
+        } else if is_cjk(ch) {
+            flush_latin(&mut latin, &mut tokens);
+            cjk.push(ch);
+        } else {
+            flush_latin(&mut latin, &mut tokens);
+            flush_cjk(&mut cjk, &mut tokens);
+        }
+    }
+    flush_latin(&mut latin, &mut tokens);
+    flush_cjk(&mut cjk, &mut tokens);
+    tokens
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "样本量为 usize 级、数值在 i64 范围，转为 f64 插值精度足够"
+)]
+fn percentile(sorted: &[i64], p: f64) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    let index = p.clamp(0.0, 1.0) * (sorted.len() - 1) as f64;
+    let lower = index.floor() as usize;
+    let upper = (index.ceil() as usize).min(sorted.len() - 1);
+    let fraction = index - lower as f64;
+    let lo = sorted[lower] as f64;
+    let hi = sorted[upper] as f64;
+    lo + (hi - lo) * fraction
+}
+
+fn round1(value: f64) -> f64 {
+    (value * 10.0).round() / 10.0
+}
+
+/// 选题调研聚合：条数、点赞分布（中位数 / P25 / P75 / 最大）与标题高频词。
+#[must_use]
+pub fn analyze_notes(items: &[Value]) -> Value {
+    let mut likes: Vec<i64> = Vec::new();
+    let mut words: HashMap<String, usize> = HashMap::new();
+    for item in items {
+        let card = item.get("note_card").unwrap_or(item);
+        let interact = card.get("interact_info").cloned().unwrap_or(Value::Null);
+        likes.push(count_of(interact.get("liked_count")));
+        let title = card
+            .get("display_title")
+            .or_else(|| card.get("title"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        for token in tokenize_title(title) {
+            *words.entry(token).or_insert(0) += 1;
+        }
+    }
+    likes.sort_unstable();
+    let mut word_pairs: Vec<(String, usize)> = words.into_iter().collect();
+    word_pairs.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    word_pairs.truncate(20);
+    let top_words: Vec<Value> = word_pairs
+        .into_iter()
+        .map(|(word, count)| json!({"word": word, "count": count}))
+        .collect();
+    json!({
+        "count": items.len(),
+        "liked": {
+            "median": round1(percentile(&likes, 0.5)),
+            "p25": round1(percentile(&likes, 0.25)),
+            "p75": round1(percentile(&likes, 0.75)),
+            "max": likes.last().copied().unwrap_or(0),
+        },
+        "top_words": top_words,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn count_parsing() {
+        assert_eq!(parse_count("1234"), 1234);
+        assert_eq!(parse_count("1.2万"), 12_000);
+        assert_eq!(parse_count("10万+"), 0, "带加号无法解析按 0 处理");
+        assert_eq!(parse_count("2亿"), 200_000_000);
+        assert_eq!(parse_count(""), 0);
+        assert_eq!(parse_count("abc"), 0);
+    }
+
+    #[test]
+    fn summary_extraction() {
+        let data = json!({
+            "items": [{
+                "id": "note-1",
+                "note_card": {
+                    "display_title": "AI 编程入门",
+                    "user": {"user_id": "u1", "nickname": "作者"},
+                    "interact_info": {"liked_count": "1.2万", "collected_count": 33, "comment_count": "5", "share_count": "2"}
+                }
+            }]
+        });
+        let summary = extract_note_summary(&data).expect("摘要");
+        assert_eq!(summary.note_id, "note-1");
+        assert_eq!(summary.title, "AI 编程入门");
+        assert_eq!(summary.user_id, "u1");
+        assert_eq!(summary.user_name, "作者");
+        assert_eq!(summary.liked, 12_000);
+        assert_eq!(summary.collected, 33);
+        assert_eq!(summary.comment, 5);
+        assert_eq!(summary.share, 2);
+        assert!(extract_note_summary(&json!({"items": []})).is_none());
+        assert!(extract_note_summary(&json!({})).is_none());
+    }
+
+    #[test]
+    fn url_collection() {
+        let data = json!({
+            "a": "https://sns-webpic-qc.xhscdn.com/a/b/notes_pre_post/id1!nd",
+            "b": ["https://sns-video.xhscdn.com/v1.mp4", "https://example.com/x.jpg"],
+            "c": {"d": "https://sns-webpic-qc.xhscdn.com/a/b/notes_pre_post/id1!nd"}
+        });
+        let urls = extract_xhscdn_urls(&data);
+        assert_eq!(
+            urls,
+            vec![
+                "https://sns-webpic-qc.xhscdn.com/a/b/notes_pre_post/id1!nd".to_owned(),
+                "https://sns-video.xhscdn.com/v1.mp4".to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn title_tokenization() {
+        let tokens = tokenize_title("AI 编程入门：AI 工具");
+        assert!(tokens.contains(&"ai".to_owned()));
+        assert!(tokens.contains(&"编程".to_owned()), "{tokens:?}");
+        assert!(tokens.contains(&"入门".to_owned()));
+        assert!(!tokens.contains(&"入".to_owned()), "单字不产 token");
+    }
+
+    #[test]
+    fn analysis_stats() {
+        let items: Vec<Value> = vec![
+            json!({"note_card": {"display_title": "AI 编程入门", "interact_info": {"liked_count": "100"}}}),
+            json!({"note_card": {"display_title": "AI 编程进阶", "interact_info": {"liked_count": "300"}}}),
+            json!({"note_card": {"display_title": "美食推荐", "interact_info": {"liked_count": "1.2万"}}}),
+        ];
+        let report = analyze_notes(&items);
+        assert_eq!(report["count"], 3);
+        assert_eq!(report["liked"]["median"], 300.0);
+        assert_eq!(report["liked"]["p25"], 200.0);
+        assert_eq!(report["liked"]["p75"], 6150.0);
+        assert_eq!(report["liked"]["max"], 12_000);
+        let top = report["top_words"].as_array().expect("top_words");
+        assert_eq!(top[0]["word"], "ai");
+        assert_eq!(top[0]["count"], 2);
+    }
+}

@@ -32,6 +32,7 @@
 | JS 引擎：`websectiga` | `websectiga_cli.js` | 测试通过 | 内嵌 QuickJS（rquickjs）+ 按规格重写的宿主环境；合成程序/宿主自查/超时中断测试通过，真实下发程序待 XHSCTL_LIVE 抓取比对 |
 | MCP：13 个只读工具（stdio 传输） | —（上游缺失） | 测试通过 | `xhs_status` / `xhs_get_me` / `xhs_search_notes` / `xhs_search_users` / `xhs_search_suggest` / `xhs_get_note` / `xhs_get_note_comments` / `xhs_get_user` / `xhs_get_user_notes` / `xhs_get_feed` / `xhs_get_notifications` / `xhs_download_note` / `xhs_research`；带 limit/fields 体积控制与 readOnlyHint |
 | CLI：命令骨架（login / logout / status / me / search / note / user / feed / doctor） | —（上游缺失） | 测试通过 | 输出信封 schema_version=1、退出码 0–8、会话持久化 `~/.xhsctl/session.json`（0600） |
+| CLI：指标与内容工具（track / report / export / research / download） | —（上游缺失） | 测试通过 | SQLite 指标库（`~/.xhsctl/xhsctl.db`：notes/note_metrics/audit_log）、增长报告、CSV 导出、选题聚合（中位数/分位数/标题词频）、去水印图片/视频下载 |
 | 限流 / 重试 / 错误退出码 | —（上游缺失） | 测试通过 | 令牌桶 1rps/突发3/日预算800、429/5xx 退避 3 次、461/471 交人工、退出码 0–8 |
 | 登录：Creator 冷启动 / 派生 | `xhs_creator_login_apis.py` | 暂缓 | M5 |
 | 业务：PC 读接口（bootstrap / get_user_me / search_note） | `apis/xhs_pc_apis.py` | 测试通过 | 通用签名请求装配（12 步）+ RAP + 限流重试；mock 契约测试；其余方法随 M2 补齐 |

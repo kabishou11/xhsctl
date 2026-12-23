@@ -5,7 +5,9 @@
 //! - 成功：`{ok:true, schema_version:1, data, error:null, meta}` 写 stdout；
 //! - 失败：按退出码 0–8 退出，JSON 模式下 error 也走信封，提示写 stderr。
 
+use std::fmt::Write as _;
 use std::io::{IsTerminal, Write};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand};
@@ -13,9 +15,13 @@ use serde_json::{Value, json};
 
 use xhsctl_core::api::{
     ApiError, ApiResult, AuthError, PcApi, PcAuth, PcAuthInput, PcLoginClient, SearchNoteParams,
-    parse_note_url,
+    no_water_img_url, parse_note_url,
 };
+use xhsctl_core::db::{Db, MetricPoint, TrackedNote};
+use xhsctl_core::download::download_media_to_dir;
 use xhsctl_core::error::{CtlError, ErrorKind};
+use xhsctl_core::model::{analyze_notes, extract_note_summary, extract_xhscdn_urls};
+use xhsctl_core::session::now_ms;
 use xhsctl_core::store::{SavedSession, SessionStore};
 use xhsctl_core::vm::WebsectigaVm;
 
@@ -96,6 +102,36 @@ enum Command {
     Doctor,
     /// 启动 MCP 服务（stdio）
     Mcp,
+    /// 追踪笔记互动数据（写入本地 SQLite 指标库）
+    Track { url: String },
+    /// 生成追踪笔记的增长报告
+    Report {
+        /// 统计窗口（天）
+        #[arg(long, default_value_t = 7)]
+        days: i64,
+    },
+    /// 导出追踪数据为 CSV
+    Export {
+        /// 输出文件
+        #[arg(long, default_value = "xhsctl-export.csv")]
+        out: String,
+    },
+    /// 选题调研：搜索 + 聚合统计（中位数/分位数/标题词频）
+    Research {
+        /// 关键词
+        keyword: String,
+        /// 搜索条数
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// 下载笔记的图片/视频（去水印）
+    Download {
+        /// 笔记链接
+        url: String,
+        /// 输出目录
+        #[arg(long, default_value = "xhsctl-downloads")]
+        out: String,
+    },
 }
 
 fn main() {
@@ -247,6 +283,11 @@ async fn run(cli: Cli) -> Result<(Value, Value), CtlError> {
         Command::Feed { category, limit } => cmd_feed(&category, limit).await,
         Command::Doctor => cmd_doctor(),
         Command::Mcp => unreachable!("mcp 在 main 中特判"),
+        Command::Track { url } => cmd_track(&url).await,
+        Command::Report { days } => cmd_report(days),
+        Command::Export { out } => cmd_export(&out),
+        Command::Research { keyword, limit } => cmd_research(&keyword, limit).await,
+        Command::Download { url, out } => cmd_download(&url, &out).await,
     }
 }
 
@@ -446,6 +487,9 @@ fn cmd_doctor() -> Result<(Value, Value), CtlError> {
         json!(store.path().display().to_string()),
     );
     report.insert("session_present".to_owned(), json!(session.is_some()));
+    let db_path = xhsctl_core::store::app_dir().join("xhsctl.db");
+    report.insert("db_path".to_owned(), json!(db_path.display().to_string()));
+    report.insert("db_present".to_owned(), json!(db_path.exists()));
     if let Some(saved) = &session {
         report.insert("user_id".to_owned(), json!(saved.user_id));
         report.insert("login_source".to_owned(), json!(saved.login_source));
@@ -601,4 +645,205 @@ async fn cmd_feed(category: &str, limit: usize) -> Result<(Value, Value), CtlErr
     }
     let count = collected.items.len();
     Ok((json!({"items": collected.items}), json!({"count": count})))
+}
+
+fn db_err(message: String) -> CtlError {
+    CtlError::new(ErrorKind::Failure, message)
+}
+
+async fn cmd_track(url: &str) -> Result<(Value, Value), CtlError> {
+    let (note_id, xsec_token) = parse_note_url(url);
+    if note_id.is_empty() {
+        return Err(CtlError::new(ErrorKind::Usage, "无法从链接解析 note_id"));
+    }
+    let mut api = load_api()?;
+    let result = api
+        .get_note_info(&note_id, &xsec_token, "pc_search")
+        .await
+        .map_err(|err| api_err(&err))?;
+    ensure_success(&result)?;
+    let Some(summary) = extract_note_summary(result.data()) else {
+        return Err(CtlError::new(
+            ErrorKind::Failure,
+            "响应中找不到笔记卡片（字段形状可能已变化）",
+        ));
+    };
+    let ts = now_ms();
+    let db = Db::open_default().map_err(db_err)?;
+    db.upsert_note(&TrackedNote {
+        note_id: summary.note_id.clone(),
+        xsec_token: xsec_token.clone(),
+        title: summary.title.clone(),
+        user_id: summary.user_id.clone(),
+        user_name: summary.user_name.clone(),
+        updated_at: ts,
+    })
+    .map_err(db_err)?;
+    db.record_metrics(
+        &summary.note_id,
+        &MetricPoint {
+            ts,
+            liked: summary.liked,
+            collected: summary.collected,
+            comment: summary.comment,
+            share: summary.share,
+        },
+    )
+    .map_err(db_err)?;
+    Ok((
+        json!({
+            "tracked": true,
+            "note_id": summary.note_id,
+            "title": summary.title,
+            "metrics": {
+                "ts": ts,
+                "liked": summary.liked,
+                "collected": summary.collected,
+                "comment": summary.comment,
+                "share": summary.share,
+            },
+        }),
+        json!({}),
+    ))
+}
+
+fn cmd_report(days: i64) -> Result<(Value, Value), CtlError> {
+    let db = Db::open_default().map_err(db_err)?;
+    let now = now_ms();
+    let since = now - days.max(1) * 86_400_000;
+    let notes = db.tracked_notes().map_err(db_err)?;
+    let mut rows = Vec::new();
+    for note in &notes {
+        let series = db.metrics_between(&note.note_id, since).map_err(db_err)?;
+        let latest = db.latest_metrics(&note.note_id).map_err(db_err)?;
+        let (delta, first_ts) = if series.len() >= 2 {
+            let first = series[0];
+            let last = series[series.len() - 1];
+            (
+                json!({
+                    "liked": last.liked - first.liked,
+                    "collected": last.collected - first.collected,
+                    "comment": last.comment - first.comment,
+                    "share": last.share - first.share,
+                }),
+                Some(first.ts),
+            )
+        } else {
+            (
+                json!({"liked": null, "collected": null, "comment": null, "share": null}),
+                None,
+            )
+        };
+        rows.push(json!({
+            "note_id": note.note_id,
+            "title": note.title,
+            "samples": series.len(),
+            "first_ts": first_ts,
+            "latest": latest.map(|point| json!({
+                "ts": point.ts, "liked": point.liked, "collected": point.collected,
+                "comment": point.comment, "share": point.share,
+            })),
+            "delta": delta,
+        }));
+    }
+    let count = rows.len();
+    Ok((
+        json!({"days": days, "notes": rows}),
+        json!({"count": count}),
+    ))
+}
+
+fn cmd_export(out: &str) -> Result<(Value, Value), CtlError> {
+    let db = Db::open_default().map_err(db_err)?;
+    let notes = db.tracked_notes().map_err(db_err)?;
+    let escape = |text: &str| format!("\"{}\"", text.replace('"', "\"\""));
+    let mut csv = String::from(
+        "note_id,title,user_id,user_name,updated_at,liked,collected,comment,share,latest_ts\n",
+    );
+    for note in &notes {
+        let latest = db.latest_metrics(&note.note_id).map_err(db_err)?;
+        let (liked, collected, comment, share, ts) = latest.map_or((0, 0, 0, 0, 0), |point| {
+            (
+                point.liked,
+                point.collected,
+                point.comment,
+                point.share,
+                point.ts,
+            )
+        });
+        let _ = writeln!(
+            csv,
+            "{},{},{},{},{},{liked},{collected},{comment},{share},{ts}",
+            escape(&note.note_id),
+            escape(&note.title),
+            escape(&note.user_id),
+            escape(&note.user_name),
+            note.updated_at
+        );
+    }
+    std::fs::write(out, csv)
+        .map_err(|err| CtlError::new(ErrorKind::Failure, format!("写导出文件失败: {err}")))?;
+    let count = notes.len();
+    Ok((json!({"out": out, "rows": count}), json!({"count": count})))
+}
+
+async fn cmd_research(keyword: &str, limit: usize) -> Result<(Value, Value), CtlError> {
+    let params = SearchNoteParams::new(keyword);
+    let mut api = load_api()?;
+    let collected = api
+        .search_some_note(&params, limit.max(1))
+        .await
+        .map_err(|err| api_err(&err))?;
+    if !collected.success {
+        return Err(CtlError::new(ErrorKind::Failure, collected.msg));
+    }
+    let analysis = analyze_notes(&collected.items);
+    let count = collected.items.len();
+    Ok((
+        json!({"keyword": keyword, "analysis": analysis, "items": collected.items}),
+        json!({"count": count}),
+    ))
+}
+
+async fn cmd_download(url: &str, out: &str) -> Result<(Value, Value), CtlError> {
+    let (note_id, xsec_token) = parse_note_url(url);
+    if note_id.is_empty() {
+        return Err(CtlError::new(ErrorKind::Usage, "无法从链接解析 note_id"));
+    }
+    let mut api = load_api()?;
+    let result = api
+        .get_note_info(&note_id, &xsec_token, "pc_search")
+        .await
+        .map_err(|err| api_err(&err))?;
+    ensure_success(&result)?;
+    let urls = extract_xhscdn_urls(result.data());
+    let mut images: Vec<String> = Vec::new();
+    let mut videos: Vec<String> = Vec::new();
+    for url in urls {
+        if url.contains(".mp4") {
+            if !videos.contains(&url) {
+                videos.push(url);
+            }
+        } else {
+            let clean = no_water_img_url(&url);
+            if !images.contains(&clean) {
+                images.push(clean);
+            }
+        }
+    }
+    let mut media = images.clone();
+    media.extend(videos.iter().cloned());
+    let saved = download_media_to_dir(&media, Path::new(out))
+        .await
+        .map_err(|err| CtlError::new(ErrorKind::Failure, err))?;
+    let saved_paths: Vec<String> = saved.iter().map(|p| p.display().to_string()).collect();
+    Ok((
+        json!({
+            "note_id": note_id,
+            "images": images.len(),
+            "videos": videos.len(),
+            "saved": saved_paths,
+        }),
+        json!({"count": saved.len()}),
+    ))
 }

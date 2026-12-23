@@ -58,6 +58,9 @@ xhsctl/
 | `api/pc_auth.rs` | `PcAuth`：Cookie 校验、`acw_tc` 抽离、用户 ID 与快照 | `XHSPcAuth` |
 | `api/pc.rs` | `PcApi`：通用签名请求装配（`_request_params` 12 步）、限流重试、`bootstrap` / `get_user_me` / `search_note` | `XHS_Apis` |
 | `store.rs` | 会话持久化（`~/.xhsctl/session.json`，0600） | — |
+| `db.rs` | SQLite 指标库（`~/.xhsctl/xhsctl.db`：notes / note_metrics / audit_log） | — |
+| `model.rs` | 笔记摘要提取、计数解析、选题聚合（中位数/分位数/词频） | — |
+| `download.rs` | 去水印媒体下载（UA + referer 的浏览器式请求） | `download_util.py` |
 | `vm/` | 内嵌 QuickJS（rquickjs）执行 `websectiga` 程序；宿主环境 `harness.js` | `websectiga_cli.js` + `websectiga_env.js` |
 | `crates/xhsctl/` | 二进制：clap CLI（login/status/me/search/note/user/feed/doctor）+ MCP stdio 服务（13 工具）、输出信封与退出码 | `main.py` + 各 demo |
 | `policy.rs` | 令牌桶限流 + 日预算、状态分类、指数退避与 461/471 停机 | —（上游缺失） |

@@ -83,3 +83,50 @@ fn usage_error_uses_exit_2() {
         .expect("运行 xhsctl");
     assert_eq!(output.status.code(), Some(2));
 }
+
+#[test]
+fn report_and_export_on_empty_db() {
+    let home = temp_home();
+    // report：会创建空的指标库
+    let (code, json, _) = run(&["--format", "json", "report"], &home);
+    assert_eq!(code, 0);
+    assert_eq!(json["ok"], true);
+    assert_eq!(json["data"]["notes"], serde_json::json!([]));
+    assert_eq!(json["data"]["days"], 7);
+    assert!(
+        std::path::Path::new(&home).join("xhsctl.db").exists(),
+        "首次 report 应创建 xhsctl.db"
+    );
+
+    // doctor 能看到 db
+    let (_, doctor, _) = run(&["--format", "json", "doctor"], &home);
+    assert_eq!(doctor["data"]["db_present"], true);
+
+    // export：写 CSV（含表头）
+    let out = std::path::Path::new(&home).join("out.csv");
+    let out_str = out.display().to_string();
+    let (code, json, _) = run(&["--format", "json", "export", "--out", &out_str], &home);
+    assert_eq!(code, 0);
+    assert_eq!(json["data"]["rows"], 0);
+    let csv = std::fs::read_to_string(&out).expect("CSV 文件");
+    assert!(csv.starts_with(
+        "note_id,title,user_id,user_name,updated_at,liked,collected,comment,share,latest_ts\n"
+    ));
+}
+
+#[test]
+fn track_requires_login() {
+    let home = temp_home();
+    let (code, json, _) = run(
+        &[
+            "--format",
+            "json",
+            "track",
+            "https://www.xiaohongshu.com/explore/abc123",
+        ],
+        &home,
+    );
+    assert_eq!(code, 3, "未登录退出码");
+    assert_eq!(json["ok"], false);
+    assert_eq!(json["error"]["kind"], "not-logged-in");
+}

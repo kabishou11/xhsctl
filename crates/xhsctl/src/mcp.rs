@@ -352,27 +352,6 @@ fn user_ref(args: &JsonObject) -> Result<String, CtlError> {
     Err(CtlError::new(ErrorKind::Usage, "需要 url 或 user_id"))
 }
 
-fn collect_urls(value: &Value, out: &mut Vec<String>) {
-    match value {
-        Value::String(text) => {
-            if text.starts_with("http") && text.contains("xhscdn.com") && !out.contains(text) {
-                out.push(text.clone());
-            }
-        }
-        Value::Array(items) => {
-            for item in items {
-                collect_urls(item, out);
-            }
-        }
-        Value::Object(map) => {
-            for item in map.values() {
-                collect_urls(item, out);
-            }
-        }
-        _ => {}
-    }
-}
-
 fn search_params(args: &JsonObject) -> Result<SearchNoteParams<'static>, CtlError> {
     // 词本身放进 Box::leak 供 &'static str 借用（MCP 调用生命期内有效）
     let query: &'static str = Box::leak(
@@ -575,8 +554,7 @@ async fn dispatch_download_note(args: &JsonObject) -> Result<Value, CtlError> {
         .await
         .map_err(|err| api_err(&err))?;
     ensure_success(&result)?;
-    let mut urls = Vec::new();
-    collect_urls(result.data(), &mut urls);
+    let urls = xhsctl_core::model::extract_xhscdn_urls(result.data());
     let mut images: Vec<String> = Vec::new();
     let mut videos: Vec<String> = Vec::new();
     for url in urls {

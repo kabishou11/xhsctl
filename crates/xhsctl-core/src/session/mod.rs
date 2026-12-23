@@ -10,6 +10,7 @@
 
 pub mod b1_runtime;
 pub mod context;
+pub mod device;
 pub mod dsl;
 pub mod material;
 pub mod state;
@@ -21,6 +22,7 @@ pub use b1_runtime::{
 pub use context::{
     CreatorSignContext, PcSignContext, creator_next_sign_context, pc_next_sign_context,
 };
+pub use device::{PcDeviceProfile, PcDeviceProfileInput};
 pub use dsl::{
     CREATOR_DSN_BOOTSTRAP, CREATOR_DSN_READY, PC_DSN_STATIC, format_dsl_pair,
     normalize_ets_timestamp, parse_dsl_value,

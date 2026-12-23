@@ -42,12 +42,13 @@ xhsctl pgy users --limit 20                    # 蒲公英只读（categories/us
 xhsctl qf users --choice -1 --limit 20         # 千帆只读（categories/users/user/cooperation/shop/item/fans）
 xhsctl topic add "露营装备" --conclusion "中位点赞 300" --plan-date 2026-12-31
 xhsctl benchmark add https://www.xiaohongshu.com/user/profile/<user_id> --name "对标A" --tags 户外
-xhsctl collect search "露营装备" --limit 10 --out ./collect   # 目录 + info.json + detail.txt + CSV（--xlsx 另写 notes.xlsx）
+xhsctl collect search "露营装备" --limit 10 --out ./collect   # 目录 + info.json + detail.txt + note.md + CSV（--xlsx 另写 notes.xlsx）
 xhsctl collect note 1 --out ./archive --with-media             # 单篇笔记归档（支持短序号/链接/note_id）
 
 # 数据追踪与复盘
 xhsctl track "https://www.xiaohongshu.com/explore/<note_id>?xsec_token=..."  # 需要分享链接里的 xsec_token
 xhsctl track --all                             # 复用库内 xsec_token 批量刷新（遇 461 立即停止）
+xhsctl track --all --stale-hours 24            # 仅刷新超过 24 小时未采样的笔记（省预算）
 xhsctl report --days 7                         # 速率 / 每日分桶 / 拐点 / 同账号排名
 xhsctl report --days 7 --html report.html      # 额外输出自包含 HTML 复盘报告（内嵌条图，无外网依赖）
 xhsctl report --days 7 --xlsx report.xlsx     # 额外输出 XLSX 复盘工作簿（Summary / Notes / Daily）

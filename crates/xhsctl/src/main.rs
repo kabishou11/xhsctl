@@ -850,6 +850,9 @@ enum Command {
         /// --all 时最多刷新条数（默认 100，上限 500）
         #[arg(long)]
         limit: Option<usize>,
+        /// 仅刷新超过 N 小时未采样的笔记（配合 --all，节省预算）
+        #[arg(long)]
+        stale_hours: Option<i64>,
     },
     /// 生成追踪笔记的增长报告（速率 / 每日分桶 / 拐点 / 同账号排名）
     Report {
@@ -1410,7 +1413,12 @@ async fn run(cli: Cli) -> Result<(Value, Value), CtlError> {
         Command::Skill {
             action: SkillAction::Install { dir },
         } => cmd_skill_install(dir.as_deref()),
-        Command::Track { url, all, limit } => cmd_track(url.as_deref(), all, limit).await,
+        Command::Track {
+            url,
+            all,
+            limit,
+            stale_hours,
+        } => cmd_track(url.as_deref(), all, limit, stale_hours).await,
         Command::Report { days, html, xlsx } => cmd_report(days, html.as_deref(), xlsx.as_deref()),
         Command::Export {
             out,
@@ -2591,10 +2599,20 @@ async fn cmd_track(
     url: Option<&str>,
     all: bool,
     limit: Option<usize>,
+    stale_hours: Option<i64>,
 ) -> Result<(Value, Value), CtlError> {
     if all {
+        if stale_hours.is_some_and(|hours| hours <= 0) {
+            return Err(CtlError::new(ErrorKind::Usage, "--stale-hours 必须大于 0"));
+        }
         let max = limit.unwrap_or(100).clamp(1, MAX_ITEMS_LIMIT);
-        return refresh_tracked_notes(max).await;
+        return refresh_tracked_notes(max, stale_hours).await;
+    }
+    if stale_hours.is_some() {
+        return Err(CtlError::new(
+            ErrorKind::Usage,
+            "--stale-hours 只能与 --all 一起使用",
+        ));
     }
     let Some(url) = url else {
         return Err(CtlError::new(
@@ -2653,21 +2671,52 @@ async fn cmd_track(
 }
 
 /// `track --all`：复用库内 `xsec_token` 逐条刷新（令牌桶 + 风控守卫；遇 461/471 立即停止）。
-async fn refresh_tracked_notes(max: usize) -> Result<(Value, Value), CtlError> {
+#[expect(
+    clippy::too_many_lines,
+    reason = "批量刷新含过期过滤、逐条请求、失败汇总与输出信封"
+)]
+async fn refresh_tracked_notes(
+    max: usize,
+    stale_hours: Option<i64>,
+) -> Result<(Value, Value), CtlError> {
     let db = Db::open_default().map_err(db_err)?;
     let notes = db.tracked_notes().map_err(db_err)?;
     let tracked_total = notes.len();
-    if notes.is_empty() {
+    let now = now_ms();
+    let threshold = stale_hours.map(|hours| hours.saturating_mul(3_600_000));
+    let mut skipped_fresh = 0usize;
+    let mut candidates = Vec::new();
+    for note in notes {
+        if let Some(threshold) = threshold {
+            let fresh = db
+                .latest_metrics(&note.note_id)
+                .map_err(db_err)?
+                .is_some_and(|point| now.saturating_sub(point.ts) < threshold);
+            if fresh {
+                skipped_fresh += 1;
+                continue;
+            }
+        }
+        candidates.push(note);
+    }
+    if candidates.is_empty() {
         return Ok((
-            json!({"refreshed": true, "tracked_total": 0, "items": [], "ok_count": 0, "failed_count": 0}),
-            json!({"count": 0, "failed": 0}),
+            json!({
+                "refreshed": true,
+                "tracked_total": tracked_total,
+                "skipped_fresh": skipped_fresh,
+                "items": [],
+                "ok_count": 0,
+                "failed_count": 0,
+            }),
+            json!({"count": 0, "failed": 0, "skipped_fresh": skipped_fresh}),
         ));
     }
     let mut api = load_api()?;
     let mut items = Vec::new();
     let mut ok_count = 0usize;
     let mut failed_count = 0usize;
-    for note in notes.into_iter().take(max) {
+    for note in candidates.into_iter().take(max) {
         let note_id = note.note_id.clone();
         let title = note.title.clone();
         let xsec_token = note.xsec_token.clone();
@@ -2731,12 +2780,18 @@ async fn refresh_tracked_notes(max: usize) -> Result<(Value, Value), CtlError> {
         json!({
             "refreshed": true,
             "tracked_total": tracked_total,
+            "skipped_fresh": skipped_fresh,
             "attempted": count,
             "ok_count": ok_count,
             "failed_count": failed_count,
             "items": items,
         }),
-        json!({"count": count, "failed": failed_count, "truncated": tracked_total > count}),
+        json!({
+            "count": count,
+            "failed": failed_count,
+            "skipped_fresh": skipped_fresh,
+            "truncated": tracked_total > count + skipped_fresh,
+        }),
     ))
 }
 
@@ -4119,6 +4174,22 @@ async fn collect_items(
         std::fs::write(note_dir.join("detail.txt"), detail_txt).map_err(|err| {
             CtlError::new(ErrorKind::Failure, format!("写 detail.txt 失败: {err}"))
         })?;
+        let display_title = if title.is_empty() {
+            "(无标题)"
+        } else {
+            &title
+        };
+        let desc_text = if desc.is_empty() { "(无正文)" } else { desc };
+        let tags_text = if tags.is_empty() {
+            "(无)".to_owned()
+        } else {
+            tags.join(", ")
+        };
+        let archive_md = format!(
+            "# {display_title}\n\n- 笔记ID: {note_id}\n- 作者: {user_name} ({user_id})\n- 链接: {link}\n- 采集时间: {collected_at}\n- 互动: 点赞 {liked} · 收藏 {collected_count} · 评论 {comment} · 分享 {share}\n- 话题: {tags_text}\n\n## 正文\n\n{desc_text}\n\n## 媒体\n\n{media_lines}\n"
+        );
+        std::fs::write(note_dir.join("note.md"), archive_md)
+            .map_err(|err| CtlError::new(ErrorKind::Failure, format!("写 note.md 失败: {err}")))?;
         rows.push(json!({
             "note_id": note_id,
             "title": title,

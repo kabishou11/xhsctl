@@ -17,6 +17,7 @@
 | 库层写方法可被外部直接调用 | `pgy::send_invite`、`live::send_comment`、`pc::report_*`/`sync_search_history*`、`push::send_*`（多数）降级 `pub(crate)` + 写门说明；协议测试用方法 `#[doc(hidden)]` | CLI/MCP 不暴露写面 |
 | 媒体下载不受限流/预算/张数约束 | `download_media_to_dir_with`：逐 URL 令牌 + 预算落盘 + 张数 60 / 体积 300 MiB 上限；`cmd_download` 复用 API 限流状态（含减半） | CDN 下载纳入同一护栏 |
 | 蒲公英 / 千帆基址硬编码，无法本地 mock 端到端验证 | `PgyClient`/`QfClient` 增加 `with_base_url`，CLI 与 MCP 接线 `XHSCTL_TEST_ENDPOINTS.pgy`；mock 服务端补齐蒲公英/千帆各接口响应；CLI 端到端覆盖 7 个蒲公英与 7 个千帆只读子命令 | 全接口域均有 mock 契约回归 |
+| `track --all` 每次全量刷新，刚采样过的笔记也会重复请求浪费预算；`collect` 归档缺人类可读文档 | `track --all --stale-hours N` 按最新样本时间过滤并返回 `skipped_fresh`；`collect` 每篇额外输出 `note.md`（标题/作者/链接/互动/话题/正文/媒体，便于入 Obsidian）；CLI 端到端覆盖 | 省预算 + 归档可读 |
 | 选题库与发布、复盘之间缺少闭环 | `creator publish --topic-id` / `creator retry` 成功后自动把关联选题标记 `published` 并写入 note_id/标题（options 落库，重试同样生效）；`overview` 运维块新增按计划日期排序的 `upcoming_topics`（表格同步展示）；`report --xlsx` 输出 Summary/Notes/Daily 三工作表（含速率浮点列） | 调研→选题→发布→复盘串成闭环 |
 | 运营导出缺少 Excel 格式（上游也没有） | `xhsctl-core::xlsx` 极简 XLSX 写出器（Stored ZIP + 内联字符串/整数 + 首行冻结 + 自动筛选，零新依赖）；`export --xlsx` 输出 Notes 快照 + 可选 Series 时间序列双工作表；`collect note/user/search --xlsx` 与 CSV 并行写 `notes.xlsx`；标准 `zipfile`/XML 解析验证通过；CLI 端到端覆盖 | 运营表格可直接交付 Excel |
 | `collect note`/短序号采集时条目只有 `id` 无卡片，`notes.csv` 与目录名的标题/作者为空 | `collect_items` 在拉取详情后用 `extract_note_summary` 回填缺失的标题/作者（目录名、CSV/XLSX、detail.txt 一致） | 归档信息完整 |

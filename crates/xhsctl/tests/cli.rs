@@ -1278,6 +1278,25 @@ fn mock_endpoints_end_to_end_flow() {
     let (code, json, _) = run_env(&["--format", "json", "track", "--all"], &home, &env);
     assert_eq!(code, 0, "{json}");
     assert_eq!(json["data"]["ok_count"], 1);
+    // --stale-hours：刚采样过的笔记跳过（不再发请求）
+    let requests_before_stale = server.requests().len();
+    let (code, json, _) = run_env(
+        &["--format", "json", "track", "--all", "--stale-hours", "24"],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["ok_count"], 0);
+    assert_eq!(json["data"]["skipped_fresh"], 1);
+    assert_eq!(json["data"]["items"].as_array().expect("items").len(), 0);
+    assert_eq!(server.requests().len(), requests_before_stale);
+    let (code, json, _) = run_env(
+        &["--format", "json", "track", "--all", "--stale-hours", "0"],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 2);
+    assert_eq!(json["error"]["kind"], "usage");
     let (code, json, _) = run_env(&["--format", "json", "report", "--days", "7"], &home, &env);
     assert_eq!(code, 0, "{json}");
     assert_eq!(json["data"]["notes"][0]["note_id"], "note-1");
@@ -1383,6 +1402,10 @@ fn mock_endpoints_end_to_end_flow() {
     let note_dir = items[0]["dir"].as_str().expect("dir");
     assert!(std::path::Path::new(note_dir).join("info.json").exists());
     assert!(std::path::Path::new(note_dir).join("detail.txt").exists());
+    let note_md =
+        std::fs::read_to_string(std::path::Path::new(note_dir).join("note.md")).expect("note.md");
+    assert!(note_md.starts_with("# 咖啡探店指南"), "{note_md}");
+    assert!(note_md.contains("## 正文"), "{note_md}");
     assert!(
         std::path::Path::new(&collect_out)
             .join("notes.csv")

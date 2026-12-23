@@ -4,6 +4,8 @@
 > 行号前未写文件名的 `:行号` 一律指 `apis/xhs_pc_login_apis.py`。
 > 会话状态对象（`PcDeviceProfile`、`XHSPcAuth`、Cookie 存储语义）见 `03-session-state.md`；签名算法本体不在本文范围。
 > 本文全部内容为静态阅读所得，未执行上游代码，也未向任何接口发请求。服务端的实际响应内容一律视为未确认。
+>
+> **相关文档**：`a1`/`webId` 算法与测试向量见 `02a-sign-core.md` §1，追踪头见 §2，`X-S-Common` 字段布局见 §4，`webSsk` 到 X-S `x6`/`x7` 的派生见 §7；MNS 输出门禁见 `02b-mns.md` §9；登录链 `_signed_request_params` 的参数视角见 `02c-ids-and-params.md` §4.8。
 
 ## 1. 概述
 
@@ -35,7 +37,7 @@
 
 | 方法 | 输入 | 输出 | 副作用 |
 |---|---|---|---|
-| `generate_init_cookies()` | 无 | 匿名 Cookie 字典（含访客 `web_session`） | 新建 `profile`；`_login_b1`、`profile_data`、`_webprofile_reported` 复位；约 9 次 HTTP 请求 |
+| `generate_init_cookies()` | 无 | 匿名 Cookie 字典（含访客 `web_session`） | 新建 `profile`；`_login_b1`、`profile_data`、`_webprofile_reported` 复位；9 或 10 次 HTTP 请求（`_dsl` 已有进程级缓存时 9 次，否则多 1 次 DS GET） |
 | `ensure_webprofile(cookies)` | Cookie 字典 | `gid` 字符串 | 写入 `cookies['gid']`；`fingerprint_ready=True`、`profile_count += 1`、`_webprofile_reported=True`、生成 `_login_b1` |
 | `generate_qrcode(cookies)` | Cookie 字典 | `(success, msg, data)`，`data` 含 `cookies`/`qr_id`/`code`/`qr_url` | 合并响应 Cookie |
 | `check_qrcode_status(qr_id, code, cookies)` | 二维码标识 | `(success, msg, cookies)`；状态为 2 时内部完成登录 | 可能替换 `web_session` |
@@ -117,7 +119,7 @@
 | `origin` | `https://www.xiaohongshu.com` |
 | `priority` | `u=1, i` |
 | `sec-fetch-dest` / `sec-fetch-mode` / `sec-fetch-site` | `empty` / `cors` / `same-site` |
-| `x-xray-traceid` | 32 位十六进制：`((now_ms << 23) | seq)` 取低 64 位补零到 16 位，再接 64 位随机数补零到 16 位（`params.py:238-246`） |
+| `x-xray-traceid` | 32 位十六进制：`((now_ms << 23) \| seq)` 取低 64 位补零到 16 位，再接 64 位随机数补零到 16 位（`params.py:238-246`） |
 | `x-b3-traceid` | 16 个字符，取自 `abcdef0123456789`（`params.py:131-135`） |
 | `sec-ch-ua-platform` / `sec-ch-ua` / `sec-ch-ua-mobile` | `"Windows"` / `sign_context['secChUa']` / `?0` |
 | `content-type` | `application/json;charset=UTF-8`，仅当 `data not in ('', None)`（字典 `{}` 也算有 body） |
@@ -253,6 +255,21 @@ return cookies
   - `local_storage['webSsk'] = json.dumps({'xhs-pc-web': ssk}, ensure_ascii=False, separators=(',', ':'))`，即 `{"xhs-pc-web":"<44 字符 base64>"}`；`profile.update_storage(local_storage=...)`。
   - `profile.mark_fingerprint_ready(True)`——此后自动档位全部解析为 `0301`。
 - 返回 `data`。任何异常直接上抛（由 `qrcode_login`/`phone_login` 的第 1 步捕获）。
+
+**冷链各步的响应处理与失败行为汇总**
+
+| 步骤 | 是否检查状态 | 从响应提取 | 写入 | 失败行为 |
+|---|---|---|---|---|
+| 1a / 1b | 否 | 仅 `Set-Cookie` | 登录 Cookie 字典与主机存储；除 `abRequestId` 外在步骤 2 被丢弃 | 不检查响应；1c 缺 `abRequestId` 时抛 `RuntimeError` |
+| 3 honeypot | 否 | 仅 `Set-Cookie` | 同上 | 不检查 |
+| 4 redcaptcha | 否 | 仅 `Set-Cookie` | 同上；`mns_seq` 加 1 | 不检查 |
+| 5 sem_sdk | 否 | 仅 `Set-Cookie`（归 `pages.xiaohongshu.com` 主机） | 同上 | 不检查 |
+| 6 DS scripting | 是：`resp.ok` 且 `res['success']` | `res['data']['data']` 里的 `getdss()` 数字串 | `self.dsl` | `RuntimeError`：响应 `msg` / `scripting HTTP {状态码}` / `DS scripting response is empty or missing getdss()` |
+| 7 sbtsource | 否 | 仅 `Set-Cookie` | 同上 | 不检查 |
+| 8 seccallback | 是：同步骤 6 | `res['data']['secPoisonId']`、`res['data']['data']`（程序） | `cookies['websectiga']`、`cookies['sec_poison_id']`、`last_tiga_update_time`、`dsllt` | `RuntimeError`：响应文案 / `seccallback response is missing secPoisonId or program data` / websectiga 生成失败 |
+| 9 activate | 是：同步骤 6 | `res['data']['session']`、`res['data']['ssk']` | `cookies['web_session']`、`local_storage['webSsk']`、`fingerprint_ready=True` | `RuntimeError`：响应文案 / `login/activate did not issue visitor web_session` / `login/activate did not issue encrypted SSK` / 解密失败 |
+
+步骤 6、8、9 都会先 `resp.json()`，响应体不是 JSON 时异常直接上抛（未捕获）。冷链中任何未捕获异常都由 `qrcode_login` / `phone_login` 的第 1 步统一捕获并返回 `None`。
 
 ### 3.2 冷链里的状态写入汇总
 

@@ -4,6 +4,8 @@
 > 行号前未写文件名的 `:行号` 一律指 `apis/xhs_creator_login_apis.py`。
 > 会话状态对象（`CreatorDeviceProfile`、`XHSCreatorAuth`、`from_pc_auth`、Cookie 存储语义、材料路由表）见 `03-session-state.md`；签名算法本体不在本文范围。
 > 本文全部内容为静态阅读所得，未执行上游代码，也未向任何接口发请求。服务端的实际响应内容一律视为未确认。
+>
+> **相关文档**：MNS 三档与 Creator 的输出长度门禁（`0201` 长 200、`0101` 长 196/197/198）见 `02b-mns.md` §9；b1 字段与编码见 `02a-sign-core.md` §5。
 
 ## 1. 概述
 

@@ -7,11 +7,10 @@ exclude = ["spikes"]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
-license = "MIT"
+# 仅供学习交流、禁止商用：见 LICENSE 与 docs/compliance.md
+license-file = "LICENSE"
 authors = ["kabishou11"]
 repository = "https://github.com/kabishou11/xhsctl"
-# 许可门槛解除前不发布，见 AGENTS.md 与 docs/compliance.md
-publish = false
 
 [workspace.lints.rust]
 unsafe_code = "deny"

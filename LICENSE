@@ -1,21 +1,35 @@
-MIT License
+xhsctl 学习用途声明与许可条款
 
-Copyright (c) 2026 kabishou11
+版权所有 (c) 2026 kabishou11 及各算法原始作者（见下文致谢）
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+一、授权范围
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+1. 本项目及全部源代码仅供学习交流、技术研究与个人非商业用途。
+2. 任何人可自由地阅读、研究、修改本项目，并可出于上述目的复制、
+   分发本项目或其修改版本，但必须保留本声明全文。
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+二、限制
+
+1. 禁止将本项目或其任何部分用于商业目的，包括但不限于：销售、
+   商业服务、付费产品集成、流量变现或任何直接/间接营利活动。
+2. 禁止移除或遮蔽代码中的版权与致谢信息。
+3. 本项目按“现状”提供，不作任何明示或默示的保证。
+
+三、非官方声明
+
+本项目是非官方工具，与小红书公司（Xingyin Information Technology
+Co., Ltd.）没有任何关联、授权或合作关系。“小红书”、“XHS” 及相关
+商标归其权利人所有。使用本项目前请阅读并遵守小红书用户协议与
+社区规范；因使用本项目产生的一切后果由使用者自行承担。
+
+四、致谢与衍生说明
+
+本项目在协议行为研究上参考并借鉴了以下开源项目，谨此致谢：
+
+- cv-cat/Spider_XHS —— 协议行为的规格来源（学习用途声明）；
+- Cloxl/xhshow —— 部分签名算法的参考实现（MIT License, (c) 2024 Cloxl）；
+- jackwener/xiaohongshu-cli —— 工程形态与限流设计的参考
+  （依其声明为 Apache-2.0）。
+
+各来源的覆盖范围与使用方式见 docs/compliance.md 与
+docs/m0/license-audit.md。

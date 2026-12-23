@@ -4,10 +4,9 @@ description = "xhsctl 核心库：小红书协议、签名、会话与接口"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license-file.workspace = true
 authors.workspace = true
 repository.workspace = true
-publish.workspace = true
 
 [dependencies]
 aes-gcm = "0.10"

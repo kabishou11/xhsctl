@@ -1,29 +1,31 @@
 # 合规状态
 
-本文件记录与公开发布相关的许可与合规事实。**公开仓库、发版（crates.io / npm / Homebrew）之前，本文件里的许可门槛必须解除。**
+本文件记录与发布相关的许可与合规事实。
 
-## 1. 上游许可状态（2026-12-23 核实）
+## 1. 许可立场（用户 2026-12-23 决定）
 
-- 上游 `cv-cat/Spider_XHS`（提交 `7b5a8f3`，2026-12-18）**没有 LICENSE 文件**：
-  `LICENSE`、`LICENSE.md`、`COPYING` 均为 404；仓库侧边栏不显示 License。
-- README 徽章写 MIT，但链接指向不存在的文件；README 另有一句
-  「本项目仅供学习交流使用，禁止任何商业化行为，如有违反，后果自负」。
-- 结论：以文件论，仓库处于“保留所有权利”的默认状态；徽章与禁商用条款互相矛盾。
-  未经作者书面澄清前，逐行翻译其代码属于演绎作品，不能以 MIT 发布。
+**本项目与上游 cv-cat/Spider_XHS 保持同一立场：仅供学习交流、技术研究与个人非商业用途，禁止任何商业化行为。**
 
-## 2. 本项目的应对
+- LICENSE 为自写的非商用学习条款（含致谢段），不是 MIT；
+- 发布渠道：GitHub 公开仓库、GitHub Releases、crates.io（`license-file`）；
+  **放弃 Homebrew**（要求 OSI 许可证）等只收开源许可的渠道；
+- 原先“公开前须获作者书面许可”的门槛由此解除——我们不再以 MIT 发布衍生算法，
+  而是与上游同样的非商用学习立场。给 cv-cat 的礼节性告知信仍建议发出
+  （[upstream-license-inquiry.md](m0/upstream-license-inquiry.md)），但不再阻塞发布。
 
-1. **洁净室路线**：不复制上游源码；行为以 `docs/spec/` 的文字规格为准，
-   规格由独立代理只读分析写成，重写实现不参照上游代码逐行对照。
-2. **向量而非代码**：`spikes/sign/vectors/` 只包含参考实现的输出向量
-   （测试数据），不包含上游源码。
-3. **发布门槛**：向作者发出书面询问（见 [upstream-license-inquiry.md](upstream-license-inquiry.md)），
-   在获得书面许可前：
-   - 仓库保持私有；
-   - 不发布到 crates.io、npm、Homebrew；
-   - README 不宣称“移植自 Spider_XHS”。
-4. **算法来源标注**：`docs/m0/license-audit.md` 记录了每个算法产物是否有
-   许可明确的替代来源（xhshow 为 MIT；jackwener 声明 Apache-2.0 但无正文）。
+## 2. 聚合与致谢
+
+xhsctl 聚合多个仓库的成果（详见 [m0/aggregation-map.md](m0/aggregation-map.md)）：
+
+| 来源 | 许可 | 使用方式 |
+|---|---|---|
+| cv-cat/Spider_XHS | 无正文；README 声明学习用途、禁止商用 | **只作行为规格**（`docs/spec/`，洁净室），不逐行翻译 |
+| Cloxl/xhshow | MIT（有正文，© 2024 Cloxl） | 算法可直接移植，LICENSE 致谢段保留其声明 |
+| jackwener/xiaohongshu-cli | 声明 Apache-2.0（无正文） | 工程形态借鉴；其签名本就委托 xhshow |
+
+审计细节见 [m0/license-audit.md](m0/license-audit.md)。注意其中两条已确认的瑕疵：
+jackwener 的 `creator_signing.py` 自述移植自仓库外的 TypeScript 项目（许可未确认）；
+协议常量（字母表、密钥流、S-box）是从小红书客户端提取的事实，权利状态不因来源仓库的许可证而改变。
 
 ## 3. 平台合规（产品定位边界）
 
@@ -41,5 +43,5 @@
 | 日期 | 事项 | 状态 |
 |---|---|---|
 | 2026-12-23 | 核实上游无许可证正文；许可审计完成 | 已完成 |
-| 待办 | 询问信经用户发出 | 未发出 |
-| 待办 | 收到作者答复 | 未收到 |
+| 2026-12-23 | **用户决定：与上游同立场（学习用途、禁止商用），许可门槛解除** | 已决定 |
+| 待办 | 礼节性告知信经用户发出（不阻塞发布） | 未发出 |

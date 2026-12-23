@@ -4,6 +4,8 @@
 > 覆盖：`xhs_utils/xhs_core/auth.py`、`xhs_utils/xhs_core/cookies.py`、`xhs_utils/xhs_pc/{state,auth,dsl}.py`、`xhs_utils/xhs_creator/{state,auth,dsl}.py`、`xhs_utils/xhs_auth.py`。
 > 登录期的 HTTP 流程见 `04-login-pc.md`、`05-login-creator.md`。签名算法本体（MNS / X-s / X-S-Common / b1 / profileData / websectiga）不在本文范围，本文只规定它们从会话状态取到哪些输入。
 > 本文全部内容为静态阅读所得，未执行上游代码。
+>
+> **相关文档**：签名算法本体见 `02a-sign-core.md`（a1/webId、追踪头、X-s、X-S-Common、b1、profileData、webSsk）、`02b-mns.md`（MNS 三档与输出长度门禁）、`02c-ids-and-params.md`（请求参数装配；其 §3 从“哪些字段进签名”的角度描述了同一批状态对象，与本文事实一致）、`02d-rap.md`（x-rap-param）。本文只规定这些算法从会话状态取到哪些输入、何时刷新。
 
 ## 1. 概述
 

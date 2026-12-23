@@ -670,6 +670,9 @@ enum CollectAction {
         /// 额外写出 notes.xlsx（Excel 汇总表）
         #[arg(long)]
         xlsx: bool,
+        /// 不抓取每条笔记详情（更快、更省预算；列表条目信息直接归档；与 --with-media 互斥）
+        #[arg(long)]
+        no_detail: bool,
     },
     /// 按关键词搜索采集
     Search {
@@ -687,6 +690,9 @@ enum CollectAction {
         /// 额外写出 notes.xlsx（Excel 汇总表）
         #[arg(long)]
         xlsx: bool,
+        /// 不抓取每条笔记详情（更快、更省预算；列表条目信息直接归档；与 --with-media 互斥）
+        #[arg(long)]
+        no_detail: bool,
     },
 }
 
@@ -4319,13 +4325,21 @@ async fn cmd_collect(action: CollectAction) -> Result<(Value, Value), CtlError> 
             limit,
             with_media,
             xlsx,
+            no_detail,
         } => {
+            if no_detail && with_media {
+                return Err(CtlError::new(
+                    ErrorKind::Usage,
+                    "--no-detail 与 --with-media 不能同时使用",
+                ));
+            }
             collect_user(
                 &url,
                 &out,
                 limit.unwrap_or(20).clamp(1, MAX_ITEMS_LIMIT),
                 with_media,
                 xlsx,
+                !no_detail,
             )
             .await
         }
@@ -4335,13 +4349,21 @@ async fn cmd_collect(action: CollectAction) -> Result<(Value, Value), CtlError> 
             limit,
             with_media,
             xlsx,
+            no_detail,
         } => {
+            if no_detail && with_media {
+                return Err(CtlError::new(
+                    ErrorKind::Usage,
+                    "--no-detail 与 --with-media 不能同时使用",
+                ));
+            }
             collect_search(
                 &keyword,
                 &out,
                 limit.clamp(1, MAX_ITEMS_LIMIT),
                 with_media,
                 xlsx,
+                !no_detail,
             )
             .await
         }
@@ -4358,8 +4380,17 @@ async fn collect_note(
     let item = json!({"id": note_id, "xsec_token": token});
     let mut api = load_api()?;
     let root = Path::new(out);
-    let (rows, csv_path, xlsx_path) =
-        collect_items(&mut api, &[item], root, with_media, xlsx, "notes.csv", None).await?;
+    let (rows, csv_path, xlsx_path) = collect_items(
+        &mut api,
+        &[item],
+        root,
+        with_media,
+        true,
+        xlsx,
+        "notes.csv",
+        None,
+    )
+    .await?;
     let count = rows.len();
     Ok((
         json!({
@@ -4379,6 +4410,7 @@ async fn collect_user(
     max: usize,
     with_media: bool,
     xlsx: bool,
+    fetch_detail: bool,
 ) -> Result<(Value, Value), CtlError> {
     let (user_id, _) = parse_note_url(url);
     if user_id.is_empty() {
@@ -4415,6 +4447,7 @@ async fn collect_user(
         &items,
         root,
         with_media,
+        fetch_detail,
         xlsx,
         "notes.csv",
         Some((&user_id, &nickname)),
@@ -4441,6 +4474,7 @@ async fn collect_search(
     max: usize,
     with_media: bool,
     xlsx: bool,
+    fetch_detail: bool,
 ) -> Result<(Value, Value), CtlError> {
     let params = SearchNoteParams::new(keyword);
     let mut api = load_api()?;
@@ -4454,8 +4488,17 @@ async fn collect_search(
     let truncated = collected.truncated;
     let items = dedupe_note_items(&collected.items);
     let root = Path::new(out);
-    let (rows, csv_path, xlsx_path) =
-        collect_items(&mut api, &items, root, with_media, xlsx, "notes.csv", None).await?;
+    let (rows, csv_path, xlsx_path) = collect_items(
+        &mut api,
+        &items,
+        root,
+        with_media,
+        fetch_detail,
+        xlsx,
+        "notes.csv",
+        None,
+    )
+    .await?;
     let count = rows.len();
     Ok((
         json!({
@@ -4474,11 +4517,16 @@ async fn collect_search(
     clippy::too_many_lines,
     reason = "采集单条笔记的落盘流程集中在一处便于核对输出结构"
 )]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "采集选项（媒体/详情/表格/CSV 名/作者回退）集中传递"
+)]
 async fn collect_items(
     api: &mut PcApi,
     items: &[Value],
     root: &Path,
     with_media: bool,
+    fetch_detail: bool,
     xlsx: bool,
     csv_name: &str,
     fallback: Option<(&str, &str)>,
@@ -4510,7 +4558,7 @@ async fn collect_items(
         };
         let mut detail_value = Value::Null;
         let mut detail_error: Option<String> = None;
-        if !note_id.is_empty() {
+        if fetch_detail && !note_id.is_empty() {
             match api.get_note_info(&note_id, &token, "pc_search").await {
                 Ok(result) if result.success => detail_value = result.data().clone(),
                 Ok(result) => detail_error = Some(result.msg),

@@ -72,7 +72,7 @@ xhsctl im inbox --limit 20                          # 私信未读会话 + 待�
 | 发现 | `discover trending` / `channels` / `board <user_id>` / `dqa <source>` / `suggest "关键词"`；`feed --category food|fashion|cosmetics|movie|career|love|home|gaming|travel|fitness` 热榜频道别名 |
 | 选题与对标 | `research "词" --save [--md file]`、`topic add|list|update|remove`、`benchmark add|list|remove`、`benchmark analyze <user> [--limit N]`（只读互动分布/词频/代表笔记）；`overview` 展示待发选题；`creator publish --topic-id` 成功后回写选题为已发布 |
 | 蒲公英 / 千帆（只读） | `pgy categories|users|user|fans|fans-history|notes|self-info`、`qf categories|users|user|cooperation|shop|item|fans` |
-| 批量采集 | `collect note <引用>`（单篇归档，含 note.md）、`collect user <url>`、`collect search "词"`（`--out`、`--limit`、`--with-media`、`--xlsx` 另写 `notes.xlsx`） |
+| 批量采集 | `collect note <引用>`（单篇归档，含 note.md）、`collect user <url>`、`collect search "词"`（`--out`、`--limit`、`--with-media`、`--xlsx` 另写 `notes.xlsx`、`--no-detail` 跳过逐条详情快速导出） |
 | 追踪 / 复盘 | `track <url>`、`track --all [--stale-hours N]`、`report --days 7 [--html file] [--xlsx file]`、`overview [--offline]`（本地表现 + 运维状态 + 在线账号/通知）、`export`（CSV/JSON/XLSX） |
 | 数据库维护 | `db backup --out file`、`db restore file --yes` |
 | 素材 / 发布历史 | `asset add|scan|list|remove`、`creator history`、`creator publish ... [--asset-ids 1,2]`、`creator retry <id> --yes`（复用已上传 fileIds 重试提交） |

@@ -878,6 +878,75 @@ fn asset_library_add_list_remove() {
 }
 
 #[test]
+fn mock_collect_fast_mode_skips_detail_requests() {
+    let home = temp_home();
+    let server = common::MockServer::start();
+    common::write_mock_session(&home);
+    let endpoints = server.endpoints_json();
+    let env = [("XHSCTL_TEST_ENDPOINTS", endpoints.as_str())];
+    let out = format!("{home}/collect-fast");
+    let (code, json, _) = run_env(
+        &[
+            "--format",
+            "json",
+            "collect",
+            "search",
+            "咖啡",
+            "--limit",
+            "2",
+            "--no-detail",
+            "--xlsx",
+            "--out",
+            &out,
+        ],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 0, "{json}");
+    let items = json["data"]["items"].as_array().expect("items");
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["title"], "咖啡探店指南");
+    assert_eq!(items[0]["liked"], 12000);
+    assert!(std::path::Path::new(&out).join("notes.csv").exists());
+    assert!(std::path::Path::new(&out).join("notes.xlsx").exists());
+    let note_dir = items[0]["dir"].as_str().expect("dir");
+    let note_md =
+        std::fs::read_to_string(std::path::Path::new(note_dir).join("note.md")).expect("note.md");
+    assert!(note_md.starts_with("# 咖啡探店指南"), "{note_md}");
+    let requests = server.requests();
+    assert!(
+        requests
+            .iter()
+            .any(|line| line.contains("/api/sns/web/v2/search/notes"))
+    );
+    assert!(
+        !requests
+            .iter()
+            .any(|line| line.contains("/api/sns/web/v1/feed")),
+        "快速模式不应抓取笔记详情: {requests:?}"
+    );
+
+    // --no-detail 与 --with-media 互斥
+    let (code, json, _) = run_env(
+        &[
+            "--format",
+            "json",
+            "collect",
+            "search",
+            "咖啡",
+            "--no-detail",
+            "--with-media",
+            "--out",
+            &out,
+        ],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 2);
+    assert_eq!(json["error"]["kind"], "usage");
+}
+
+#[test]
 fn mock_share_text_and_short_link_refs() {
     let home = temp_home();
     let server = common::MockServer::start();

@@ -17,12 +17,14 @@ cipher = "0.4"
 des = "0.8"
 flate2 = { version = "1", default-features = false, features = ["zlib"] }
 md-5 = "0.10"
+serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha1 = "0.10"
 thiserror = "2"
 x25519-dalek = { version = "2", features = ["static_secrets"] }
 
 [dev-dependencies]
+serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 
 [lints]

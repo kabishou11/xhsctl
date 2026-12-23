@@ -1,4 +1,4 @@
-//! MCP 服务：把核心只读能力暴露为 32 个 `xhs_*` 工具（stdio / Streamable HTTP）。
+//! MCP 服务：把核心只读能力暴露为 35 个 `xhs_*` 工具（stdio / Streamable HTTP）。
 //!
 //! 每个返回列表的工具支持 `limit` / `fields` / `summary` 以控制上下文体积：
 //! `limit` 前置到抓取阶段（并在超出时给出 `truncated`），`fields` 支持点路径投影
@@ -602,17 +602,21 @@ fn apply_controls(mut data: Value, args: &JsonObject) -> Value {
 }
 
 fn note_ref(args: &JsonObject) -> Result<(String, String), CtlError> {
-    if let Some(url) = get_str(args, "url") {
+    let (note_id, mut token) = if let Some(url) = get_str(args, "url") {
         let (note_id, token) = parse_note_url(&url);
         if note_id.is_empty() {
             return Err(CtlError::new(ErrorKind::Usage, "无法从 url 解析 note_id"));
         }
-        let token = get_str(args, "xsec_token").unwrap_or(token);
-        return Ok((note_id, token));
+        (note_id, get_str(args, "xsec_token").unwrap_or(token))
+    } else {
+        let note_id = get_str(args, "note_id")
+            .ok_or_else(|| CtlError::new(ErrorKind::Usage, "需要 url 或 note_id"))?;
+        (note_id, get_str(args, "xsec_token").unwrap_or_default())
+    };
+    if token.is_empty() {
+        token = crate::cached_xsec_token(&note_id).unwrap_or_default();
     }
-    let note_id = get_str(args, "note_id")
-        .ok_or_else(|| CtlError::new(ErrorKind::Usage, "需要 url 或 note_id"))?;
-    Ok((note_id, get_str(args, "xsec_token").unwrap_or_default()))
+    Ok((note_id, token))
 }
 
 fn user_ref(args: &JsonObject) -> Result<String, CtlError> {

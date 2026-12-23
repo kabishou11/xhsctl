@@ -114,7 +114,7 @@ xhsctl skill install                         # 安装 SKILL.md 到 ~/.agents/ski
 | `xhsctl.db` | 追踪笔记、互动时间序列、审计、选题库、对标、素材库、发布历史 | — |
 | `covers/` | 素材库视频封面缓存（JPEG） | — |
 
-`track <url>` 需要分享链接里的 `xsec_token`；`track --all` 复用库内保存的 `xsec_token`，失效时会给出重新登记提示。
+`track <url>` 需要分享链接里的 `xsec_token`；`track --all` 复用库内保存的 `xsec_token`，失效时会给出重新登记提示。`note` / `comments` / `download` / `track` 与 MCP 笔记工具在 URL 缺少 `xsec_token` 时会自动回退使用本地已追踪笔记保存的 token。
 
 全局参数 `--sign-format xys|xyw`：默认 `xys`（XYS_ 信封）。`xyw` 仅对 PC 数据接口白名单（`user_posted` / `user/otherinfo` / `note/like/page` / `note/collect/page`）把 `x-s` 换成 `XYW_` 签名，其余请求仍走 XYS_；真实账号上的效果待风控恢复后验证。
 

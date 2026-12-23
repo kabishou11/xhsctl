@@ -988,6 +988,10 @@ fn creator_retry_requires_yes_and_history_record() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "端到端覆盖 me/搜索/详情/评论/追踪/报表/用户/通知/调研"
+)]
 fn mock_endpoints_end_to_end_flow() {
     let home = temp_home();
     common::write_mock_session(&home);
@@ -1039,6 +1043,19 @@ fn mock_endpoints_end_to_end_flow() {
     let (code, json, _) = run_env(&["--format", "json", "report", "--days", "7"], &home, &env);
     assert_eq!(code, 0, "{json}");
     assert_eq!(json["data"]["notes"][0]["note_id"], "note-1");
+    // 不带 xsec_token 的链接复用本地已追踪笔记缓存的 token
+    let (code, json, _) = run_env(
+        &[
+            "--format",
+            "json",
+            "note",
+            "https://www.xiaohongshu.com/explore/note-1",
+        ],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["items"][0]["id"], "note-1");
 
     // 6) 用户信息 + 笔记列表（limit 截断）
     let user_url = "https://www.xiaohongshu.com/user/profile/u1";

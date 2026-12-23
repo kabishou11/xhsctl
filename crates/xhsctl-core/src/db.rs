@@ -447,6 +447,22 @@ impl Db {
             .map_err(|err| format!("读取 notes 失败: {err}"))
     }
 
+    /// 查询已追踪笔记保存的 `xsec_token`（不存在返回 `None`）。
+    ///
+    /// # Errors
+    /// SQL 失败。
+    pub fn xsec_token_for(&self, note_id: &str) -> Result<Option<String>, String> {
+        use rusqlite::OptionalExtension as _;
+        self.conn
+            .query_row(
+                "SELECT xsec_token FROM notes WHERE note_id = ?1",
+                params![note_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|err| format!("查询 notes 失败: {err}"))
+    }
+
     /// 某笔记从 `since_ts`（含）起的全部快照，按时间升序。
     ///
     /// # Errors
@@ -1286,6 +1302,11 @@ mod tests {
         assert_eq!(latest.ts, 300);
         assert_eq!(latest.liked, 33);
         assert!(db.latest_metrics("nope").expect("latest").is_none());
+        assert_eq!(
+            db.xsec_token_for("n1").expect("token").as_deref(),
+            Some("tok")
+        );
+        assert!(db.xsec_token_for("nope").expect("token").is_none());
     }
 
     #[test]

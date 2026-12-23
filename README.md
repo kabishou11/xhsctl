@@ -17,7 +17,10 @@
 ## 快速开始 / Quick start
 
 ```bash
-# 构建（BoringSSL 需要 cmake）
+# 安装：下载 GitHub Releases 预编译包（已发布 tag 时可用）
+curl -fsSL https://raw.githubusercontent.com/kabishou11/xhsctl/main/scripts/install.sh | bash
+
+# 或从源码构建（BoringSSL 需要 cmake）
 cargo build --release -p xhsctl
 ./target/release/xhsctl --version
 
@@ -34,6 +37,7 @@ xhsctl --sign-format xyw user "<user_url>" --notes            # 可选：数据�
 xhsctl discover trending                       # 热搜词；channels / onebox / filter / board / dqa / suggest "关键词"
 xhsctl search "露营装备" --sort 2 --note-time 2 --limit 40   # 6 维筛选
 xhsctl note 1                                   # 短序号：最近一次列表的第 1 条
+xhsctl note "<粘贴整段分享文案 / xhslink.com 短链>"  # 自动提取 URL、跟随 302、解析 xsec_token
 xhsctl comments 1                               # 评论聚合（同样支持短序号 / note_id / 链接）
 xhsctl sub-comments 1 <comment_id>              # 某条评论的二级回复
 xhsctl user "https://www.xiaohongshu.com/user/profile/<user_id>" --likes --limit 50
@@ -47,7 +51,7 @@ xhsctl collect search "露营装备" --limit 10 --out ./collect   # 目录 + inf
 xhsctl collect note 1 --out ./archive --with-media             # 单篇笔记归档（支持短序号/链接/note_id）
 
 # 数据追踪与复盘
-xhsctl track "https://www.xiaohongshu.com/explore/<note_id>?xsec_token=..."  # 需要分享链接里的 xsec_token
+xhsctl track "<分享链接 / 整段分享文案 / xhslink.com 短链>"  # 自动提取 URL 与 xsec_token
 xhsctl track --all                             # 复用库内 xsec_token 批量刷新（遇 461 立即停止）
 xhsctl track --all --stale-hours 24            # 仅刷新超过 24 小时未采样的笔记（省预算）
 xhsctl report --days 7                         # 速率 / 每日分桶 / 拐点 / 同账号排名
@@ -126,7 +130,7 @@ xhsctl skill install                         # 安装 SKILL.md 到 ~/.agents/ski
 | `index.json` | 最近一次列表结果索引（短序号 `note 1` / `comments 1` / `sub-comments 1 <cid>` 用） | 0600 |
 | `covers/` | 素材库视频封面缓存（JPEG） | — |
 
-`track <url>` 需要分享链接里的 `xsec_token`；`track --all` 复用库内保存的 `xsec_token`，失效时会给出重新登记提示；发布成功自动入库的笔记没有 token，`track --all` 会先抓笔记页 HTML 解析 `xsec_token` 再拉取数据并回写库内。`note` / `comments` / `download` / `track` 与 MCP 笔记工具在 URL 缺少 `xsec_token` 时会自动回退使用最近列表索引或已追踪笔记保存的 token；本地也没有时会抓取笔记页 HTML 从元数据解析 `xsec_token`（该 HTML 请求遇到 461/471 仍立即停止，不做绕过）。
+`note` / `comments` / `sub-comments` / `track` / `download` / `collect note` 与 MCP 笔记工具都接受分享链接、整段分享文案或 `xhslink.com` 短链（自动提取 URL、跟随官方 302 并解析 `xsec_token`/`xsec_source`；短链请求计入限流/日预算并受风控守卫约束）；缺少 `xsec_token` 时回退索引/已追踪笔记或抓取笔记页 HTML。`track` 的单一链接输入也支持这些形式；`track --all` 复用库内保存的 `xsec_token`，失效时会给出重新登记提示；发布成功自动入库的笔记没有 token，`track --all` 会先抓笔记页 HTML 解析 `xsec_token` 再拉取数据并回写库内。`note` / `comments` / `download` / `track` 与 MCP 笔记工具在 URL 缺少 `xsec_token` 时会自动回退使用最近列表索引或已追踪笔记保存的 token；本地也没有时会抓取笔记页 HTML 从元数据解析 `xsec_token`（该 HTML 请求遇到 461/471 仍立即停止，不做绕过）。
 
 全局参数 `--sign-format xys|xyw`：默认 `xys`（XYS_ 信封）。`xyw` 仅对 PC 数据接口白名单（`user_posted` / `user/otherinfo` / `note/like/page` / `note/collect/page`）把 `x-s` 换成 `XYW_` 签名，其余请求仍走 XYS_；真实账号上的效果待风控恢复后验证。
 

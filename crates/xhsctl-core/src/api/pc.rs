@@ -701,6 +701,12 @@ fn captured_json_body<'a>(
     Ok(data)
 }
 
+/// 笔记链接 → `(note_id, xsec_token)`（路径末段 + query 最后一个 `xsec_token`）。
+#[must_use]
+pub fn parse_note_url(note_url: &str) -> (String, String) {
+    parse_user_url(note_url)
+}
+
 /// 用户链接 → `(user_id, xsec_token)`：`user_id` 取路径末段，`xsec_token` 取 query 的
 /// 最后一个同名值（对应上游 `urlparse` + `_get_query_params` 的语义）。
 fn parse_user_url(user_url: &str) -> (String, String) {

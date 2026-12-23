@@ -204,6 +204,12 @@ impl PcLoginClient {
         &self.profile
     }
 
+    /// 主机级 Cookie 存储的只读视图。
+    #[must_use]
+    pub fn cookie_store(&self) -> &HostCookieStore {
+        &self.cookie_store
+    }
+
     /// 冷启动链（§3）：本地匿名设备 → 安全初始化 → 访客会话与 SSK。
     ///
     /// # Errors

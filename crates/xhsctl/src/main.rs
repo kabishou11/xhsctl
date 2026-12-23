@@ -1,5 +1,590 @@
-//! `xhsctl` 二进制入口。CLI 与 MCP 服务在后续里程碑接入。
+//! `xhsctl` 命令行入口：登录、状态、读接口与输出信封。
+//!
+//! 输出约定（计划 §5.4）：
+//! - `--format auto`：tty → 表格/摘要；管道 → JSON；
+//! - 成功：`{ok:true, schema_version:1, data, error:null, meta}` 写 stdout；
+//! - 失败：按退出码 0–8 退出，JSON 模式下 error 也走信封，提示写 stderr。
+
+use std::io::{IsTerminal, Write};
+use std::time::{Duration, Instant};
+
+use clap::{Parser, Subcommand};
+use serde_json::{Value, json};
+
+use xhsctl_core::api::{
+    ApiError, ApiResult, AuthError, PcApi, PcAuth, PcAuthInput, PcLoginClient, SearchNoteParams,
+    parse_note_url,
+};
+use xhsctl_core::error::{CtlError, ErrorKind};
+use xhsctl_core::store::{SavedSession, SessionStore};
+use xhsctl_core::vm::WebsectigaVm;
+
+const SCHEMA_VERSION: u32 = 1;
+
+#[derive(Parser)]
+#[command(
+    name = "xhsctl",
+    version,
+    about = "小红书的控制面：CLI + MCP（学习用途，禁止商用）"
+)]
+struct Cli {
+    /// 输出格式：auto | json | table
+    #[arg(long, global = true, default_value = "auto")]
+    format: String,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// 扫描二维码登录并保存会话
+    Login,
+    /// 清除本地会话
+    Logout,
+    /// 查看登录状态
+    Status,
+    /// 自己的信息（user/me）
+    Me,
+    /// 搜索笔记（--users 搜用户）
+    Search {
+        /// 关键词
+        query: String,
+        /// 页码
+        #[arg(long, default_value_t = 1)]
+        page: i64,
+        /// 排序：0 综合 1 最新 2 最多点赞 3 最多评论 4 最多收藏
+        #[arg(long, default_value_t = 0)]
+        sort: i64,
+        /// 笔记类型：0 不限 1 视频笔记 2 普通笔记
+        #[arg(long, default_value_t = 0)]
+        note_type: i64,
+        /// 翻页拉取到指定条数（不设则单页）
+        #[arg(long)]
+        limit: Option<usize>,
+        /// 搜用户而非笔记
+        #[arg(long)]
+        users: bool,
+    },
+    /// 笔记详情（--comments 拉全部评论）
+    Note {
+        /// 笔记链接（含 xsec_token）
+        url: String,
+        /// 拉取全部评论（一级 + 二级）
+        #[arg(long)]
+        comments: bool,
+    },
+    /// 用户信息（--notes 拉全部笔记）
+    User {
+        /// 用户主页链接
+        url: String,
+        /// 拉取全部笔记
+        #[arg(long)]
+        notes: bool,
+    },
+    /// 首页推荐
+    Feed {
+        /// 频道
+        #[arg(long, default_value = "homefeed_recommend")]
+        category: String,
+        /// 拉取条数
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// 自检
+    Doctor,
+}
 
 fn main() {
-    println!("xhsctl {}", env!("CARGO_PKG_VERSION"));
+    let cli = Cli::parse();
+    let json_mode = match cli.format.as_str() {
+        "json" => true,
+        "table" => false,
+        _ => !std::io::stdout().is_terminal(),
+    };
+    let format = cli.format.clone();
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(err) => {
+            eprintln!("无法启动运行时: {err}");
+            std::process::exit(i32::from(ErrorKind::Failure.exit_code().code()));
+        }
+    };
+    let outcome = runtime.block_on(run(cli));
+    match outcome {
+        Ok((data, meta)) => {
+            if json_mode {
+                print_envelope(true, &data, None, &meta);
+            } else {
+                print_table(&data, &meta);
+            }
+            let _ = format;
+        }
+        Err(err) => {
+            let exit = err.exit_code();
+            if json_mode {
+                print_envelope(
+                    false,
+                    &Value::Null,
+                    Some(&json!({
+                        "kind": exit.name(),
+                        "message": err.message(),
+                        "hint": err.hint_text(),
+                    })),
+                    &json!({}),
+                );
+            }
+            eprintln!("错误: {}", err.message());
+            eprintln!("提示: {}", err.hint_text());
+            std::process::exit(i32::from(exit.code()));
+        }
+    }
+}
+
+fn print_envelope(ok: bool, data: &Value, error: Option<&Value>, meta: &Value) {
+    let envelope = json!({
+        "ok": ok,
+        "schema_version": SCHEMA_VERSION,
+        "data": data,
+        "error": error,
+        "meta": meta,
+    });
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&envelope).unwrap_or_default()
+    );
+}
+
+fn print_table(data: &Value, meta: &Value) {
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    if let Some(items) = data.get("items").and_then(Value::as_array) {
+        let _ = writeln!(out, "共 {} 条", items.len());
+        for item in items {
+            let _ = writeln!(out, "{}", compact_item(item));
+        }
+        if let Some(count) = meta.get("count") {
+            let _ = writeln!(out, "count: {count}");
+        }
+        return;
+    }
+    if let Some(map) = data.as_object() {
+        for (key, value) in map {
+            let text = if value.is_string() {
+                value.as_str().unwrap_or_default().to_owned()
+            } else {
+                value.to_string()
+            };
+            let _ = writeln!(out, "{key}: {text}");
+        }
+        return;
+    }
+    let _ = writeln!(out, "{}", serde_json::to_string(data).unwrap_or_default());
+}
+
+fn compact_item(item: &Value) -> String {
+    let pick = |keys: &[&str]| -> Option<String> {
+        for key in keys {
+            if let Some(text) = item.get(*key).and_then(Value::as_str) {
+                return Some(text.to_owned());
+            }
+        }
+        None
+    };
+    let id = pick(&["id", "note_id", "user_id"]).unwrap_or_default();
+    let title = pick(&["title", "nickname", "display_title"])
+        .or_else(|| {
+            item.get("note_card")
+                .and_then(|card| card.get("display_title"))
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned)
+        })
+        .unwrap_or_default();
+    format!("{id}\t{title}")
+}
+
+async fn run(cli: Cli) -> Result<(Value, Value), CtlError> {
+    match cli.command {
+        Command::Login => cmd_login().await,
+        Command::Logout => {
+            SessionStore::default_location()
+                .clear()
+                .map_err(store_err)?;
+            Ok((json!({"cleared": true}), json!({})))
+        }
+        Command::Status => cmd_status(),
+        Command::Me => {
+            let mut api = load_api()?;
+            let result = api.get_user_me().await.map_err(|err| api_err(&err))?;
+            ensure_success(&result)?;
+            Ok((result.data().clone(), json!({})))
+        }
+        Command::Search {
+            query,
+            page,
+            sort,
+            note_type,
+            limit,
+            users,
+        } => cmd_search(&query, page, sort, note_type, limit, users).await,
+        Command::Note { url, comments } => cmd_note(&url, comments).await,
+        Command::User { url, notes } => cmd_user(&url, notes).await,
+        Command::Feed { category, limit } => cmd_feed(&category, limit).await,
+        Command::Doctor => cmd_doctor(),
+    }
+}
+
+fn store_err(message: String) -> CtlError {
+    CtlError::new(ErrorKind::Failure, message)
+}
+
+fn auth_kind(err: &AuthError) -> ErrorKind {
+    match err {
+        AuthError::MissingA1 | AuthError::MissingWebSession | AuthError::MissingUserId => {
+            ErrorKind::NotLoggedIn
+        }
+        _ => ErrorKind::Failure,
+    }
+}
+
+fn auth_err(err: &AuthError) -> CtlError {
+    CtlError::new(auth_kind(err), err.to_string())
+}
+
+fn api_err(err: &ApiError) -> CtlError {
+    match err {
+        ApiError::Auth(auth) => CtlError::new(auth_kind(auth), auth.to_string()),
+        ApiError::RateLimited(_) => CtlError::new(ErrorKind::RateLimited, err.to_string()),
+        ApiError::RiskVerify(_) => CtlError::new(ErrorKind::RiskVerify, err.to_string()),
+        ApiError::WireHeader(_) => CtlError::new(ErrorKind::ProtocolDrift, err.to_string()),
+        ApiError::MissingUserId => CtlError::new(ErrorKind::NotLoggedIn, err.to_string()),
+        _ => CtlError::new(ErrorKind::Failure, err.to_string()),
+    }
+}
+
+fn ensure_success(result: &ApiResult) -> Result<(), CtlError> {
+    if result.success {
+        Ok(())
+    } else if result.msg.is_empty() {
+        Err(CtlError::new(ErrorKind::Failure, "接口返回 success=false"))
+    } else {
+        Err(CtlError::new(ErrorKind::Failure, result.msg.clone()))
+    }
+}
+
+fn load_api() -> Result<PcApi, CtlError> {
+    let store = SessionStore::default_location();
+    let Some(saved) = store.load().map_err(store_err)? else {
+        return Err(
+            CtlError::new(ErrorKind::NotLoggedIn, "尚未登录：本地没有会话")
+                .with_hint("运行 xhsctl login 扫码登录"),
+        );
+    };
+    let mut auth = PcAuth::new(&saved.to_input()).map_err(|err| auth_err(&err))?;
+    if !saved.user_id.is_empty() {
+        let _ = auth.set_user_id(&saved.user_id);
+    }
+    PcApi::new(auth).map_err(|err| api_err(&err))
+}
+
+fn log(message: &str) {
+    eprintln!("{message}");
+}
+
+async fn cmd_login() -> Result<(Value, Value), CtlError> {
+    let mut client = PcLoginClient::new().map_err(|err| login_err(&err))?;
+    let vm = WebsectigaVm::new();
+    log("[1/5] 正在初始化匿名设备...");
+    client
+        .generate_init_cookies(&vm)
+        .await
+        .map_err(|err| login_err(&err))?;
+    log("[2/5] 正在获取二维码...");
+    let qr = client
+        .generate_qrcode()
+        .await
+        .map_err(|err| login_err(&err))?;
+    // 展示前预检查：必须是「请扫描二维码」
+    let pre = client
+        .check_qrcode_status(&qr.qr_id, &qr.code)
+        .await
+        .map_err(|err| login_err(&err))?;
+    if pre.done {
+        return Err(CtlError::new(
+            ErrorKind::Failure,
+            "二维码在展示前已被确认，拒绝复用异常登录状态",
+        ));
+    }
+    if pre.msg != "请扫描二维码" {
+        return Err(CtlError::new(
+            ErrorKind::Failure,
+            format!("二维码预检查状态异常: {}", pre.msg),
+        ));
+    }
+    log("[3/5] 正在验证本地指纹环境...");
+    client
+        .ensure_webprofile()
+        .await
+        .map_err(|err| login_err(&err))?;
+    log("请使用小红书 App 扫描以下二维码：");
+    log(&qr.qr_url);
+    log("[4/5] 等待扫码和手机确认...");
+    let deadline = Instant::now() + Duration::from_secs(180);
+    loop {
+        if Instant::now() >= deadline {
+            return Err(CtlError::new(
+                ErrorKind::Failure,
+                "等待扫码超时，请重新生成二维码",
+            ));
+        }
+        let check = client
+            .check_qrcode_status(&qr.qr_id, &qr.code)
+            .await
+            .map_err(|err| login_err(&err))?;
+        if check.done {
+            break;
+        }
+        if check.msg == "二维码已过期" {
+            return Err(CtlError::new(ErrorKind::Failure, "二维码已过期"));
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    log("[5/5] 正在验证正式登录状态...");
+    client
+        .login_by_qrcode_status(&qr.qr_id, &qr.code)
+        .await
+        .map_err(|err| login_err(&err))?;
+    let info = client
+        .get_user_info()
+        .await
+        .map_err(|err| login_err(&err))?;
+    if !info.verified() {
+        return Err(CtlError::new(
+            ErrorKind::Failure,
+            "正式会话验证失败，拒绝返回访客 Cookie",
+        ));
+    }
+    // 组装鉴权对象并补齐 user_id（bootstrap）
+    let profile = client.profile();
+    let input = PcAuthInput {
+        cookies: profile.cookie_header(),
+        login_source: "qrcode".to_owned(),
+        host_cookies: client.cookie_store().host_cookies_snapshot(),
+        host_cookie_order: client.cookie_store().order_state(),
+        cookie_source_url: String::new(),
+        local_storage: profile.local_storage.clone(),
+        session_storage: profile.session_storage.clone(),
+        dsl: profile.dsl.clone(),
+        fixed_b1: String::new(),
+        web_build: profile.web_build.clone(),
+    };
+    let auth = PcAuth::new(&input).map_err(|err| auth_err(&err))?;
+    let mut api = PcApi::new(auth).map_err(|err| api_err(&err))?;
+    api.bootstrap().await.map_err(|err| api_err(&err))?;
+    let saved = SavedSession::from_auth(&api.auth);
+    let user_id = saved.user_id.clone();
+    SessionStore::default_location()
+        .save(&saved)
+        .map_err(store_err)?;
+    Ok((
+        json!({"logged_in": true, "user_id": user_id, "nickname": info.data.get("nickname").cloned().unwrap_or(Value::Null)}),
+        json!({}),
+    ))
+}
+
+fn login_err(err: &xhsctl_core::api::PcLoginError) -> CtlError {
+    CtlError::new(ErrorKind::Failure, err.to_string())
+}
+
+fn cmd_status() -> Result<(Value, Value), CtlError> {
+    let store = SessionStore::default_location();
+    let saved = store.load().map_err(store_err)?;
+    match saved {
+        Some(session) => Ok((
+            json!({
+                "logged_in": true,
+                "user_id": session.user_id,
+                "login_source": session.login_source,
+                "session_file": store.path().display().to_string(),
+            }),
+            json!({}),
+        )),
+        None => Ok((
+            json!({"logged_in": false, "session_file": store.path().display().to_string()}),
+            json!({}),
+        )),
+    }
+}
+
+fn cmd_doctor() -> Result<(Value, Value), CtlError> {
+    let store = SessionStore::default_location();
+    let session = store.load().map_err(store_err)?;
+    let mut report = serde_json::Map::new();
+    report.insert("version".to_owned(), json!(env!("CARGO_PKG_VERSION")));
+    report.insert(
+        "home".to_owned(),
+        json!(xhsctl_core::store::app_dir().display().to_string()),
+    );
+    report.insert(
+        "session_file".to_owned(),
+        json!(store.path().display().to_string()),
+    );
+    report.insert("session_present".to_owned(), json!(session.is_some()));
+    if let Some(saved) = &session {
+        report.insert("user_id".to_owned(), json!(saved.user_id));
+        report.insert("login_source".to_owned(), json!(saved.login_source));
+        report.insert("has_a1".to_owned(), json!(saved.cookies.contains("a1=")));
+        report.insert(
+            "has_web_session".to_owned(),
+            json!(saved.cookies.contains("web_session=")),
+        );
+        report.insert(
+            "has_web_ssk".to_owned(),
+            json!(saved.local_storage.contains_key("webSsk")),
+        );
+    }
+    Ok((Value::Object(report), json!({})))
+}
+
+async fn cmd_search(
+    query: &str,
+    page: i64,
+    sort: i64,
+    note_type: i64,
+    limit: Option<usize>,
+    users: bool,
+) -> Result<(Value, Value), CtlError> {
+    let mut api = load_api()?;
+    if users {
+        let result = api
+            .search_user(query, page)
+            .await
+            .map_err(|err| api_err(&err))?;
+        ensure_success(&result)?;
+        let items = result
+            .data()
+            .get("users")
+            .cloned()
+            .unwrap_or_else(|| json!([]));
+        let has_more = result
+            .data()
+            .get("has_more")
+            .cloned()
+            .unwrap_or(json!(false));
+        let count = items.as_array().map_or(0, Vec::len);
+        return Ok((
+            json!({"items": items}),
+            json!({"count": count, "has_more": has_more, "page": page}),
+        ));
+    }
+    let params = SearchNoteParams {
+        query,
+        page,
+        sort_type_choice: sort,
+        note_type,
+        note_time: 0,
+        note_range: 0,
+        pos_distance: 0,
+        geo: None,
+        search_id: None,
+    };
+    if let Some(limit) = limit {
+        let collected = api
+            .search_some_note(&params, limit)
+            .await
+            .map_err(|err| api_err(&err))?;
+        if !collected.success {
+            return Err(CtlError::new(ErrorKind::Failure, collected.msg));
+        }
+        let count = collected.items.len();
+        return Ok((json!({"items": collected.items}), json!({"count": count})));
+    }
+    let result = api
+        .search_note(&params)
+        .await
+        .map_err(|err| api_err(&err))?;
+    ensure_success(&result)?;
+    let items = result
+        .data()
+        .get("items")
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+    let has_more = result
+        .data()
+        .get("has_more")
+        .cloned()
+        .unwrap_or(json!(false));
+    let count = items.as_array().map_or(0, Vec::len);
+    Ok((
+        json!({"items": items}),
+        json!({"count": count, "has_more": has_more, "page": page}),
+    ))
+}
+
+async fn cmd_note(url: &str, comments: bool) -> Result<(Value, Value), CtlError> {
+    let (note_id, xsec_token) = parse_note_url(url);
+    if note_id.is_empty() {
+        return Err(CtlError::new(ErrorKind::Usage, "无法从链接解析 note_id"));
+    }
+    let mut api = load_api()?;
+    if comments {
+        let collected = api
+            .get_note_all_comment(&note_id, &xsec_token)
+            .await
+            .map_err(|err| api_err(&err))?;
+        if !collected.success {
+            return Err(CtlError::new(ErrorKind::Failure, collected.msg));
+        }
+        let count = collected.items.len();
+        return Ok((json!({"items": collected.items}), json!({"count": count})));
+    }
+    let result = api
+        .get_note_info(&note_id, &xsec_token, "pc_search")
+        .await
+        .map_err(|err| api_err(&err))?;
+    ensure_success(&result)?;
+    Ok((result.data().clone(), json!({})))
+}
+
+async fn cmd_user(url: &str, notes: bool) -> Result<(Value, Value), CtlError> {
+    let (user_id, _xsec_token) = parse_note_url(url);
+    if user_id.is_empty() {
+        return Err(CtlError::new(ErrorKind::Usage, "无法从链接解析 user_id"));
+    }
+    let mut api = load_api()?;
+    let info = api
+        .get_user_info(&user_id)
+        .await
+        .map_err(|err| api_err(&err))?;
+    ensure_success(&info)?;
+    if notes {
+        let collected = api
+            .get_user_all_notes(url)
+            .await
+            .map_err(|err| api_err(&err))?;
+        if !collected.success {
+            return Err(CtlError::new(ErrorKind::Failure, collected.msg));
+        }
+        let count = collected.items.len();
+        return Ok((
+            json!({"info": info.data(), "items": collected.items}),
+            json!({"count": count}),
+        ));
+    }
+    Ok((info.data().clone(), json!({})))
+}
+
+async fn cmd_feed(category: &str, limit: usize) -> Result<(Value, Value), CtlError> {
+    let mut api = load_api()?;
+    let collected = api
+        .get_homefeed_recommend_by_num(category, limit)
+        .await
+        .map_err(|err| api_err(&err))?;
+    if !collected.success {
+        return Err(CtlError::new(ErrorKind::Failure, collected.msg));
+    }
+    let count = collected.items.len();
+    Ok((json!({"items": collected.items}), json!({"count": count})))
 }

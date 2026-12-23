@@ -62,8 +62,8 @@ xhsctl im inbox --limit 20                          # 私信未读会话 + 待�
 | 状态 / 自检 / 配置 | `xhsctl status`、`doctor`、`config show` |
 | 搜索（6 维筛选） | `xhsctl search "关键词" [--sort 0..4] [--note-type 0..2] [--note-time 0..3] [--note-range 0..3] [--distance 0..2] [--geo JSON] [--limit N]` |
 | 搜索用户 / 联想 / onebox / 筛选 | `search "词" --users`、`discover onebox "词"`、`discover filter "词" --search-id <id>` |
-| 笔记与评论 | `note <url>`、`note <url> --comments --limit 100`、`comments <url>` |
-| 用户 | `user <url>`（`--notes` / `--likes` / `--collects`，`--limit`）；数据接口 406 时可加全局 `--sign-format xyw` |
+| 笔记与评论 | `note <url|note_id|短序号>`、`note ... --comments --limit 100`、`comments <url|note_id|短序号>`、`sub-comments <引用> <comment_id>` |
+| 用户 | `user <url|user_id|me>`（`--notes` / `--likes` / `--collects`，`--limit`）；数据接口 406 时可加全局 `--sign-format xyw` |
 | 发现 | `discover trending` / `channels` / `board <user_id>` / `dqa <source>` |
 | 选题与对标 | `research "词" --save`、`topic add|list|update|remove`、`benchmark add|list|remove` |
 | 蒲公英 / 千帆（只读） | `pgy categories|users|user|fans|fans-history|notes|self-info`、`qf categories|users|user|cooperation|shop|item|fans` |
@@ -121,6 +121,7 @@ xhsctl im inbox --limit 20                          # 私信未读会话 + 待�
 ## 最佳实践
 
 - 搜索/翻页尽量带 `limit`（默认硬上限 500）；读长评论用 `fields` 裁剪。
+- 列表命令（`search` / `feed` / `user --notes|--likes|--collects` / `research`）会把结果写入短序号索引（`~/.xhsctl/index.json`，0600），随后可用 `note 1`、`comments 1`、`sub-comments 1 <comment_id>`；空结果会清空旧索引。
 - 若 `user`/`user --notes` 返回 406（XYS_ 被拒），可显式加 `--sign-format xyw`（只对 `user_posted`/`otherinfo`/`like`/`collect` 生效）；不确定时保持默认。
 - 只读查询为主；`creator publish` / `im send` 必须先得到用户明确同意再加 `--yes`（单次执行、留审计）。
 - 定时刷新不要做后台循环：需要时手动运行 `xhsctl track --all`（单次幂等）。

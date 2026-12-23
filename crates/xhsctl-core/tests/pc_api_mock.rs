@@ -3,12 +3,14 @@
 //! 验证 §2 的 12 步装配在线上请求上的可见形态：头顺序逐项等于顺序表、
 //! 缓存头插入位置、RAP 头、Cookie 注入、body 键序与筛选参数。
 
+use std::fmt::Write as _;
 use std::sync::{Arc, Mutex};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use xhsctl_core::api::{PcApi, PcAuth, PcAuthInput, SearchNoteParams};
 use xhsctl_core::http::tables;
+use xhsctl_core::policy::RateLimitConfig;
 use xhsctl_core::profile::Endpoints;
 
 struct Seen {
@@ -76,29 +78,46 @@ async fn serve(listener: TcpListener, log: Arc<Mutex<Vec<Seen>>>) {
                 body,
             });
 
-            let (content_type, body_out): (&str, String) = if path.contains("/api/sec/v1/ds?") {
+            let (content_type, body_out, set_cookies): (&str, String, Vec<&str>) = if path
+                .contains("/api/sec/v1/ds?")
+            {
                 (
                     "application/javascript",
                     "var ds=function getdss(){return '1792000000123'};".to_owned(),
+                    vec![],
                 )
             } else if path.ends_with("/api/sns/web/v2/user/me") {
                 (
-                    "application/json",
-                    r#"{"success":true,"msg":"","data":{"user_id":"uid-1","guest":false,"nickname":"测试"}}"#.to_owned(),
-                )
+                        "application/json",
+                        r#"{"success":true,"msg":"","data":{"user_id":"uid-1","guest":false,"nickname":"测试"}}"#.to_owned(),
+                        vec![],
+                    )
             } else if path.ends_with("/api/sns/web/v2/search/notes") {
                 (
+                        "application/json",
+                        r#"{"success":true,"msg":"","data":{"items":[{"id":"n1","title":"t"}],"has_more":true}}"#.to_owned(),
+                        vec![],
+                    )
+            } else if path.ends_with("/api/sns/web/v1/system/config") {
+                (
                     "application/json",
-                    r#"{"success":true,"msg":"","data":{"items":[{"id":"n1","title":"t"}],"has_more":true}}"#.to_owned(),
+                    r#"{"success":true,"msg":"ok","data":{}}"#.to_owned(),
+                    vec!["acw_tc=NewAcw; Path=/", "webId=wid2; Path=/"],
                 )
             } else {
                 (
                     "application/json",
-                    r#"{"success":false,"msg":"not found"}"#.to_owned(),
+                    r#"{"success":true,"msg":"ok","data":{}}"#.to_owned(),
+                    vec![],
                 )
             };
-            let mut response = format!(
-                "HTTP/1.1 200 OK\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+            let mut response = format!("HTTP/1.1 200 OK\r\ncontent-type: {content_type}\r\n");
+            for cookie in set_cookies {
+                let _ = write!(response, "set-cookie: {cookie}\r\n");
+            }
+            let _ = write!(
+                response,
+                "content-length: {}\r\nconnection: close\r\n\r\n",
                 body_out.len()
             );
             response.push_str(&body_out);
@@ -285,5 +304,136 @@ fn verify_search(search: &Seen) {
             .headers
             .iter()
             .any(|(name, _)| name == "xy-direction")
+    );
+}
+
+fn header_names(seen: &Seen) -> Vec<&str> {
+    seen.headers
+        .iter()
+        .filter(|(name, _)| name != "host" && name != "content-length" && name != "connection")
+        .map(|(name, _)| name.as_str())
+        .collect()
+}
+
+#[tokio::test]
+async fn more_methods_smoke() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("绑定端口");
+    let address = listener.local_addr().expect("地址");
+    let api_base = format!("http://{address}");
+    let log = Arc::new(Mutex::new(Vec::new()));
+    tokio::spawn(serve(listener, Arc::clone(&log)));
+
+    let mut auth = auth();
+    auth.set_user_id("uid-1").expect("user_id");
+    // 测试用高突发（避免多次请求触发布令牌桶等待）；
+    let mut api = PcApi::new(auth)
+        .expect("构造函数")
+        .with_endpoints(endpoints(&api_base))
+        .with_rate_limit(RateLimitConfig {
+            requests_per_second: 100.0,
+            burst: 100,
+            daily_budget: 800,
+            jitter_fraction: 0.0,
+        });
+
+    // note_info：xy + RAP → PC_XY_RAP_POST
+    api.get_note_info("note-1", "tok-1", "pc_search")
+        .await
+        .expect("note_info");
+    // web_config：空 body POST，无 content-type，缓存头
+    api.get_web_config().await.expect("web_config");
+    // system_config：回写响应 Cookie
+    api.get_system_config().await.expect("system_config");
+    assert_eq!(
+        api.auth.profile.cookie_map.get("webId").map(String::as_str),
+        Some("wid2"),
+        "共享 Cookie 回写"
+    );
+    assert_eq!(
+        api.auth
+            .cookie_store
+            .host_cookies_snapshot()
+            .get("127.0.0.1")
+            .map(String::as_str),
+        Some("acw_tc=NewAcw"),
+        "acw_tc 按 source_url 主机归档"
+    );
+    // user_board：query 逐字
+    api.get_user_board("u1", 15, 1).await.expect("board");
+    // search_user：嵌套 body
+    api.search_user("x", 1).await.expect("search_user");
+    // 纯函数：无痕图链接
+    assert_eq!(
+        xhsctl_core::api::pc::no_water_img_url(
+            "https://sns-webpic-qc.xhscdn.com/2024/hash/notes_pre_post/id1!nd"
+        ),
+        "https://ci.xiaohongshu.com/notes_pre_post/id1?imageView2/format/jpeg"
+    );
+
+    let requests = log.lock().expect("日志锁");
+    assert_more_methods_shapes(&requests);
+}
+fn assert_more_methods_shapes(requests: &[Seen]) {
+    let find = |needle: &str| {
+        requests
+            .iter()
+            .find(|item| item.path.contains(needle))
+            .expect(needle)
+    };
+
+    let note = find("/api/sns/web/v1/feed");
+    assert_eq!(note.method, "POST");
+    assert_eq!(header_names(note), tables::PC_XY_RAP_POST);
+    assert!(header(note, "xy-direction").is_some(), "xy-direction");
+    assert!(header(note, "x-rap-param").is_some(), "x-rap-param");
+    let body: serde_json::Value = serde_json::from_slice(&note.body).expect("JSON");
+    assert_eq!(body["source_note_id"], "note-1");
+    assert_eq!(body["extra"]["need_body_topic"], "1");
+    assert_eq!(body["xsec_source"], "pc_search");
+    assert_eq!(
+        body["image_formats"],
+        serde_json::json!(["jpg", "webp", "avif"])
+    );
+
+    let web_config = find("/api/sns/web/v1/config");
+    assert_eq!(web_config.method, "POST");
+    assert!(web_config.body.is_empty(), "空 body");
+    let mut expected: Vec<&str> = tables::PC_BUSINESS_POST
+        .iter()
+        .copied()
+        .filter(|name| *name != "content-type")
+        .collect();
+    let cookie_at = expected.iter().position(|n| *n == "cookie").unwrap();
+    expected.insert(cookie_at, "cache-control");
+    let priority_at = expected.iter().position(|n| *n == "priority").unwrap();
+    expected.insert(priority_at, "pragma");
+    expected.dedup();
+    assert_eq!(header_names(web_config), expected);
+    assert!(
+        !web_config
+            .headers
+            .iter()
+            .any(|(name, _)| name == "content-type"),
+        "空 body POST 不得带 content-type"
+    );
+
+    let board = find("/api/sns/web/v1/board/user");
+    assert!(
+        board.path.contains("user_id=u1&num=15&page=1"),
+        "{}",
+        board.path
+    );
+
+    let users = find("/api/sns/web/v1/search/usersearch");
+    let body: serde_json::Value = serde_json::from_slice(&users.body).expect("JSON");
+    let request = &body["search_user_request"];
+    assert_eq!(request["keyword"], "x");
+    assert_eq!(request["page"], 1);
+    assert_eq!(request["page_size"], 15);
+    assert_eq!(request["biz_type"], "web_search_user");
+    assert_ne!(request["search_id"].as_str().unwrap_or(""), "");
+    assert_eq!(
+        request["request_id"].as_str().map(|v| v.contains('-')),
+        Some(true)
     );
 }

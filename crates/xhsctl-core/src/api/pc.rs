@@ -22,7 +22,7 @@ use crate::policy::{
 };
 use crate::profile::Endpoints;
 use crate::session::now_ms;
-use crate::sign::ids::generate_search_id;
+use crate::sign::ids::{generate_search_id, generate_search_request_id};
 use crate::sign::rap::{RapBody, RapInput, XRAP_SDK_VERSION, x_rap_param};
 use crate::sign::xs::WebSsk;
 
@@ -62,6 +62,9 @@ pub enum ApiError {
     /// 触发风控验证（461 / 471）。
     #[error("触发风控验证（HTTP {0}），请运行 xhsctl risk verify 交人工扫码")]
     RiskVerify(u16),
+    /// 业务失败（响应 `success` 为假等）。
+    #[error("{0}")]
+    Api(String),
 }
 
 /// 风格 A 的返回结果。
@@ -435,7 +438,13 @@ impl PcApi {
         // 异步递归（bootstrap → get_user_me → request → bootstrap）
         self.auth.validate(false)?;
         let response = self
-            .request_signed("/api/sns/web/v2/user/me", RequestBody::None, "GET", None)
+            .request_signed(
+                "/api/sns/web/v2/user/me",
+                RequestBody::None,
+                "GET",
+                None,
+                &[],
+            )
             .await?;
         parse_result(&response)
     }
@@ -471,6 +480,33 @@ impl PcApi {
         method: &str,
         target_origin: Option<&str>,
     ) -> Result<ApiResult, ApiError> {
+        let response = self
+            .request_response(api, body, method, target_origin)
+            .await?;
+        parse_result(&response)
+    }
+
+    /// 同 [`PcApi::request`]，但返回原始响应（需要读响应头 / 回写 Cookie 的调用用）。
+    async fn request_response(
+        &mut self,
+        api: &str,
+        body: RequestBody<'_>,
+        method: &str,
+        target_origin: Option<&str>,
+    ) -> Result<WireResponse, ApiError> {
+        self.request_response_with(api, body, method, target_origin, &[])
+            .await
+    }
+
+    /// 带额外请求头的变体（`get_celestial_lt` 的 `c_device_id`）。
+    async fn request_response_with(
+        &mut self,
+        api: &str,
+        body: RequestBody<'_>,
+        method: &str,
+        target_origin: Option<&str>,
+        extra_headers: &[(&str, &str)],
+    ) -> Result<WireResponse, ApiError> {
         // 1) 鉴权校验
         self.auth.validate(false)?;
         // 2) xy 路径缺 user_id 时自动 bootstrap（bootstrap → get_user_me →
@@ -481,11 +517,11 @@ impl PcApi {
         let mut retries_done: u32 = 0;
         loop {
             let response = self
-                .request_signed(api, body, method, target_origin)
+                .request_signed(api, body, method, target_origin, extra_headers)
                 .await?;
             let status = response.status;
             match classify_status(status) {
-                StatusClass::Ok => return parse_result(&response),
+                StatusClass::Ok => return Ok(response),
                 StatusClass::RiskVerify => return Err(ApiError::RiskVerify(status)),
                 _ => match next_action(&self.retry_policy, status, retries_done, random_unit()) {
                     FailureAction::Retry { delay_ms, .. } => {
@@ -493,7 +529,8 @@ impl PcApi {
                         tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
                     }
                     FailureAction::HaltRiskVerify => return Err(ApiError::RiskVerify(status)),
-                    FailureAction::Fail => return parse_result(&response),
+                    // 非 2xx 且不重试：交给调用方解析 JSON（上游 curl 不按状态码抛错）
+                    FailureAction::Fail => return Ok(response),
                 },
             }
         }
@@ -506,6 +543,7 @@ impl PcApi {
         body: RequestBody<'_>,
         method: &str,
         target_origin: Option<&str>,
+        extra_headers: &[(&str, &str)],
     ) -> Result<WireResponse, ApiError> {
         let body_text = body.serialized();
         let body_enum = if body_text.is_empty() {
@@ -567,6 +605,10 @@ impl PcApi {
         let mut headers = signed.headers;
         // 6) 浏览器不带 x-mns
         headers.retain(|(name, _)| name != "x-mns");
+        for (name, value) in extra_headers {
+            headers.retain(|(existing, _)| existing != *name);
+            headers.push(((*name).to_owned(), (*value).to_owned()));
+        }
         // 7) 配置类路径加缓存头
         if needs_no_cache(api) {
             headers.push(("cache-control".to_owned(), "no-cache".to_owned()));
@@ -612,6 +654,1407 @@ impl PcApi {
             .await
             .map_err(|err| ApiError::Transport(err.to_string()))
     }
+}
+
+/// 循环聚合（风格 C）的结果。
+#[derive(Debug, Clone)]
+pub struct Collected {
+    /// 是否全部成功。
+    pub success: bool,
+    /// 最后一条响应 / 异常的 `msg`。
+    pub msg: String,
+    /// 累计条目。
+    pub items: Vec<Value>,
+}
+
+/// Python `urlencode` 语义的查询串（`quote_plus`：空格 → `+`，非 ASCII 按 UTF-8 编码）。
+fn query(pairs: &[(&str, String)]) -> String {
+    let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+    for (key, value) in pairs {
+        serializer.append_pair(key, value);
+    }
+    serializer.finish()
+}
+
+/// `_captured_json_body`：要求 mapping 且含全部必填键，原样返回（保留调用方键序）。
+fn captured_json_body<'a>(
+    data: &'a Value,
+    required: &[&str],
+    operation: &str,
+) -> Result<&'a Value, ApiError> {
+    let Some(map) = data.as_object() else {
+        return Err(ApiError::Api(format!(
+            "{operation} requires a mapping body"
+        )));
+    };
+    let missing: Vec<&str> = required
+        .iter()
+        .copied()
+        .filter(|key| !map.contains_key(*key))
+        .collect();
+    if !missing.is_empty() {
+        return Err(ApiError::Api(format!(
+            "{operation} missing captured fields: {}",
+            missing.join(",")
+        )));
+    }
+    Ok(data)
+}
+
+/// 用户链接 → `(user_id, xsec_token)`：`user_id` 取路径末段，`xsec_token` 取 query 的
+/// 最后一个同名值（对应上游 `urlparse` + `_get_query_params` 的语义）。
+fn parse_user_url(user_url: &str) -> (String, String) {
+    let parsed = url::Url::parse(user_url).ok();
+    let user_id = parsed
+        .as_ref()
+        .map(|url| {
+            url.path()
+                .trim_end_matches('/')
+                .rsplit('/')
+                .next()
+                .unwrap_or("")
+                .to_owned()
+        })
+        .unwrap_or_default();
+    let xsec_token = parsed
+        .as_ref()
+        .map(|url| {
+            url.query_pairs()
+                .filter(|(key, _)| key == "xsec_token")
+                .map(|(_, value)| value.into_owned())
+                .last()
+                .unwrap_or_default()
+        })
+        .unwrap_or_default();
+    (user_id, xsec_token)
+}
+
+/// `get_note_no_water_img` 的纯字符串改写（§4.52）。
+#[must_use]
+pub fn no_water_img_url(img_url: &str) -> String {
+    let cut = |text: &str| -> String {
+        let text = text.split('!').next().unwrap_or(text);
+        text.split('?').next().unwrap_or(text).to_owned()
+    };
+    let tail = |count: usize| -> String {
+        let parts: Vec<&str> = img_url.split('/').collect();
+        let start = parts.len().saturating_sub(count);
+        parts[start..].join("/")
+    };
+    let token = if let Some(position) = img_url.find("notes_pre_post/") {
+        let after = &img_url[position + "notes_pre_post/".len()..];
+        format!("notes_pre_post/{}", cut(after))
+    } else if img_url.contains("spectrum") {
+        cut(&tail(2))
+    } else if img_url.contains(".jpg") {
+        cut(&tail(3))
+    } else {
+        cut(&tail(1))
+    };
+    format!("https://ci.xiaohongshu.com/{token}?imageView2/format/jpeg")
+}
+
+/// 从笔记页 HTML 文本里取 `<meta name="og:video" content="...">`（非贪婪到首个 `">`）。
+fn extract_og_video(html: &str) -> Option<String> {
+    let marker = "<meta name=\"og:video\" content=\"";
+    let start = html.find(marker)? + marker.len();
+    let rest = &html[start..];
+    let end = rest.find("\">")?;
+    Some(rest[..end].to_owned())
+}
+
+impl PcApi {
+    /// 该 API 的目标 URL。
+    fn target_url(&self, api: &str, target_origin: Option<&str>) -> String {
+        let origin = target_origin.unwrap_or(self.endpoints.api.as_str());
+        format!("{origin}{api}")
+    }
+
+    /// 回写响应 Cookie（`_merge_response_cookies`）：非空时经
+    /// `auth.update_cookies(updates, source_url=target)` 写回（`acw_tc` 按主机归档）。
+    fn merge_response_cookies(&mut self, target: &str, response: &WireResponse) {
+        let pairs = response.set_cookie_pairs();
+        if pairs.is_empty() {
+            return;
+        }
+        let text = pairs
+            .iter()
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        self.auth.update_cookies(&text, target);
+    }
+
+    /// 需要回写响应 Cookie 的请求（§4.21–4.33）。
+    async fn request_writeback(
+        &mut self,
+        api: &str,
+        body: RequestBody<'_>,
+        method: &str,
+        target_origin: Option<&str>,
+    ) -> Result<ApiResult, ApiError> {
+        let response = self
+            .request_response(api, body, method, target_origin)
+            .await?;
+        let target = self.target_url(api, target_origin);
+        self.merge_response_cookies(&target, &response);
+        parse_result(&response)
+    }
+
+    /// 把 `success == false` 视作失败（循环聚合用）。
+    fn require_success(result: &ApiResult) -> Result<(), ApiError> {
+        if result.success {
+            Ok(())
+        } else if result.msg.is_empty() {
+            Err(ApiError::Api("success=false".to_owned()))
+        } else {
+            Err(ApiError::Api(result.msg.clone()))
+        }
+    }
+
+    // ---------- §4.2 homefeed ----------
+
+    /// §4.2 `get_homefeed_all_channel`：GET `/api/sns/web/v1/homefeed/category`。
+    ///
+    /// # Errors
+    /// 见 [`ApiError`]。
+    pub async fn get_homefeed_all_channel(&mut self) -> Result<ApiResult, ApiError> {
+        self.request(
+            "/api/sns/web/v1/homefeed/category",
+            RequestBody::None,
+            "GET",
+            None,
+        )
+        .await
+    }
+
+    /// §4.3 `get_homefeed_recommend`：POST `/api/sns/web/v1/homefeed`（RAP + xy）。
+    ///
+    /// # Errors
+    /// 见 [`ApiError`]。
+    pub async fn get_homefeed_recommend(
+        &mut self,
+        params: &HomefeedParams<'_>,
+    ) -> Result<ApiResult, ApiError> {
+        let body = json!({
+            "cursor_score": params.cursor_score,
+            "num": params.num,
+            "refresh_type": params.refresh_type,
+            "note_index": params.note_index,
+            "unread_begin_note_id": "",
+            "unread_end_note_id": "",
+            "unread_note_count": 0,
+            "category": params.category,
+            "search_key": "",
+            "need_num": params.need_num,
+            "image_formats": ["jpg", "webp", "avif"],
+            "need_filter_image": false,
+        });
+        self.request(
+            "/api/sns/web/v1/homefeed",
+            RequestBody::Json(&body),
+            "POST",
+            None,
+        )
+        .await
+    }
+
+    /// §4.4 `get_homefeed_recommend_by_num`：循环聚合主页推荐（每页 20）。
+    ///
+    /// # Errors
+    /// 传输 / 解析类错误；业务失败返回 `success=false` 的 [`Collected`]。
+    pub async fn get_homefeed_recommend_by_num(
+        &mut self,
+        category: &str,
+        require_num: usize,
+    ) -> Result<Collected, ApiError> {
+        let mut cursor_score = Value::String(String::new());
+        let mut refresh_type = 1i64;
+        let mut note_index = 0i64;
+        let mut items: Vec<Value> = Vec::new();
+        let mut msg;
+        loop {
+            let params = HomefeedParams {
+                category,
+                cursor_score: &cursor_score,
+                refresh_type,
+                note_index,
+                num: 20,
+                need_num: 10,
+            };
+            let result = self.get_homefeed_recommend(&params).await?;
+            msg = result.msg;
+            if !result.success {
+                return Ok(Collected {
+                    success: false,
+                    msg,
+                    items,
+                });
+            }
+            let Some(data) = result.json.get("data") else {
+                break;
+            };
+            let Some(notes) = data.get("items").and_then(Value::as_array) else {
+                break;
+            };
+            items.extend(notes.iter().cloned());
+            cursor_score = data
+                .get("cursor_score")
+                .cloned()
+                .unwrap_or_else(|| Value::String(String::new()));
+            refresh_type = 3;
+            note_index += 20;
+            if items.len() > require_num {
+                break;
+            }
+        }
+        if items.len() > require_num {
+            items.truncate(require_num);
+        }
+        Ok(Collected {
+            success: true,
+            msg,
+            items,
+        })
+    }
+
+    // ---------- §4.5 user ----------
+
+    /// §4.5 `get_user_info`：GET `/api/sns/web/v1/user/otherinfo?target_user_id=...`。
+    ///
+    /// 上游在此方法里遇到 461/471 会走 `risk_qr_verify` 自动扫码；按合规边界
+    /// （AGENTS.md）不自动验证，直接以 [`ApiError::RiskVerify`] 交人工。
+    ///
+    /// # Errors
+    /// 见 [`ApiError`]。
+    pub async fn get_user_info(&mut self, user_id: &str) -> Result<ApiResult, ApiError> {
+        let api = format!(
+            "/api/sns/web/v1/user/otherinfo?{}",
+            query(&[("target_user_id", user_id.to_owned())])
+        );
+        self.request(&api, RequestBody::None, "GET", None).await
+    }
+
+    /// §4.7 `get_user_note_info`：GET `/api/sns/web/v1/user_posted`（RAP）。
+    ///
+    /// # Errors
+    /// 见 [`ApiError`]。
+    pub async fn get_user_note_info(
+        &mut self,
+        user_id: &str,
+        cursor: &str,
+        xsec_token: &str,
+        xsec_source: &str,
+    ) -> Result<ApiResult, ApiError> {
+        let api = format!(
+            "/api/sns/web/v1/user_posted?{}",
+            user_notes_query(user_id, cursor, xsec_token, xsec_source)
+        );
+        self.request(&api, RequestBody::None, "GET", None).await
+    }
+
+    /// §4.8 `get_user_all_notes`：从用户链接解析并翻页拉全（每页 30）。
+    ///
+    /// # Errors
+    /// 见 [`ApiError`]。
+    pub async fn get_user_all_notes(&mut self, user_url: &str) -> Result<Collected, ApiError> {
+        let (user_id, xsec_token) = parse_user_url(user_url);
+        self.collect_user_notes(&user_id, &xsec_token, "pc_search", UserNotesKind::Posted)
+            .await
+    }
+
+    /// §4.9 `get_user_like_note_info`：GET `/api/sns/web/v1/note/like/page`。
+    ///
+    /// # Errors
+    /// 见 [`ApiError`]。
+    pub async fn get_user_like_note_info(
+        &mut self,
+        user_id: &str,
+        cursor: &str,
+        xsec_token: &str,
+        xsec_source: &str,
+    ) -> Result<ApiResult, ApiError> {
+        let api = format!(
+            "/api/sns/web/v1/note/like/page?{}",
+            user_notes_query(user_id, cursor, xsec_token, xsec_source)
+        );
+        self.request(&api, RequestBody::None, "GET", None).await
+    }
+
+    /// §4.10 `get_user_all_like_note_info`（`xsec_source` 缺省 `pc_user`）。
+    ///
+    /// # Errors
+    /// 见 [`ApiError`]。
+    pub async fn get_user_all_like_note_info(
+        &mut self,
+        user_url: &str,
+    ) -> Result<Collected, ApiError> {
+        let (user_id, xsec_token) = parse_user_url(user_url);
+        self.collect_user_notes(&user_id, &xsec_token, "pc_user", UserNotesKind::Liked)
+            .await
+    }
+
+    /// §4.11 `get_user_collect_note_info`：GET `/api/sns/web/v2/note/collect/page`。
+    ///
+    /// # Errors
+    /// 见 [`ApiError`]。
+    pub async fn get_user_collect_note_info(
+        &mut self,
+        user_id: &str,
+        cursor: &str,
+        xsec_token: &str,
+        xsec_source: &str,
+    ) -> Result<ApiResult, ApiError> {
+        let api = format!(
+            "/api/sns/web/v2/note/collect/page?{}",
+            user_notes_query(user_id, cursor, xsec_token, xsec_source)
+        );
+        self.request(&api, RequestBody::None, "GET", None).await
+    }
+
+    /// §4.12 `get_user_all_collect_note_info`（`xsec_source` 缺省 `pc_search`）。
+    ///
+    /// # Errors
+    /// 见 [`ApiError`]。
+    pub async fn get_user_all_collect_note_info(
+        &mut self,
+        user_url: &str,
+    ) -> Result<Collected, ApiError> {
+        let (user_id, xsec_token) = parse_user_url(user_url);
+        self.collect_user_notes(&user_id, &xsec_token, "pc_search", UserNotesKind::Collected)
+            .await
+    }
+
+    /// 用户笔记 / 点赞 / 收藏的翻页聚合（§4.8/4.10/4.12 共用）。
+    async fn collect_user_notes(
+        &mut self,
+        user_id: &str,
+        xsec_token: &str,
+        xsec_source: &str,
+        kind: UserNotesKind,
+    ) -> Result<Collected, ApiError> {
+        let mut cursor = String::new();
+        let mut items: Vec<Value> = Vec::new();
+        let mut msg;
+        loop {
+            let result = match kind {
+                UserNotesKind::Posted => {
+                    self.get_user_note_info(user_id, &cursor, xsec_token, xsec_source)
+                        .await?
+                }
+                UserNotesKind::Liked => {
+                    self.get_user_like_note_info(user_id, &cursor, xsec_token, xsec_source)
+                        .await?
+                }
+                UserNotesKind::Collected => {
+                    self.get_user_collect_note_info(user_id, &cursor, xsec_token, xsec_source)
+                        .await?
+                }
+            };
+            msg = result.msg;
+            if !result.success {
+                return Ok(Collected {
+                    success: false,
+                    msg,
+                    items,
+                });
+            }
+            let Some(data) = result.json.get("data") else {
+                break;
+            };
+            let notes = data
+                .get("notes")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let Some(next_cursor) = data.get("cursor") else {
+                break; // 没有 cursor 键 → 直接结束且本页不追加
+            };
+            cursor = value_to_string(next_cursor);
+            items.extend(notes);
+            if items.is_empty() || !data["has_more"].as_bool().unwrap_or(false) {
+                break;
+            }
+        }
+        Ok(Collected {
+            success: true,
+            msg,
+            items,
+        })
+    }
+
+    // ---------- §4.13 note ----------
+
+    /// §4.13 `get_note_info`：POST `/api/sns/web/v1/feed`（RAP + xy）。
+    ///
+    /// # Errors
+    /// 见 [`ApiError`]。
+    pub async fn get_note_info(
+        &mut self,
+        note_id: &str,
+        xsec_token: &str,
+        xsec_source: &str,
+    ) -> Result<ApiResult, ApiError> {
+        let body = json!({
+            "source_note_id": note_id,
+            "image_formats": ["jpg", "webp", "avif"],
+            "extra": {"need_body_topic": "1"},
+            "xsec_source": xsec_source,
+            "xsec_token": xsec_token,
+        });
+        self.request(
+            "/api/sns/web/v1/feed",
+            RequestBody::Json(&body),
+            "POST",
+            None,
+        )
+        .await
+    }
+
+    // ---------- §4.15–4.19 misc captures ----------
+
+    /// §4.15 `share_code`：POST `/api/sns/web/share/code`（风格 B，不回写 Cookie）。
+    ///
+    /// # Errors
+    /// `note_id` 为空或传输失败。
+    pub async fn share_code(&mut self, note_id: &str) -> Result<ApiResult, ApiError> {
+        if note_id.is_empty() {
+            return Err(ApiError::Api(
+                "share_code requires captured note_id".to_owned(),
+            ));
+        }
+        let body = json!({"share_code": {"id": note_id}});
+        self.request(
+            "/api/sns/web/share/code",
+            RequestBody::Json(&body),
+            "POST",
+            None,
+        )
+        .await
+    }
+
+    /// §4.16 `get_widgets`：POST `/api/sns/web/v2/widgets`（风格 B）。
+    ///
+    /// # Errors
+    /// `note_id` 为空或传输失败。
+    pub async fn get_widgets(
+        &mut self,
+        note_id: &str,
+        source: &str,
+        mode: i64,
+        exp_flags: Option<&Value>,
+    ) -> Result<ApiResult, ApiError> {
+        if note_id.is_empty() {
+            return Err(ApiError::Api(
+                "get_widgets requires captured note_id".to_owned(),
+            ));
+        }
+        let default_flags = json!({"web_support_related_search": true});
+        let exp_flags = exp_flags.unwrap_or(&default_flags);
+        let body = json!({
+            "note_id": note_id,
+            "scene": "web",
+            "mode": mode,
+            "source": source,
+            "exp_flags": exp_flags,
+        });
+        self.request(
+            "/api/sns/web/v2/widgets",
+            RequestBody::Json(&body),
+            "POST",
+            None,
+        )
+        .await
+    }
+
+    /// §4.17 `worldcup_note_seo`：POST `/api/sns/web/worldcup/note/seo`（风格 B）。
+    ///
+    /// # Errors
+    /// `note_ids` 为空或传输失败。
+    pub async fn worldcup_note_seo(&mut self, note_ids: &[String]) -> Result<ApiResult, ApiError> {
+        if note_ids.is_empty() {
+            return Err(ApiError::Api(
+                "worldcup_note_seo requires captured note_ids".to_owned(),
+            ));
+        }
+        let body = json!({"note_ids": note_ids});
+        self.request(
+            "/api/sns/web/worldcup/note/seo",
+            RequestBody::Json(&body),
+            "POST",
+            None,
+        )
+        .await
+    }
+
+    /// §4.18 `report_note_metrics`：POST `/api/sns/web/v1/note/metrics_report`（风格 B）。
+    ///
+    /// # Errors
+    /// 缺必填键或传输失败。
+    pub async fn report_note_metrics(&mut self, data: &Value) -> Result<ApiResult, ApiError> {
+        const REQUIRED: &[&str] = &[
+            "note_id",
+            "note_type",
+            "report_type",
+            "stress_test",
+            "trace",
+            "viewer",
+            "author",
+            "interaction",
+            "note",
+            "other",
+        ];
+        let body = captured_json_body(data, REQUIRED, "report_note_metrics")?;
+        self.request(
+            "/api/sns/web/v1/note/metrics_report",
+            RequestBody::Json(body),
+            "POST",
+            None,
+        )
+        .await
+    }
+
+    /// §4.19 `report_history_web`：POST `/api/sns/v1/history/report_web`（`content-type: application/json`）。
+    ///
+    /// # Errors
+    /// 缺必填键或传输失败。
+    pub async fn report_history_web(&mut self, data: &Value) -> Result<ApiResult, ApiError> {
+        const REQUIRED: &[&str] = &["events", "extra_map"];
+        let body = captured_json_body(data, REQUIRED, "report_history_web")?;
+        let response = self
+            .request_response_with(
+                "/api/sns/v1/history/report_web",
+                RequestBody::Json(body),
+                "POST",
+                None,
+                &[("content-type", "application/json")],
+            )
+            .await?;
+        parse_result(&response)
+    }
+
+    // ---------- §4.20–4.33 search & config ----------
+
+    /// §4.20 `get_search_keyword`：GET `/api/sns/web/v1/search/recommend?keyword=...`。
+    ///
+    /// # Errors
+    /// 见 [`ApiError`]。
+    pub async fn get_search_keyword(&mut self, word: &str) -> Result<ApiResult, ApiError> {
+        let api = format!(
+            "/api/sns/web/v1/search/recommend?{}",
+            query(&[("keyword", word.to_owned())])
+        );
+        self.request(&api, RequestBody::None, "GET", None).await
+    }
+
+    /// §4.21 `get_web_config`：POST `/api/sns/web/v1/config`（空 body、无 content-type、回写 Cookie）。
+    ///
+    /// # Errors
+    /// 见 [`ApiError`]。
+    pub async fn get_web_config(&mut self) -> Result<ApiResult, ApiError> {
+        self.request_writeback("/api/sns/web/v1/config", RequestBody::None, "POST", None)
+            .await
+    }
+
+    /// §4.22 `get_system_config`：GET `/api/sns/web/v1/system/config`（缓存头、回写 Cookie）。
+    ///
+    /// # Errors
+    /// 见 [`ApiError`]。
+    pub async fn get_system_config(&mut self) -> Result<ApiResult, ApiError> {
+        self.request_writeback(
+            "/api/sns/web/v1/system/config",
+            RequestBody::None,
+            "GET",
+            None,
+        )
+        .await
+    }
+
+    /// §4.23 `get_trending_queries`：GET `/api/sns/web/v1/search/trending/query`（回写 Cookie）。
+    ///
+    /// # Errors
+    /// 见 [`ApiError`]。
+    pub async fn get_trending_queries(
+        &mut self,
+        params: &TrendingQueriesParams<'_>,
+    ) -> Result<ApiResult, ApiError> {
+        let api = format!(
+            "/api/sns/web/v1/search/trending/query?{}",
+            query(&[
+                ("source", params.source.to_owned()),
+                ("search_type", params.search_type.to_owned()),
+                ("last_query", params.last_query.to_owned()),
+                ("last_query_time", params.last_query_time.to_string()),
+                (
+                    "word_request_situation",
+                    params.word_request_situation.to_owned(),
+                ),
+                ("hint_word", params.hint_word.to_owned()),
+                ("hint_word_type", params.hint_word_type.to_owned()),
+                (
+                    "hint_word_request_id",
+                    params.hint_word_request_id.to_owned()
+                ),
+            ])
+        );
+        self.request_writeback(&api, RequestBody::None, "GET", None)
+            .await
+    }
+
+    /// §4.24 `get_celestial_lt`：GET `/api/sns/web/v1/celestial/lt`（带 `c_device_id`，回写 Cookie）。
+    ///
+    /// # Errors
+    /// `device_id` 为空或传输失败。
+    pub async fn get_celestial_lt(&mut self, device_id: &str) -> Result<ApiResult, ApiError> {
+        if device_id.is_empty() {
+            return Err(ApiError::Api(
+                "device_id must come from browser session storage".to_owned(),
+            ));
+        }
+        let api = "/api/sns/web/v1/celestial/lt";
+        let response = self
+            .request_response_with(
+                api,
+                RequestBody::None,
+                "GET",
+                None,
+                &[("c_device_id", device_id)],
+            )
+            .await?;
+        let target = self.target_url(api, None);
+        self.merge_response_cookies(&target, &response);
+        parse_result(&response)
+    }
+
+    /// §4.25 `get_user_board`：GET `/api/sns/web/v1/board/user`（回写 Cookie）。
+    ///
+    /// # Errors
+    /// 见 [`ApiError`]。
+    pub async fn get_user_board(
+        &mut self,
+        user_id: &str,
+        num: i64,
+        page: i64,
+    ) -> Result<ApiResult, ApiError> {
+        let api = format!(
+            "/api/sns/web/v1/board/user?{}",
+            query(&[
+                ("user_id", user_id.to_owned()),
+                ("num", num.to_string()),
+                ("page", page.to_string()),
+            ])
+        );
+        self.request_writeback(&api, RequestBody::None, "GET", None)
+            .await
+    }
+
+    /// §4.26 `get_dqa_recommend`：GET `{so}/api/sns/web/v1/dqa/recommend/query?source=...`（回写 Cookie）。
+    ///
+    /// # Errors
+    /// `source` 为空或传输失败。
+    pub async fn get_dqa_recommend(&mut self, source: &str) -> Result<ApiResult, ApiError> {
+        if source.is_empty() {
+            return Err(ApiError::Api(
+                "source must match the captured browser query".to_owned(),
+            ));
+        }
+        let api = format!(
+            "/api/sns/web/v1/dqa/recommend/query?{}",
+            query(&[("source", source.to_owned())])
+        );
+        let so = self.endpoints.search.clone();
+        self.request_writeback(&api, RequestBody::None, "GET", Some(&so))
+            .await
+    }
+
+    /// §4.27 `get_global_config`：GET `/api/sns/web/global/config`（回写 Cookie）。
+    ///
+    /// # Errors
+    /// 见 [`ApiError`]。
+    pub async fn get_global_config(&mut self) -> Result<ApiResult, ApiError> {
+        self.request_writeback("/api/sns/web/global/config", RequestBody::None, "GET", None)
+            .await
+    }
+
+    /// §4.28 `get_worldcup_display_period`：GET `/api/sns/web/worldcup/dots/display_period`（回写 Cookie）。
+    ///
+    /// # Errors
+    /// 见 [`ApiError`]。
+    pub async fn get_worldcup_display_period(&mut self) -> Result<ApiResult, ApiError> {
+        self.request_writeback(
+            "/api/sns/web/worldcup/dots/display_period",
+            RequestBody::None,
+            "GET",
+            None,
+        )
+        .await
+    }
+
+    /// §4.29 `get_worldcup_live_bar`：GET `/api/sns/web/worldcup/live_bar`（回写 Cookie）。
+    ///
+    /// # Errors
+    /// 见 [`ApiError`]。
+    pub async fn get_worldcup_live_bar(&mut self) -> Result<ApiResult, ApiError> {
+        self.request_writeback(
+            "/api/sns/web/worldcup/live_bar",
+            RequestBody::None,
+            "GET",
+            None,
+        )
+        .await
+    }
+
+    /// §4.30 `sync_search_history`：POST `{so}/api/sns/web/search/history/sync`（回写 Cookie）。
+    ///
+    /// # Errors
+    /// 见 [`ApiError`]。
+    pub async fn sync_search_history(
+        &mut self,
+        query_text: &str,
+        client_time: Option<i64>,
+    ) -> Result<ApiResult, ApiError> {
+        let timestamp = client_time.unwrap_or_else(now_ms);
+        let body = json!({
+            "client_time": timestamp,
+            "ops": [{"act": "search", "q": query_text, "ct": timestamp}],
+        });
+        let so = self.endpoints.search.clone();
+        self.request_writeback(
+            "/api/sns/web/search/history/sync",
+            RequestBody::Json(&body),
+            "POST",
+            Some(&so),
+        )
+        .await
+    }
+
+    /// §4.31 `sync_search_history_captured`：同接口的捕获体（`ops` 原样传入）。
+    ///
+    /// # Errors
+    /// `ops` 不是数组或传输失败。
+    pub async fn sync_search_history_captured(
+        &mut self,
+        client_time: i64,
+        ops: &Value,
+    ) -> Result<ApiResult, ApiError> {
+        if !ops.is_array() {
+            return Err(ApiError::Api(
+                "captured search-history ops must be a list".to_owned(),
+            ));
+        }
+        let body = json!({"client_time": client_time, "ops": ops});
+        let so = self.endpoints.search.clone();
+        self.request_writeback(
+            "/api/sns/web/search/history/sync",
+            RequestBody::Json(&body),
+            "POST",
+            Some(&so),
+        )
+        .await
+    }
+
+    /// §4.32 `search_onebox`：POST `/api/sns/web/v1/search/onebox`（回写 Cookie）。
+    ///
+    /// # Errors
+    /// 见 [`ApiError`]。
+    pub async fn search_onebox(
+        &mut self,
+        query_text: &str,
+        search_id: Option<&str>,
+        biz_type: &str,
+        request_id: Option<&str>,
+    ) -> Result<ApiResult, ApiError> {
+        let now = u64::try_from(now_ms()).unwrap_or(0);
+        let search_id = search_id.filter(|value| !value.is_empty()).map_or_else(
+            || generate_search_id(now, random_search_part()),
+            ToOwned::to_owned,
+        );
+        let request_id = request_id.filter(|value| !value.is_empty()).map_or_else(
+            || generate_search_request_id(random_search_part(), now),
+            ToOwned::to_owned,
+        );
+        let body = json!({
+            "keyword": query_text,
+            "search_id": search_id,
+            "biz_type": biz_type,
+            "request_id": request_id,
+        });
+        self.request_writeback(
+            "/api/sns/web/v1/search/onebox",
+            RequestBody::Json(&body),
+            "POST",
+            None,
+        )
+        .await
+    }
+
+    /// §4.33 `search_filter`：GET `/api/sns/web/v1/search/filter`（回写 Cookie）。
+    ///
+    /// # Errors
+    /// 见 [`ApiError`]。
+    pub async fn search_filter(
+        &mut self,
+        keyword: &str,
+        search_id: &str,
+    ) -> Result<ApiResult, ApiError> {
+        let api = format!(
+            "/api/sns/web/v1/search/filter?{}",
+            query(&[
+                ("keyword", keyword.to_owned()),
+                ("search_id", search_id.to_owned()),
+            ])
+        );
+        self.request_writeback(&api, RequestBody::None, "GET", None)
+            .await
+    }
+
+    // ---------- §4.36–4.37 search users ----------
+
+    /// §4.36 `search_user`：POST `/api/sns/web/v1/search/usersearch`。
+    ///
+    /// # Errors
+    /// 见 [`ApiError`]。
+    pub async fn search_user(
+        &mut self,
+        query_text: &str,
+        page: i64,
+    ) -> Result<ApiResult, ApiError> {
+        let now = u64::try_from(now_ms()).unwrap_or(0);
+        let body = json!({
+            "search_user_request": {
+                "keyword": query_text,
+                "search_id": generate_search_id(now, random_search_part()),
+                "page": page,
+                "page_size": 15,
+                "biz_type": "web_search_user",
+                "request_id": generate_search_request_id(random_search_part(), now),
+            }
+        });
+        self.request(
+            "/api/sns/web/v1/search/usersearch",
+            RequestBody::Json(&body),
+            "POST",
+            None,
+        )
+        .await
+    }
+
+    /// §4.37 `search_some_user`：翻页拉用户（每页 15，`request_id` 每页新生成）。
+    ///
+    /// # Errors
+    /// 见 [`ApiError`]。
+    pub async fn search_some_user(
+        &mut self,
+        query_text: &str,
+        require_num: usize,
+    ) -> Result<Collected, ApiError> {
+        let mut page = 1i64;
+        let mut users: Vec<Value> = Vec::new();
+        let mut msg;
+        loop {
+            let result = self.search_user(query_text, page).await?;
+            msg = result.msg;
+            if !result.success {
+                return Ok(Collected {
+                    success: false,
+                    msg,
+                    items: users,
+                });
+            }
+            let Some(data) = result.json.get("data") else {
+                break;
+            };
+            let Some(batch) = data.get("users").and_then(Value::as_array) else {
+                break;
+            };
+            users.extend(batch.iter().cloned());
+            page += 1;
+            if users.len() >= require_num || !data["has_more"].as_bool().unwrap_or(false) {
+                break;
+            }
+        }
+        if users.len() > require_num {
+            users.truncate(require_num);
+        }
+        Ok(Collected {
+            success: true,
+            msg,
+            items: users,
+        })
+    }
+
+    /// §4.35 `search_some_note`：翻页搜索笔记（每页 20，共用同一个 `search_id`）。
+    ///
+    /// # Errors
+    /// 见 [`ApiError`]。
+    pub async fn search_some_note(
+        &mut self,
+        params: &SearchNoteParams<'_>,
+        require_num: usize,
+    ) -> Result<Collected, ApiError> {
+        let now = u64::try_from(now_ms()).unwrap_or(0);
+        let search_id = generate_search_id(now, random_search_part());
+        let mut page = 1i64;
+        let mut items: Vec<Value> = Vec::new();
+        let mut msg;
+        loop {
+            let page_params = SearchNoteParams {
+                query: params.query,
+                page,
+                sort_type_choice: params.sort_type_choice,
+                note_type: params.note_type,
+                note_time: params.note_time,
+                note_range: params.note_range,
+                pos_distance: params.pos_distance,
+                geo: params.geo,
+                search_id: Some(&search_id),
+            };
+            let result = self.search_note(&page_params).await?;
+            msg = result.msg;
+            if !result.success {
+                return Ok(Collected {
+                    success: false,
+                    msg,
+                    items,
+                });
+            }
+            let Some(data) = result.json.get("data") else {
+                break;
+            };
+            let Some(batch) = data.get("items").and_then(Value::as_array) else {
+                break;
+            };
+            items.extend(batch.iter().cloned());
+            page += 1;
+            if items.len() >= require_num || !data["has_more"].as_bool().unwrap_or(false) {
+                break;
+            }
+        }
+        if items.len() > require_num {
+            items.truncate(require_num);
+        }
+        Ok(Collected {
+            success: true,
+            msg,
+            items,
+        })
+    }
+
+    // ---------- §4.39–4.43 comments ----------
+
+    /// §4.39 `get_note_out_comment`：GET `/api/sns/web/v2/comment/page`。
+    ///
+    /// # Errors
+    /// 见 [`ApiError`]。
+    pub async fn get_note_out_comment(
+        &mut self,
+        note_id: &str,
+        cursor: &str,
+        xsec_token: &str,
+    ) -> Result<ApiResult, ApiError> {
+        let api = format!(
+            "/api/sns/web/v2/comment/page?{}",
+            query(&[
+                ("note_id", note_id.to_owned()),
+                ("cursor", cursor.to_owned()),
+                ("top_comment_id", String::new()),
+                ("image_formats", "jpg,webp,avif".to_owned()),
+                ("xsec_token", xsec_token.to_owned()),
+            ])
+        );
+        self.request(&api, RequestBody::None, "GET", None).await
+    }
+
+    /// §4.40 `get_note_all_out_comment`：翻页拉一级评论。
+    ///
+    /// # Errors
+    /// 见 [`ApiError`]。
+    pub async fn get_note_all_out_comment(
+        &mut self,
+        note_id: &str,
+        xsec_token: &str,
+    ) -> Result<Collected, ApiError> {
+        let mut cursor = String::new();
+        let mut items: Vec<Value> = Vec::new();
+        let mut msg;
+        loop {
+            let result = self
+                .get_note_out_comment(note_id, &cursor, xsec_token)
+                .await?;
+            msg = result.msg;
+            if !result.success {
+                return Ok(Collected {
+                    success: false,
+                    msg,
+                    items,
+                });
+            }
+            let Some(data) = result.json.get("data") else {
+                break;
+            };
+            let comments = data
+                .get("comments")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let has_more = data["has_more"].as_bool().unwrap_or(false);
+            if comments.is_empty() && !has_more {
+                break;
+            }
+            let Some(next_cursor) = data.get("cursor") else {
+                break;
+            };
+            cursor = value_to_string(next_cursor);
+            items.extend(comments);
+            if items.is_empty() || !has_more {
+                break;
+            }
+        }
+        Ok(Collected {
+            success: true,
+            msg,
+            items,
+        })
+    }
+
+    /// §4.41 `get_note_inner_comment`：GET `/api/sns/web/v2/comment/sub/page`。
+    ///
+    /// # Errors
+    /// 见 [`ApiError`]。
+    pub async fn get_note_inner_comment(
+        &mut self,
+        note_id: &str,
+        root_comment_id: &str,
+        cursor: &str,
+        xsec_token: &str,
+    ) -> Result<ApiResult, ApiError> {
+        let api = format!(
+            "/api/sns/web/v2/comment/sub/page?{}",
+            query(&[
+                ("note_id", note_id.to_owned()),
+                ("root_comment_id", root_comment_id.to_owned()),
+                ("num", "10".to_owned()),
+                ("cursor", cursor.to_owned()),
+                ("image_formats", "jpg,webp,avif".to_owned()),
+                ("top_comment_id", String::new()),
+                ("xsec_token", xsec_token.to_owned()),
+            ])
+        );
+        self.request(&api, RequestBody::None, "GET", None).await
+    }
+
+    /// §4.42 `get_note_all_inner_comment`：原地把二级评论补进 `comment["sub_comments"]`。
+    ///
+    /// # Errors
+    /// `comment` 缺 `id`/`note_id` 或传输失败。
+    pub async fn get_note_all_inner_comment(
+        &mut self,
+        comment: &mut Value,
+        xsec_token: &str,
+    ) -> Result<(), ApiError> {
+        if comment["sub_comment_has_more"].as_bool() != Some(true) {
+            return Ok(());
+        }
+        let note_id = comment["note_id"].as_str().unwrap_or_default().to_owned();
+        let root_id = comment["id"].as_str().unwrap_or_default().to_owned();
+        let mut cursor = value_to_string(&comment["sub_comment_cursor"]);
+        loop {
+            let result = self
+                .get_note_inner_comment(&note_id, &root_id, &cursor, xsec_token)
+                .await?;
+            Self::require_success(&result)?;
+            let Some(data) = result.json.get("data") else {
+                break;
+            };
+            let sub = data
+                .get("comments")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            if let Some(list) = comment
+                .get_mut("sub_comments")
+                .and_then(Value::as_array_mut)
+            {
+                list.extend(sub);
+            }
+            if !data["has_more"].as_bool().unwrap_or(false) {
+                break;
+            }
+            cursor = value_to_string(&data["cursor"]);
+            if cursor.is_empty() {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// §4.43 `get_note_all_comment`：一级评论 + 每条的子评论（原地补 `sub_comments`）。
+    ///
+    /// # Errors
+    /// 见 [`ApiError`]。
+    pub async fn get_note_all_comment(
+        &mut self,
+        note_id: &str,
+        xsec_token: &str,
+    ) -> Result<Collected, ApiError> {
+        let out = self.get_note_all_out_comment(note_id, xsec_token).await?;
+        if !out.success {
+            return Ok(out);
+        }
+        let mut items = out.items;
+        for comment in &mut items {
+            self.get_note_all_inner_comment(comment, xsec_token).await?;
+        }
+        Ok(Collected {
+            success: out.success,
+            msg: out.msg,
+            items,
+        })
+    }
+
+    // ---------- §4.44–4.50 notifications ----------
+
+    /// §4.44 `get_unread_message`：GET `/api/sns/web/unread_count`。
+    ///
+    /// # Errors
+    /// 见 [`ApiError`]。
+    pub async fn get_unread_message(&mut self) -> Result<ApiResult, ApiError> {
+        self.request("/api/sns/web/unread_count", RequestBody::None, "GET", None)
+            .await
+    }
+
+    /// §4.45 `get_metions`：GET `/api/sns/web/v1/you/mentions`。
+    ///
+    /// # Errors
+    /// 见 [`ApiError`]。
+    pub async fn get_metions(&mut self, cursor: &str) -> Result<ApiResult, ApiError> {
+        self.you_list("/api/sns/web/v1/you/mentions", cursor).await
+    }
+
+    /// §4.46 `get_all_metions`：翻页拉全部 @ 我（每页 20）。
+    ///
+    /// # Errors
+    /// 见 [`ApiError`]。
+    pub async fn get_all_metions(&mut self) -> Result<Collected, ApiError> {
+        self.collect_you_list("/api/sns/web/v1/you/mentions").await
+    }
+
+    /// §4.47 `get_likesAndcollects`：GET `/api/sns/web/v1/you/likes`。
+    ///
+    /// # Errors
+    /// 见 [`ApiError`]。
+    pub async fn get_likes_and_collects(&mut self, cursor: &str) -> Result<ApiResult, ApiError> {
+        self.you_list("/api/sns/web/v1/you/likes", cursor).await
+    }
+
+    /// §4.48 `get_all_likesAndcollects`：翻页拉全部（每页 20）。
+    ///
+    /// # Errors
+    /// 见 [`ApiError`]。
+    pub async fn get_all_likes_and_collects(&mut self) -> Result<Collected, ApiError> {
+        self.collect_you_list("/api/sns/web/v1/you/likes").await
+    }
+
+    /// §4.49 `get_new_connections`：GET `/api/sns/web/v1/you/connections`。
+    ///
+    /// # Errors
+    /// 见 [`ApiError`]。
+    pub async fn get_new_connections(&mut self, cursor: &str) -> Result<ApiResult, ApiError> {
+        self.you_list("/api/sns/web/v1/you/connections", cursor)
+            .await
+    }
+
+    /// §4.50 `get_all_new_connections`：翻页拉全部（每页 20）。
+    ///
+    /// # Errors
+    /// 见 [`ApiError`]。
+    pub async fn get_all_new_connections(&mut self) -> Result<Collected, ApiError> {
+        self.collect_you_list("/api/sns/web/v1/you/connections")
+            .await
+    }
+
+    async fn you_list(&mut self, path: &str, cursor: &str) -> Result<ApiResult, ApiError> {
+        let api = format!(
+            "{path}?{}",
+            query(&[("num", "20".to_owned()), ("cursor", cursor.to_owned())])
+        );
+        self.request(&api, RequestBody::None, "GET", None).await
+    }
+
+    async fn collect_you_list(&mut self, path: &str) -> Result<Collected, ApiError> {
+        let mut cursor = String::new();
+        let mut items: Vec<Value> = Vec::new();
+        let mut msg;
+        loop {
+            let result = self.you_list(path, &cursor).await?;
+            msg = result.msg;
+            if !result.success {
+                return Ok(Collected {
+                    success: false,
+                    msg,
+                    items,
+                });
+            }
+            let Some(data) = result.json.get("data") else {
+                break;
+            };
+            let batch = data
+                .get("message_list")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let Some(next_cursor) = data.get("cursor") else {
+                break;
+            };
+            cursor = value_to_string(next_cursor);
+            items.extend(batch);
+            if !data["has_more"].as_bool().unwrap_or(false) {
+                break;
+            }
+        }
+        Ok(Collected {
+            success: true,
+            msg,
+            items,
+        })
+    }
+}
+
+/// 用户笔记列表的六键查询串（§4.7/4.9/4.11 同序）。
+fn user_notes_query(user_id: &str, cursor: &str, xsec_token: &str, xsec_source: &str) -> String {
+    query(&[
+        ("num", "30".to_owned()),
+        ("cursor", cursor.to_owned()),
+        ("user_id", user_id.to_owned()),
+        ("image_formats", "jpg,webp,avif".to_owned()),
+        ("xsec_token", xsec_token.to_owned()),
+        ("xsec_source", xsec_source.to_owned()),
+    ])
+}
+
+fn value_to_string(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+/// `get_homefeed_recommend` 的参数（`cursor_score` 保持响应原类型）。
+#[derive(Debug, Clone)]
+pub struct HomefeedParams<'a> {
+    /// 频道名（如 `homefeed_recommend`）。
+    pub category: &'a str,
+    /// 上一页响应的 `cursor_score`（原样回填）。
+    pub cursor_score: &'a Value,
+    /// 首屏 1，翻页 3。
+    pub refresh_type: i64,
+    /// 已拉取的笔记数（每页 +20）。
+    pub note_index: i64,
+    /// 每页请求数量（默认 20）。
+    pub num: i64,
+    /// 期望返回数量（默认 10）。
+    pub need_num: i64,
+}
+
+/// `get_trending_queries` 的参数（默认值与上游一致）。
+#[derive(Debug, Clone)]
+pub struct TrendingQueriesParams<'a> {
+    /// 来源（默认 `UserPage`）。
+    pub source: &'a str,
+    /// 类型（默认 `trend`）。
+    pub search_type: &'a str,
+    /// 上一次搜索词（默认空）。
+    pub last_query: &'a str,
+    /// 上一次搜索时间（默认 0）。
+    pub last_query_time: i64,
+    /// 请求场景（默认 `FIRST_ENTER`）。
+    pub word_request_situation: &'a str,
+    /// 提示词（默认空）。
+    pub hint_word: &'a str,
+    /// 提示词类型（默认空）。
+    pub hint_word_type: &'a str,
+    /// 提示词请求 ID（默认空）。
+    pub hint_word_request_id: &'a str,
+}
+
+impl Default for TrendingQueriesParams<'_> {
+    fn default() -> Self {
+        Self {
+            source: "UserPage",
+            search_type: "trend",
+            last_query: "",
+            last_query_time: 0,
+            word_request_situation: "FIRST_ENTER",
+            hint_word: "",
+            hint_word_type: "",
+            hint_word_request_id: "",
+        }
+    }
+}
+
+/// 用户笔记列表的种类（翻页聚合用）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UserNotesKind {
+    Posted,
+    Liked,
+    Collected,
+}
+
+/// §4.51 `get_note_no_water_video` 的静态文档请求（无 Cookie、导航头）：
+/// 取笔记页的 `<meta name="og:video" content="...">`。
+///
+/// # Errors
+/// 传输失败或页面无 `og:video`。
+pub async fn fetch_note_video_url(note_id: &str) -> Result<String, ApiError> {
+    use crate::http::{
+        ACCEPT_LANGUAGE_LOGIN, ACCEPT_NAVIGATION, PRIORITY_NAVIGATION, SEC_CH_UA_MOBILE,
+        SEC_CH_UA_PLATFORM, tables,
+    };
+    let http = WireClient::new("chrome146").map_err(|err| ApiError::Transport(err.to_string()))?;
+    let release = crate::profile::PcReleaseProfile::v6_57_6();
+    let headers = vec![
+        ("upgrade-insecure-requests".to_owned(), "1".to_owned()),
+        ("user-agent".to_owned(), release.user_agent.clone()),
+        ("sec-ch-ua".to_owned(), release.sec_ch_ua.clone()),
+        ("sec-ch-ua-mobile".to_owned(), SEC_CH_UA_MOBILE.to_owned()),
+        (
+            "sec-ch-ua-platform".to_owned(),
+            SEC_CH_UA_PLATFORM.to_owned(),
+        ),
+        ("accept".to_owned(), ACCEPT_NAVIGATION.to_owned()),
+        (
+            "accept-language".to_owned(),
+            ACCEPT_LANGUAGE_LOGIN.to_owned(),
+        ),
+        ("priority".to_owned(), PRIORITY_NAVIGATION.to_owned()),
+        ("sec-fetch-dest".to_owned(), "document".to_owned()),
+        ("sec-fetch-mode".to_owned(), "navigate".to_owned()),
+        ("sec-fetch-site".to_owned(), "none".to_owned()),
+        ("sec-fetch-user".to_owned(), "?1".to_owned()),
+    ];
+    let ordered = ordered_wire_headers(
+        &headers,
+        tables::PC_NAVIGATION,
+        "",
+        ACCEPT_ENCODING,
+        true,
+        &["cookie"],
+    )?;
+    let request = WireRequest {
+        method: "GET".to_owned(),
+        url: format!("https://www.xiaohongshu.com/explore/{note_id}"),
+        headers: ordered,
+        body: None,
+        timeout: Some(REQUEST_TIMEOUT),
+    };
+    let response = http
+        .execute(&request)
+        .await
+        .map_err(|err| ApiError::Transport(err.to_string()))?;
+    let html = String::from_utf8_lossy(&response.body);
+    extract_og_video(&html)
+        .ok_or_else(|| ApiError::Api("og:video meta not found in note page".to_owned()))
 }
 
 fn random_unit() -> f64 {
@@ -832,5 +2275,84 @@ mod tests {
             r#"{"a":1,"b":"中文"}"#
         );
         assert!(RequestBody::Json(&value).is_json());
+    }
+}
+
+#[cfg(test)]
+mod extra_tests {
+    use super::*;
+
+    #[test]
+    fn query_encoding_matches_python() {
+        let encoded = query(&[
+            ("keyword", "穿搭 test".to_owned()),
+            ("num", "30".to_owned()),
+            ("empty", String::new()),
+        ]);
+        assert_eq!(encoded, "keyword=%E7%A9%BF%E6%90%AD+test&num=30&empty=");
+    }
+
+    #[test]
+    fn no_water_img_rules() {
+        assert_eq!(
+            no_water_img_url(
+                "https://sns-webpic-qc.xhscdn.com/2024/abc/notes_pre_post/1040g2sg31abc!nd_dft_wlteh_webp_3"
+            ),
+            "https://ci.xiaohongshu.com/notes_pre_post/1040g2sg31abc?imageView2/format/jpeg"
+        );
+        assert_eq!(
+            no_water_img_url("https://sns-webpic-qc.xhscdn.com/a/b/spectrum/xyz!nd?foo=1"),
+            "https://ci.xiaohongshu.com/spectrum/xyz?imageView2/format/jpeg"
+        );
+        assert_eq!(
+            no_water_img_url("https://sns-webpic-qc.xhscdn.com/2024/abc/def.jpg!nd"),
+            "https://ci.xiaohongshu.com/2024/abc/def.jpg?imageView2/format/jpeg"
+        );
+        assert_eq!(
+            no_water_img_url("https://sns-webpic-qc.xhscdn.com/2024/abc/token"),
+            "https://ci.xiaohongshu.com/token?imageView2/format/jpeg"
+        );
+    }
+
+    #[test]
+    fn user_url_parsing() {
+        let (uid, token) = parse_user_url(
+            "https://www.xiaohongshu.com/user/profile/5f3c1234?xsec_token=FIRST&xsec_source=pc_search&xsec_token=LAST",
+        );
+        assert_eq!(uid, "5f3c1234");
+        assert_eq!(token, "LAST", "同名参数取最后一个");
+        let (uid, token) = parse_user_url("https://www.xiaohongshu.com/user/profile/5f3c1234");
+        assert_eq!(uid, "5f3c1234");
+        assert_eq!(token, "");
+    }
+
+    #[test]
+    fn og_video_extraction() {
+        let html = r#"<html><meta name="og:video" content="https://sns-video.xhscdn.com/abc.mp4"><meta name="og:title" content="t"></html>"#;
+        assert_eq!(
+            extract_og_video(html).as_deref(),
+            Some("https://sns-video.xhscdn.com/abc.mp4")
+        );
+        assert_eq!(extract_og_video("<html></html>"), None);
+    }
+
+    #[test]
+    fn captured_body_validation() {
+        let ok = json!({"events": [], "extra_map": {}});
+        assert!(captured_json_body(&ok, &["events", "extra_map"], "report_history_web").is_ok());
+        let err = captured_json_body(
+            &json!({"events": []}),
+            &["events", "extra_map"],
+            "report_history_web",
+        )
+        .expect_err("缺键");
+        assert!(
+            matches!(err, ApiError::Api(ref message) if message.contains("missing captured fields: extra_map"))
+        );
+        let err = captured_json_body(&json!([1, 2]), &["events"], "report_note_metrics")
+            .expect_err("非 mapping");
+        assert!(
+            matches!(err, ApiError::Api(ref message) if message.contains("requires a mapping body"))
+        );
     }
 }

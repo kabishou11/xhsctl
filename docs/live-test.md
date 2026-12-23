@@ -18,3 +18,26 @@
 - M1 放行条件中的「KAT 全过」「真实账号登录成功」达成；「一次搜索」首次触发 461 风控验证——属于新设备冷启动登录后立即搜索的常见风控信号，客户端按设计停在原地。
 - 后续：暂停自动化请求、以官方 App 正常使用为主；如需让搜索恢复，应人工完成 App 内安全验证后再低频重试，不做自动绕过。
 - `ApiError::RiskVerify` 已补充 `verifyuuid`/`verifytype` 响应头与响应体摘要，便于人工验证时使用。
+
+## M9 试运营手册（待用户参与）
+
+### 风控暂停 / 恢复状态
+
+- 触发 `461/471` 时 CLI 自动把事件写入 `~/.xhsctl/risk.json`（0600）；之后的业务命令在本地即被拦截（退出码 6），不会继续发请求。
+- `xhsctl risk status`：查看暂停/恢复状态与记录到的 `verifyuuid`/`verifytype`。
+- `xhsctl risk verify`：显示人工验证步骤（不发任何请求；在官方 App 内完成验证）。
+- `xhsctl risk clear`：人工验证完成后解除暂停，并让本机后续 PC 请求按默认限流的一半（0.5 rps）执行；再次触发风控会重新进入暂停。
+
+### 只读冒烟（默认忽略）
+
+```bash
+XHSCTL_LIVE=1 cargo test -p xhsctl --test live_smoke -- --ignored --nocapture
+```
+
+流程：`user/me` → 搜索 1 页 → 笔记详情 → 一级评论 1 页 → 用户信息 → 下载 1 张图；使用默认限流，遇 461/471 立即停止并写入 `risk.json`。
+
+### 步骤
+
+1. 账号风控冷却后按 `xhsctl risk status` 确认状态；如仍暂停，先在官方 App 完成安全验证，再 `xhsctl risk clear`。
+2. 低频只读验证：`xhsctl me` → `xhsctl search "关键词" --limit 5`（如遇 461 立刻停止，回到上一步）。
+3. 若需试点发布：先 `xhsctl creator login`，再 `xhsctl creator publish --dry-run` 核对标题/正文/话题/图片或视频元数据，人工确认后才能加 `--yes` 单次发布 1 篇（仅自己可见 `--privacy 1`），观察 48 小时无异常再考虑公开。

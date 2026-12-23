@@ -25,7 +25,9 @@ use xhsctl_core::http::HostCookieStore;
 use xhsctl_core::http::cookies::cookie_header;
 use xhsctl_core::model::{analyze_notes, extract_note_summary, extract_xhscdn_urls};
 use xhsctl_core::session::now_ms;
-use xhsctl_core::store::{CreatorSessionStore, SavedCreatorSession, SavedSession, SessionStore};
+use xhsctl_core::store::{
+    CreatorSessionStore, RiskState, RiskStore, SavedCreatorSession, SavedSession, SessionStore,
+};
 use xhsctl_core::vm::WebsectigaVm;
 
 mod mcp;
@@ -199,6 +201,17 @@ enum ImAction {
     },
 }
 
+/// 风控状态子命令（461/471 后的人工验证交接）。
+#[derive(Subcommand)]
+enum RiskAction {
+    /// 查看当前风控暂停/恢复状态
+    Status,
+    /// 显示人工验证步骤（不发任何请求）
+    Verify,
+    /// 人工验证完成后解除暂停并启用限流减半
+    Clear,
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// 扫描二维码登录并保存会话
@@ -290,6 +303,11 @@ enum Command {
         /// 搜索条数
         #[arg(long, default_value_t = 20)]
         limit: usize,
+    },
+    /// 风控状态：status / verify（人工验证步骤）/ clear（恢复并限流减半）
+    Risk {
+        #[command(subcommand)]
+        action: RiskAction,
     },
     /// 直播域读接口
     Live {
@@ -483,6 +501,7 @@ async fn run(cli: Cli) -> Result<(Value, Value), CtlError> {
         Command::Download { url, out } => cmd_download(&url, &out).await,
         Command::Creator { action } => cmd_creator(action).await,
         Command::Live { action } => cmd_live(action).await,
+        Command::Risk { action } => cmd_risk(&action),
         Command::Im { action } => cmd_im(action).await,
     }
 }
@@ -508,7 +527,15 @@ pub(crate) fn api_err(err: &ApiError) -> CtlError {
     match err {
         ApiError::Auth(auth) => CtlError::new(auth_kind(auth), auth.to_string()),
         ApiError::RateLimited(_) => CtlError::new(ErrorKind::RateLimited, err.to_string()),
-        ApiError::RiskVerify { .. } => CtlError::new(ErrorKind::RiskVerify, err.to_string()),
+        ApiError::RiskVerify {
+            status,
+            verify_uuid,
+            verify_type,
+            ..
+        } => {
+            record_risk_event(*status, verify_uuid.clone(), verify_type.clone());
+            CtlError::new(ErrorKind::RiskVerify, err.to_string())
+        }
         ApiError::WireHeader(_) => CtlError::new(ErrorKind::ProtocolDrift, err.to_string()),
         ApiError::MissingUserId => CtlError::new(ErrorKind::NotLoggedIn, err.to_string()),
         _ => CtlError::new(ErrorKind::Failure, err.to_string()),
@@ -533,11 +560,99 @@ pub(crate) fn load_api() -> Result<PcApi, CtlError> {
                 .with_hint("运行 xhsctl login 扫码登录"),
         );
     };
+    let risk = check_risk_guard()?;
     let mut auth = PcAuth::new(&saved.to_input()).map_err(|err| auth_err(&err))?;
     if !saved.user_id.is_empty() {
         let _ = auth.set_user_id(&saved.user_id);
     }
-    PcApi::new(auth).map_err(|err| api_err(&err))
+    let mut api = PcApi::new(auth).map_err(|err| api_err(&err))?;
+    if risk.rate_halved {
+        api.rate_limiter.halve();
+    }
+    Ok(api)
+}
+
+fn record_risk_event(status: u16, verify_uuid: Option<String>, verify_type: Option<String>) {
+    let mut state = RiskStore::default_location()
+        .load()
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    state.record(status, verify_uuid, verify_type, now_ms());
+    let _ = RiskStore::default_location().save(&state);
+}
+
+/// 风控暂停守卫：处于暂停状态的账户拒绝发请求（退出码 6）。
+fn check_risk_guard() -> Result<RiskState, CtlError> {
+    let Ok(Some(state)) = RiskStore::default_location().load() else {
+        return Ok(RiskState::default());
+    };
+    if state.active() {
+        let status = state
+            .status
+            .map_or_else(|| "风控验证".to_owned(), |code| format!("HTTP {code}"));
+        return Err(CtlError::new(
+            ErrorKind::RiskVerify,
+            format!("账户处于风控暂停状态（{status}）"),
+        )
+        .with_hint(
+            "先在官方 App 人工完成安全验证；运行 xhsctl risk verify 查看步骤，完成后运行 xhsctl risk clear 恢复（限流减半）",
+        ));
+    }
+    Ok(state)
+}
+
+fn cmd_risk(action: &RiskAction) -> Result<(Value, Value), CtlError> {
+    let store = RiskStore::default_location();
+    match action {
+        RiskAction::Status => {
+            let state = store.load().map_err(store_err)?.unwrap_or_default();
+            Ok((
+                json!({
+                    "active": state.active(),
+                    "triggered_at": state.triggered_at,
+                    "status": state.status,
+                    "verify_uuid": state.verify_uuid,
+                    "verify_type": state.verify_type,
+                    "recovered_at": state.recovered_at,
+                    "rate_halved": state.rate_halved,
+                    "risk_file": store.path().display().to_string(),
+                }),
+                json!({}),
+            ))
+        }
+        RiskAction::Verify => {
+            let state = store.load().map_err(store_err)?.unwrap_or_default();
+            Ok((
+                json!({
+                    "active": state.active(),
+                    "status": state.status,
+                    "verify_uuid": state.verify_uuid,
+                    "verify_type": state.verify_type,
+                    "steps": [
+                        "打开小红书官方 App，在通知/安全中心完成本次风控安全验证（不使用任何第三方绕过手段）",
+                        "验证完成后运行 xhsctl risk clear：解除本地暂停，并把后续请求限流降为默认的一半（0.5 rps）",
+                        "随后用单条低频只读命令（如 xhsctl me）确认恢复；若再次触发 461/471 会重新进入暂停，不会自动重试",
+                    ],
+                }),
+                json!({}),
+            ))
+        }
+        RiskAction::Clear => {
+            let mut state = store.load().map_err(store_err)?.unwrap_or_default();
+            state.recover(now_ms());
+            store.save(&state).map_err(store_err)?;
+            Ok((
+                json!({
+                    "cleared": true,
+                    "recovered_at": state.recovered_at,
+                    "rate_halved": state.rate_halved,
+                    "effective_requests_per_second": 0.5,
+                }),
+                json!({}),
+            ))
+        }
+    }
 }
 
 fn log(message: &str) {
@@ -699,6 +814,22 @@ fn cmd_doctor() -> Result<(Value, Value), CtlError> {
             json!(saved.local_storage.contains_key("webSsk")),
         );
     }
+    let creator_store = CreatorSessionStore::default_location();
+    let creator_present = creator_store
+        .load()
+        .ok()
+        .flatten()
+        .is_some_and(|saved| !saved.cookies.is_empty());
+    report.insert("creator_session_present".to_owned(), json!(creator_present));
+    let risk_store = RiskStore::default_location();
+    let risk = risk_store.load().ok().flatten().unwrap_or_default();
+    report.insert(
+        "risk_file".to_owned(),
+        json!(risk_store.path().display().to_string()),
+    );
+    report.insert("risk_active".to_owned(), json!(risk.active()));
+    report.insert("risk_status".to_owned(), json!(risk.status));
+    report.insert("risk_rate_halved".to_owned(), json!(risk.rate_halved));
     Ok((Value::Object(report), json!({})))
 }
 
@@ -1345,6 +1476,7 @@ fn load_creator_api() -> Result<CreatorApi, CtlError> {
         )
         .with_hint("运行 xhsctl creator login 扫码登录"));
     };
+    check_risk_guard()?;
     let mut profile = CreatorProfile::new(&saved.cookies)
         .map_err(|err| CtlError::new(ErrorKind::Failure, err.to_string()))?;
     profile.dsl.clone_from(&saved.dsl);

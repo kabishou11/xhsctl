@@ -388,3 +388,53 @@ fn creator_publish_media_selection_guards() {
             .contains("--images")
     );
 }
+
+#[test]
+fn risk_commands_and_guard() {
+    let home = temp_home();
+    let (code, json, _) = run(&["--format", "json", "risk", "status"], &home);
+    assert_eq!(code, 0);
+    assert_eq!(json["data"]["active"], false);
+
+    let (code, json, _) = run(&["--format", "json", "risk", "verify"], &home);
+    assert_eq!(code, 0);
+    assert_eq!(json["data"]["steps"].as_array().expect("steps").len(), 3);
+
+    // 模拟上一次 461 + 已登录会话：后续命令被本地守卫拦截（退出码 6，不发请求）
+    let home_path = std::path::Path::new(&home);
+    std::fs::write(
+        home_path.join("risk.json"),
+        r#"{"triggered_at":1000,"status":461,"verify_uuid":"v1","verify_type":"slide"}"#,
+    )
+    .expect("写入 risk.json");
+    std::fs::write(
+        home_path.join("session.json"),
+        r#"{"cookies":"a1=abc; web_session=ws; webId=wid; loadts=1760000000000","user_id":"u1"}"#,
+    )
+    .expect("写入 session.json");
+
+    let (code, json, _) = run(&["--format", "json", "me"], &home);
+    assert_eq!(code, 6, "风控暂停期间拒绝发请求");
+    assert_eq!(json["error"]["kind"], "risk-verify");
+    assert!(
+        json["error"]["hint"]
+            .as_str()
+            .unwrap_or("")
+            .contains("risk verify")
+    );
+
+    let (code, json, _) = run(&["--format", "json", "doctor"], &home);
+    assert_eq!(code, 0);
+    assert_eq!(json["data"]["risk_active"], true);
+    assert_eq!(json["data"]["risk_status"], 461);
+
+    let (code, json, _) = run(&["--format", "json", "risk", "clear"], &home);
+    assert_eq!(code, 0);
+    assert_eq!(json["data"]["cleared"], true);
+    assert_eq!(json["data"]["rate_halved"], true);
+
+    let (code, json, _) = run(&["--format", "json", "risk", "status"], &home);
+    assert_eq!(code, 0);
+    assert_eq!(json["data"]["active"], false);
+    assert_eq!(json["data"]["rate_halved"], true);
+}

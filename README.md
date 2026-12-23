@@ -58,6 +58,11 @@ xhsctl im history <user_id> --limit 30
 xhsctl im unread
 xhsctl im send <user_id> --content "你好" --yes   # 写操作：单次 + 人工确认
 
+# 风控状态（461/471 后本地暂停，人工验证后恢复并限流减半）
+xhsctl risk status
+xhsctl risk verify
+xhsctl risk clear
+
 # MCP
 xhsctl mcp                                   # stdio
 xhsctl mcp --http 127.0.0.1:8765             # Streamable HTTP

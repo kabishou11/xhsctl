@@ -279,6 +279,131 @@ impl CreatorSessionStore {
     }
 }
 
+/// 风控事件状态（`~/.xhsctl/risk.json`）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RiskState {
+    /// 触发时间（毫秒时间戳）。
+    #[serde(default)]
+    pub triggered_at: Option<i64>,
+    /// 触发时的 HTTP 状态码（461 / 471）。
+    #[serde(default)]
+    pub status: Option<u16>,
+    /// 响应头 `verifyuuid`。
+    #[serde(default)]
+    pub verify_uuid: Option<String>,
+    /// 响应头 `verifytype`。
+    #[serde(default)]
+    pub verify_type: Option<String>,
+    /// 人工验证完成时间（`None` 表示仍处于暂停）。
+    #[serde(default)]
+    pub recovered_at: Option<i64>,
+    /// 恢复后限流是否减半。
+    #[serde(default)]
+    pub rate_halved: bool,
+}
+
+impl RiskState {
+    /// 是否处于风控暂停中（已触发且未人工恢复）。
+    #[must_use]
+    pub fn active(&self) -> bool {
+        self.triggered_at.is_some() && self.recovered_at.is_none()
+    }
+
+    /// 记录一次风控事件（重新进入暂停状态）。
+    pub fn record(
+        &mut self,
+        status: u16,
+        verify_uuid: Option<String>,
+        verify_type: Option<String>,
+        timestamp_ms: i64,
+    ) {
+        self.triggered_at = Some(timestamp_ms);
+        self.status = Some(status);
+        self.verify_uuid = verify_uuid;
+        self.verify_type = verify_type;
+        self.recovered_at = None;
+    }
+
+    /// 人工验证完成：解除暂停并标记限流减半。
+    pub fn recover(&mut self, timestamp_ms: i64) {
+        self.recovered_at = Some(timestamp_ms);
+        self.rate_halved = true;
+    }
+}
+
+/// 风控状态文件读写（`<app_dir>/risk.json`）。
+#[derive(Debug, Clone)]
+pub struct RiskStore {
+    path: PathBuf,
+}
+
+impl RiskStore {
+    /// 默认位置：`<app_dir>/risk.json`。
+    #[must_use]
+    pub fn default_location() -> Self {
+        Self {
+            path: app_dir().join("risk.json"),
+        }
+    }
+
+    /// 指定路径（测试用）。
+    #[must_use]
+    pub fn new(path: PathBuf) -> Self {
+        Self { path }
+    }
+
+    /// 文件路径。
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// 读取状态；文件不存在返回 `Ok(None)`。
+    ///
+    /// # Errors
+    /// IO 或 JSON 解析失败。
+    pub fn load(&self) -> Result<Option<RiskState>, String> {
+        match std::fs::read_to_string(&self.path) {
+            Ok(text) => serde_json::from_str(&text)
+                .map(Some)
+                .map_err(|err| format!("风控状态文件解析失败: {err}")),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(format!("读取风控状态文件失败: {err}")),
+        }
+    }
+
+    /// 写入状态（创建目录；Unix 下文件权限 0600）。
+    ///
+    /// # Errors
+    /// IO 失败。
+    pub fn save(&self, state: &RiskState) -> Result<(), String> {
+        if let Some(parent) = self.path.parent() {
+            std::fs::create_dir_all(parent).map_err(|err| format!("创建目录失败: {err}"))?;
+        }
+        let text = serde_json::to_string_pretty(state)
+            .map_err(|err| format!("风控状态序列化失败: {err}"))?;
+        std::fs::write(&self.path, text).map_err(|err| format!("写入风控状态文件失败: {err}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o600));
+        }
+        Ok(())
+    }
+
+    /// 删除状态文件（不存在视为成功）。
+    ///
+    /// # Errors
+    /// IO 失败。
+    pub fn clear(&self) -> Result<(), String> {
+        match std::fs::remove_file(&self.path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(format!("删除风控状态文件失败: {err}")),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -378,5 +503,36 @@ mod tests {
         assert_eq!(loaded.ds_program, session.ds_program);
         store.clear().expect("清理");
         assert!(store.load().expect("再读").is_none());
+    }
+
+    #[test]
+    fn risk_state_roundtrip_and_transitions() {
+        let dir = std::env::temp_dir().join(format!("xhsctl-test-{}", uuid::Uuid::new_v4()));
+        let store = RiskStore::new(dir.join("risk.json"));
+        assert!(store.load().expect("空").is_none());
+        let mut state = RiskState::default();
+        assert!(!state.active());
+        state.record(
+            461,
+            Some("uuid-1".to_owned()),
+            Some("slide".to_owned()),
+            1000,
+        );
+        assert!(state.active());
+        store.save(&state).expect("save");
+        let loaded = store.load().expect("load").expect("some");
+        assert!(loaded.active());
+        assert_eq!(loaded.status, Some(461));
+        assert_eq!(loaded.verify_uuid.as_deref(), Some("uuid-1"));
+        let mut loaded = loaded;
+        loaded.recover(2000);
+        assert!(!loaded.active());
+        assert!(loaded.rate_halved);
+        store.save(&loaded).expect("save recovered");
+        let again = store.load().expect("load").expect("some");
+        assert!(!again.active());
+        assert!(again.rate_halved);
+        store.clear().expect("clear");
+        assert!(store.load().expect("empty").is_none());
     }
 }

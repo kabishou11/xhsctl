@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
 
-use xhsctl_core::analytics::{assign_ranks, note_report, render_report_html};
+use xhsctl_core::analytics::{assign_ranks, note_report, previous_comparison, render_report_html};
 use xhsctl_core::api::{
     ApiError, ApiResult, AuthError, CreatorApi, CreatorLoginClient, CreatorLoginError,
     CreatorProfile, CreatorUserInfo, LiveApi, MAX_ITEMS_LIMIT, PcApi, PcAuth, PcAuthInput,
@@ -2951,14 +2951,30 @@ pub(crate) fn cmd_report(
     let db = Db::open_default().map_err(db_err)?;
     let now = now_ms();
     let window_days = days.max(1);
-    let since = now - window_days * 86_400_000;
+    let window_ms = window_days.saturating_mul(86_400_000);
+    let since = now - window_ms;
     let notes = db.tracked_notes().map_err(db_err)?;
     let tracked_total = notes.len();
     let mut rows = Vec::new();
     for note in &notes {
         let series = db.metrics_between(&note.note_id, since).map_err(db_err)?;
         let latest = db.latest_metrics(&note.note_id).map_err(db_err)?;
-        rows.push(note_report(note, &series, latest.as_ref(), now));
+        let mut row = note_report(note, &series, latest.as_ref(), now);
+        let previous_all = db
+            .metrics_between(&note.note_id, since.saturating_sub(window_ms))
+            .map_err(db_err)?;
+        let previous_points: Vec<MetricPoint> = previous_all
+            .into_iter()
+            .filter(|point| point.ts < since)
+            .collect();
+        let current_delta = row["delta"]["engagement"].as_i64();
+        if let Some(map) = row.as_object_mut() {
+            map.insert(
+                "previous".to_owned(),
+                previous_comparison(&previous_points, current_delta),
+            );
+        }
+        rows.push(row);
     }
     assign_ranks(&mut rows);
     let total_latest: i64 = rows
@@ -3021,6 +3037,10 @@ fn report_float_cell(row: &Value, pointer: &str) -> Cell {
 }
 
 /// 构造复盘 XLSX：Summary（总览指标）+ Notes（每篇快照/增量/速率）+ Daily（每日分桶）。
+#[expect(
+    clippy::too_many_lines,
+    reason = "复盘工作簿 Summary/Notes/Daily 三表构建集中在一处"
+)]
 fn build_report_workbook(
     generated_at: i64,
     days: i64,
@@ -3063,6 +3083,8 @@ fn build_report_workbook(
         "delta_comment".into(),
         "delta_share".into(),
         "delta_engagement".into(),
+        "previous_engagement".into(),
+        "delta_change".into(),
         "engagement_per_hour".into(),
         "stale".into(),
         "samples".into(),
@@ -3097,6 +3119,8 @@ fn build_report_workbook(
             report_int_cell(row, "/delta/comment"),
             report_int_cell(row, "/delta/share"),
             report_int_cell(row, "/delta/engagement"),
+            report_int_cell(row, "/previous/engagement"),
+            report_int_cell(row, "/previous/delta_engagement"),
             report_float_cell(row, "/rates/engagement_per_hour"),
             Cell::from(if row["stale"].as_bool().unwrap_or(false) {
                 "yes"

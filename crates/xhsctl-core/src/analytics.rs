@@ -254,6 +254,29 @@ pub fn note_report(
     })
 }
 
+/// 上一窗口与当前窗口的互动增量对比。
+///
+/// `previous_points` 仅包含上一个等长窗口内的采样点；`current_delta` 是当前窗口增量。
+/// 上期至少 2 个采样点时给出 `engagement`（上期增量）与 `delta_engagement`（本期-上期）。
+#[must_use]
+pub fn previous_comparison(previous_points: &[MetricPoint], current_delta: Option<i64>) -> Value {
+    let previous = if previous_points.len() >= 2 {
+        let first = &previous_points[0];
+        let last = &previous_points[previous_points.len() - 1];
+        Some(Diff::between(first, last).engagement())
+    } else {
+        None
+    };
+    let change = match (current_delta, previous) {
+        (Some(current), Some(previous)) => Some(current - previous),
+        _ => None,
+    };
+    json!({
+        "engagement": previous,
+        "delta_engagement": change,
+    })
+}
+
 /// 同账号横向排名：按最新互动总量从高到低（同总量按窗口互动增量）写 `rank`。
 pub fn assign_ranks(rows: &mut [Value]) {
     let mut groups: HashMap<String, Vec<(usize, i64, i64)>> = HashMap::new();
@@ -328,6 +351,9 @@ pub fn render_report_html(days: i64, generated_at: i64, summary: &Value, rows: &
         let rate = row["rates"]["engagement_per_hour"]
             .as_f64()
             .map_or_else(|| "-".to_owned(), |value| format!("{value:.2}"));
+        let previous_text = row["previous"]["delta_engagement"]
+            .as_i64()
+            .map_or_else(|| "-".to_owned(), |value| format!("{value:+}"));
         let stale = row["stale"].as_bool().unwrap_or(false);
         let age = row["latest_age_hours"]
             .as_f64()
@@ -346,7 +372,7 @@ pub fn render_report_html(days: i64, generated_at: i64, summary: &Value, rows: &
             table_rows,
             "<tr><td>{rank}</td><td><div class=\"title\">{title}{stale_badge}</div><div class=\"id\">{note_id}</div></td>\
              <td><div class=\"bar-wrap\"><div class=\"bar\" style=\"width:{width}%\"></div></div>{latest_total}</td>\
-             <td>{delta_text}</td><td>{rate}</td><td>{age}</td></tr>"
+             <td>{delta_text}</td><td>{previous_text}</td><td>{rate}</td><td>{age}</td></tr>"
         );
     }
     format!(
@@ -387,7 +413,7 @@ th {{ color: var(--muted); font-weight: 500; font-size: 12px; }}
   <div class="card"><div class="label">陈旧数据</div><div class="value">{stale}</div></div>
 </div>
 <table>
-<thead><tr><th>排名</th><th>笔记</th><th>最新互动</th><th>窗口增量</th><th>增量/小时</th><th>样本年龄</th></tr></thead>
+<thead><tr><th>排名</th><th>笔记</th><th>最新互动</th><th>窗口增量</th><th>较上期</th><th>增量/小时</th><th>样本年龄</th></tr></thead>
 <tbody>
 {table_rows}</tbody>
 </table>
@@ -533,5 +559,23 @@ mod tests {
         assert_eq!(rows[1]["rank"], 2, "最新总量 50");
         assert_eq!(rows[2]["rank"], 1, "最新总量 100");
         assert_eq!(rows[3]["rank"], 1, "不同账号分别排名");
+    }
+
+    #[test]
+    fn previous_comparison_compares_adjacent_windows() {
+        let p1 = point(1_000, 10, 2, 0, 0);
+        let p2 = point(2_000, 18, 5, 1, 0);
+        let none = previous_comparison(&[], Some(7));
+        assert!(none["engagement"].is_null());
+        assert!(none["delta_engagement"].is_null());
+        let single = previous_comparison(&[p1], Some(7));
+        assert!(single["engagement"].is_null());
+        let compared = previous_comparison(&[p1, p2], Some(5));
+        // 上期增量 = (18-10)+(5-2)+(1-0)=12；本期 5；变化 -7
+        assert_eq!(compared["engagement"], 12);
+        assert_eq!(compared["delta_engagement"], -7);
+        let no_current = previous_comparison(&[p1, p2], None);
+        assert_eq!(no_current["engagement"], 12);
+        assert!(no_current["delta_engagement"].is_null());
     }
 }

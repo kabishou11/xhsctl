@@ -1473,6 +1473,7 @@ fn mock_endpoints_end_to_end_flow() {
     let (code, json, _) = run_env(&["--format", "json", "report", "--days", "7"], &home, &env);
     assert_eq!(code, 0, "{json}");
     assert_eq!(json["data"]["notes"][0]["note_id"], "note-1");
+    assert!(json["data"]["notes"][0]["previous"].is_object(), "{json}");
     let html_path = format!("{home}/report.html");
     let (code, json, _) = run_env(
         &[
@@ -1486,6 +1487,7 @@ fn mock_endpoints_end_to_end_flow() {
     let html = std::fs::read_to_string(&html_path).expect("HTML 报告");
     assert!(html.contains("xhsctl 复盘报告 · 近 7 天"));
     assert!(html.contains("咖啡探店指南"));
+    assert!(html.contains("较上期"), "{html}");
     // XLSX 复盘工作簿：Summary / Notes / Daily 三个工作表
     let xlsx_path = format!("{home}/report.xlsx");
     let (code, json, _) = run_env(
@@ -1502,6 +1504,7 @@ fn mock_endpoints_end_to_end_flow() {
     let xlsx_text = String::from_utf8_lossy(&xlsx_bytes);
     assert!(xlsx_text.contains("xl/worksheets/sheet3.xml"), "三工作表");
     assert!(xlsx_text.contains("engagement_per_hour"));
+    assert!(xlsx_text.contains("previous_engagement"));
     assert!(xlsx_text.contains("咖啡探店指南"));
     // 终端表格输出可读
     let (code, table, _) =

@@ -102,6 +102,8 @@ pub struct CreatorReleaseProfile {
     pub b1_sdk_version: String,
     /// webprofile 上报的 SDK 版本（门禁 4.3.6）。
     pub web_profile_sdk_version: String,
+    /// wreq 的 TLS/HTTP2 模拟档案名（上游 Creator 用 `chrome150`）。
+    pub tls_emulation: String,
 }
 
 impl CreatorReleaseProfile {
@@ -115,6 +117,7 @@ impl CreatorReleaseProfile {
             web_build: "1.26.0".to_owned(),
             b1_sdk_version: "3.5.6".to_owned(),
             web_profile_sdk_version: "4.3.6".to_owned(),
+            tls_emulation: "chrome150".to_owned(),
         }
     }
 }
@@ -223,5 +226,6 @@ mod tests {
         assert_eq!(endpoints.search, "https://so.xiaohongshu.com");
         assert_eq!(endpoints.security, "https://as.xiaohongshu.com");
         assert_eq!(endpoints.push, "wss://apppush-rws.xiaohongshu.com/rwp");
+        assert_eq!(ClientProfile::default().creator.tls_emulation, "chrome150");
     }
 }

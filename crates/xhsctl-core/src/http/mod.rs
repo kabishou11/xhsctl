@@ -7,6 +7,9 @@
 pub mod cookies;
 pub mod tables;
 
+#[cfg(feature = "transport")]
+pub mod client;
+
 pub use cookies::{HostCookieStore, creator_document_cookie, pc_document_cookie, url_host};
 use cookies::{cookie_header, parse_cookie_kv};
 

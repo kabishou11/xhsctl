@@ -23,11 +23,29 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha1 = "0.10"
 thiserror = "2"
+wreq = { version = "=6.0.0-rc.31", optional = true, default-features = false, features = [
+    "tokio-rt",
+    "webpki-roots",
+    "gzip",
+    "brotli",
+    "zstd",
+    "deflate",
+] }
+wreq-util = { version = "=3.0.0-rc.14", optional = true, default-features = false, features = [
+    "emulation",
+    "tokio-rt",
+] }
 x25519-dalek = { version = "2", features = ["static_secrets"] }
 
 [dev-dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time"] }
+
+[features]
+default = ["transport"]
+# wreq 传输层：只用到签名/线上形态层的调用方可以关掉，免编 BoringSSL
+transport = ["dep:wreq", "dep:wreq-util"]
 
 [lints]
 workspace = true

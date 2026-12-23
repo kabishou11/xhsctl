@@ -23,6 +23,9 @@
 | PC 数据接口（`user_posted`/`otherinfo` 等）可能拒绝 XYS_（406） | 新增 `SignFormat::Xyw` 与 CLI 全局 `--sign-format xyw`：仅白名单路径把 `x-s` 换成 `XYW_`（GET 查询串拼入内容串），其余头与头序不变；`pc_api_mock` 覆盖 | 显式开关，默认行为不变 |
 | 蒲公英 / 千帆客户端未接入令牌桶与日预算 | `PgyClient` / `QfClient` 增加 `RateLimiter` + `BudgetStore`（`with_rate_limit` / `with_budget_store`），CLI/MCP 接线并应用风控减半 | 全接口域限流/预算一致 |
 | 发布提交失败后只能整篇重传 | `UploadMediaResult` 可序列化、`post_note_with_uploads` 跳过上传直接提交；`publish_history` 增加 `options` 列并迁移；`creator retry <id> --yes` 复用 fileIds（图文/视频、审计四态、更新指标库）；mock + CLI 测试 | 失败重试不再重复上传 |
+| MCP 常驻进程每次工具调用都新建 `PcApi`，令牌桶突发 3 被反复重置（跨调用绕过 1 rps） | `RateLimiter` 内部改 `Arc<Mutex<…>>`，克隆共享同一桶；MCP 模式用进程级 `MCP_SHARED_LIMITER` 贯穿 PC/Creator/蒲公英/千帆；CLI 单次进程保持独立 | 跨工具调用真正共享限流/预算/减半状态 |
+| 每次构造 `WireClient::new` 都新建 `wreq::Client`（BoringSSL 初始化 + 连接池） | 进程级按 TLS 档案缓存 `wreq::Client`（`CLIENT_CACHE`），同档案复用 | MCP/批量命令不再重复初始化 TLS 客户端 |
+| 服务端轮换的 `Set-Cookie`（`acw_tc`/`webId` 等）只留在内存，退出即丢 | `PcApi`/`CreatorApi` 支持 `with_session_path`，`merge_response_cookies`/`absorb_response` 在收到 Cookie 时立即写回 `session.json`/`creator_session.json`（0600）；解除原会话文件中的陈旧状态 | 跨命令保持最新 Cookie，降低风控信号 |
 
 ## 2. 微基准（本机 macOS arm64）
 

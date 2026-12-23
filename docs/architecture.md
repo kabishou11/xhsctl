@@ -107,7 +107,9 @@ PC 请求默认使用 XYS_ 信封；全局 `--sign-format xyw` 时，仅 `user_p
 - **契约显式化。** 头顺序表缺头/多头直接报 `Drift`；写操作单次发送，不自动重发。
 - **无 unsafe。** workspace 级 `unsafe_code = "deny"`。
 - **默认限流与合规是产品的一部分。** 1 rps / 突发 3 / 日预算 800（跨进程落盘）、
-  429/5xx 退避 3 次、461/471 停机并写 `risk.json`、恢复后限流减半。
+  429/5xx 退避 3 次、461/471 停机并写 `risk.json`、恢复后限流减半。`RateLimiter`
+  克隆共享同一桶状态，MCP 常驻服务跨工具调用共用进程级限流器；`WireClient` 按 TLS
+  档案缓存底层 `wreq::Client`；响应轮换的 Cookie 立即回写会话文件。
 - **写门。** 库层写方法（`send_invite` / `send_comment` / `mark_messages_read` /
   `report_note_metrics` 等）降级为 `pub(crate)` 或标记 `#[doc(hidden)]`，CLI/MCP 不暴露；
   仅 `creator publish` 与 `im send` 保持单次 + `--yes` + 审计。

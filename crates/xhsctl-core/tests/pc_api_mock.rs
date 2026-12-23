@@ -14,6 +14,7 @@ use xhsctl_core::api::{PcApi, PcAuth, PcAuthInput, SearchNoteParams, SignFormat}
 use xhsctl_core::http::tables;
 use xhsctl_core::policy::RateLimitConfig;
 use xhsctl_core::profile::Endpoints;
+use xhsctl_core::store::SessionStore;
 
 struct Seen {
     method: String,
@@ -498,4 +499,49 @@ async fn xyw_sign_format_replaces_xs_only_for_data_paths() {
             .starts_with("XYS_"),
         "非白名单接口保持 XYS_"
     );
+}
+
+#[tokio::test]
+async fn response_cookies_are_persisted_when_session_path_configured() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("绑定端口");
+    let address = listener.local_addr().expect("地址");
+    let api_base = format!("http://{address}");
+    let log = Arc::new(Mutex::new(Vec::new()));
+    tokio::spawn(serve(listener, Arc::clone(&log)));
+
+    let dir = std::env::temp_dir().join(format!("xhsctl-session-test-{}", uuid::Uuid::new_v4()));
+    let path = dir.join("session.json");
+    let mut auth = auth();
+    auth.set_user_id("uid-1").expect("user_id");
+    let mut api = PcApi::new(auth)
+        .expect("构造函数")
+        .with_endpoints(endpoints(&api_base))
+        .with_rate_limit(RateLimitConfig {
+            requests_per_second: 100.0,
+            burst: 100,
+            daily_budget: 800,
+            jitter_fraction: 0.0,
+        })
+        .with_session_path(path.clone());
+
+    // mock 的 system/config 响应会 Set-Cookie: acw_tc=NewAcw / webId=wid2
+    api.get_system_config().await.expect("system_config");
+    let saved = SessionStore::new(path)
+        .load()
+        .expect("读取会话")
+        .expect("已写回");
+    assert!(
+        saved.cookies.contains("webId=wid2"),
+        "响应轮换的共享 Cookie 应写回: {}",
+        saved.cookies
+    );
+    assert!(
+        saved
+            .host_cookies
+            .values()
+            .any(|value| value.contains("acw_tc=NewAcw")),
+        "host Cookie 应写回: {:?}",
+        saved.host_cookies
+    );
+    assert_eq!(saved.user_id, "uid-1");
 }

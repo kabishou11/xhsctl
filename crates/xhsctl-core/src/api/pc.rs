@@ -432,6 +432,8 @@ pub struct PcApi {
     pub aggregate_limits: AggregateLimits,
     /// 签名格式（默认 XYS_；可选 XYW_，仅白名单数据接口生效）。
     pub sign_format: SignFormat,
+    /// 会话持久化路径（设置后，响应轮换的 Cookie 会立即写回该文件）。
+    pub session_path: Option<std::path::PathBuf>,
 }
 
 impl PcApi {
@@ -451,6 +453,7 @@ impl PcApi {
             budget_store: None,
             aggregate_limits: AggregateLimits::default(),
             sign_format: SignFormat::Xys,
+            session_path: None,
         })
     }
 
@@ -488,6 +491,21 @@ impl PcApi {
     pub fn with_sign_format(mut self, format: SignFormat) -> Self {
         self.sign_format = format;
         self
+    }
+
+    /// 启用会话持久化：响应设置 Cookie 时立即写回 `session.json`（保持 0600）。
+    #[must_use]
+    pub fn with_session_path(mut self, path: std::path::PathBuf) -> Self {
+        self.session_path = Some(path);
+        self
+    }
+
+    /// 把当前会话（含响应轮换后的 Cookie）写回磁盘。
+    fn persist_session(&self) {
+        if let Some(path) = &self.session_path {
+            let store = crate::store::SessionStore::new(path.clone());
+            let _ = store.save(&crate::store::SavedSession::from_auth(&self.auth));
+        }
     }
 
     /// 获取一个限流令牌并把 `(day, used)` 写回预算文件。
@@ -937,6 +955,7 @@ impl PcApi {
             .collect::<Vec<_>>()
             .join("; ");
         self.auth.update_cookies(&text, target);
+        self.persist_session();
     }
 
     /// 原始响应请求入口（供 IM/直播等其它域复用；会回写响应 Cookie）。

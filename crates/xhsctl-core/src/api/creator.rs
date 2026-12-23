@@ -523,6 +523,8 @@ pub struct CreatorApi {
     pub budget_store: Option<BudgetStore>,
     /// 最近一次 `post_note` 过程中已成功上传的媒体结果（提交失败时供本地发布历史重试）。
     pub last_upload_results: Vec<UploadMediaResult>,
+    /// Creator 会话持久化路径（设置后响应轮换的 Cookie 立即写回）。
+    pub session_path: Option<std::path::PathBuf>,
 }
 
 impl CreatorApi {
@@ -542,6 +544,7 @@ impl CreatorApi {
             retry_policy: RetryPolicy::default(),
             budget_store: None,
             last_upload_results: Vec::new(),
+            session_path: None,
         })
     }
 
@@ -567,6 +570,34 @@ impl CreatorApi {
         self
     }
 
+    /// 启用 Creator 会话持久化：响应设置 Cookie 时立即写回 `creator_session.json`。
+    #[must_use]
+    pub fn with_session_path(mut self, path: std::path::PathBuf) -> Self {
+        self.session_path = Some(path);
+        self
+    }
+
+    /// 把当前 Creator 会话（含响应轮换后的 Cookie）写回磁盘，保留原有昵称/小红书号。
+    fn persist_session(&self) {
+        if let Some(path) = &self.session_path {
+            let store = crate::store::CreatorSessionStore::new(path.clone());
+            let mut saved = store.load().ok().flatten().unwrap_or_default();
+            saved.cookies = cookie_header(&self.profile.cookies);
+            saved.host_cookies = self.cookie_store.host_cookies_snapshot();
+            saved.host_cookie_order = self.cookie_store.order_state();
+            saved.local_storage.clone_from(&self.profile.local_storage);
+            saved
+                .session_storage
+                .clone_from(&self.profile.session_storage);
+            saved.dsl.clone_from(&self.profile.dsl);
+            saved.ds_program.clone_from(&self.profile.ds_program);
+            if saved.login_source.is_empty() {
+                "qrcode".clone_into(&mut saved.login_source);
+            }
+            let _ = store.save(&saved);
+        }
+    }
+
     /// 获取一个限流令牌并把 `(day, used)` 写回预算文件。
     async fn acquire_token(&mut self) -> Result<(), ApiError> {
         self.rate_limiter
@@ -585,6 +616,9 @@ impl CreatorApi {
         self.cookie_store
             .merge_response(&mut self.profile.cookies, url, &pairs, &[]);
         self.profile.update_cookies(&[]);
+        if !pairs.is_empty() {
+            self.persist_session();
+        }
     }
 
     /// 由 Cookie 头串快捷构造。

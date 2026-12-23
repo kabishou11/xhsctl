@@ -61,6 +61,24 @@ struct Cli {
 /// 全局签名格式（CLI 单次进程内有效；`load_api` 读取）。
 static SIGN_FORMAT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
+/// 是否运行在 MCP 常驻服务模式（跨工具调用共享限流桶）。
+static MCP_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// MCP 进程内共享的令牌桶（跨工具调用保持 1 rps / 突发 3 / 日预算）。
+static MCP_SHARED_LIMITER: std::sync::OnceLock<xhsctl_core::policy::RateLimiter> =
+    std::sync::OnceLock::new();
+
+/// MCP 模式下复用进程级共享限流器；CLI 单次进程保持独立限流器。
+pub(crate) fn mcp_share_limiter(
+    limiter: xhsctl_core::policy::RateLimiter,
+) -> xhsctl_core::policy::RateLimiter {
+    if MCP_MODE.load(std::sync::atomic::Ordering::SeqCst) {
+        MCP_SHARED_LIMITER.get_or_init(|| limiter).clone()
+    } else {
+        limiter
+    }
+}
+
 fn selected_sign_format() -> SignFormat {
     if SIGN_FORMAT.get().is_some_and(|value| value == "xyw") {
         SignFormat::Xyw
@@ -927,6 +945,7 @@ fn main() {
         action: None,
     } = &cli.command
     {
+        MCP_MODE.store(true, std::sync::atomic::Ordering::SeqCst);
         let outcome = match http {
             Some(addr) => runtime.block_on(mcp::serve_http(addr, token.as_deref())),
             None => runtime.block_on(mcp::serve_stdio()),
@@ -1293,13 +1312,16 @@ pub(crate) fn load_api() -> Result<PcApi, CtlError> {
     if !saved.user_id.is_empty() {
         let _ = auth.set_user_id(&saved.user_id);
     }
+    let session_path = SessionStore::default_location().path().to_path_buf();
     let mut api = PcApi::new(auth)
         .map_err(|err| api_err(&err))?
         .with_budget_store(BudgetStore::default_location())
-        .with_sign_format(selected_sign_format());
+        .with_sign_format(selected_sign_format())
+        .with_session_path(session_path);
     if risk.rate_halved {
         api.rate_limiter.halve();
     }
+    api.rate_limiter = mcp_share_limiter(api.rate_limiter.clone());
     Ok(api)
 }
 
@@ -3770,15 +3792,18 @@ pub(crate) fn load_creator_api() -> Result<CreatorApi, CtlError> {
     profile.local_storage.clone_from(&saved.local_storage);
     profile.session_storage.clone_from(&saved.session_storage);
     let cookie_store = HostCookieStore::from_state(&saved.host_cookies, &saved.host_cookie_order);
+    let session_path = CreatorSessionStore::default_location().path().to_path_buf();
     let mut api = CreatorApi::new(profile)
         .map(|api| {
             api.with_cookie_store(cookie_store)
                 .with_budget_store(BudgetStore::default_location())
+                .with_session_path(session_path)
         })
         .map_err(|err| api_err(&err))?;
     if risk.rate_halved {
         api.rate_limiter.halve();
     }
+    api.rate_limiter = mcp_share_limiter(api.rate_limiter.clone());
     Ok(api)
 }
 

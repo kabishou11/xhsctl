@@ -5,6 +5,8 @@
 //! （经 [`super::ordered_wire_headers`] 校验排序）控制；不跟随重定向、不用
 //! 内建 Cookie 罐——Cookie 由 `HostCookieStore` 自管，Set-Cookie 原样交回。
 
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use wreq::header::{HeaderMap, HeaderName, HeaderValue};
@@ -115,12 +117,25 @@ pub struct WireClient {
     http: wreq::Client,
 }
 
+/// 进程级 TLS 客户端缓存：同一模拟档案复用 `wreq::Client`（连接池与 BoringSSL 初始化开销只付一次）。
+static CLIENT_CACHE: OnceLock<Mutex<HashMap<String, wreq::Client>>> = OnceLock::new();
+
 impl WireClient {
     /// 按模拟档案名构建（`chrome146` / `chrome150`）。
+    ///
+    /// 同一进程内相同档案会复用缓存的底层 `wreq::Client`（MCP 常驻 / 批量命令）。
     ///
     /// # Errors
     /// 档案名不支持返回 [`WireClientError::UnsupportedEmulation`]。
     pub fn new(tls_emulation: &str) -> Result<Self, WireClientError> {
+        let cache = CLIENT_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        if let Some(http) = cache
+            .lock()
+            .ok()
+            .and_then(|map| map.get(tls_emulation).cloned())
+        {
+            return Ok(Self { http });
+        }
         let profile = emulation_profile(tls_emulation)
             .ok_or_else(|| WireClientError::UnsupportedEmulation(tls_emulation.to_owned()))?;
         let http = wreq::Client::builder()
@@ -139,6 +154,9 @@ impl WireClient {
             .timeout(REQUEST_TIMEOUT)
             .build()
             .map_err(|err| WireClientError::Transport(err.to_string()))?;
+        if let Ok(mut map) = cache.lock() {
+            map.insert(tls_emulation.to_owned(), http.clone());
+        }
         Ok(Self { http })
     }
 

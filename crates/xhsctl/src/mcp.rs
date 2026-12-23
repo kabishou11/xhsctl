@@ -1096,6 +1096,7 @@ async fn dispatch_pgy_users(args: &JsonObject) -> Result<Value, CtlError> {
     if crate::risk_rate_halved() {
         client.rate_limiter.halve();
     }
+    client.rate_limiter = crate::mcp_share_limiter(client.rate_limiter.clone());
     let content_tag = match get_str(args, "content_tag") {
         Some(text) => Some(serde_json::from_str::<Value>(&text).map_err(|err| {
             CtlError::new(
@@ -1135,6 +1136,7 @@ async fn dispatch_pgy_user_detail(args: &JsonObject) -> Result<Value, CtlError> 
     if crate::risk_rate_halved() {
         client.rate_limiter.halve();
     }
+    client.rate_limiter = crate::mcp_share_limiter(client.rate_limiter.clone());
     let data = match section.as_str() {
         "profile" => client.get_user_detail(&user_id).await,
         "fans" => client.get_user_fans_detail(&user_id).await,
@@ -1160,6 +1162,7 @@ async fn dispatch_qf_users(args: &JsonObject) -> Result<Value, CtlError> {
     if crate::risk_rate_halved() {
         client.rate_limiter.halve();
     }
+    client.rate_limiter = crate::mcp_share_limiter(client.rate_limiter.clone());
     let categories = client
         .get_all_categories()
         .await

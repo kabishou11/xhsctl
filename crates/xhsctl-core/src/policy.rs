@@ -6,6 +6,7 @@
 //! - [`RetryPolicy`] / [`next_action`]：429 与 5xx 指数退避最多 3 次；
 //!   461 / 471 立即停止交人工（不重试）。
 
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -106,10 +107,9 @@ fn random_unit() -> f64 {
     f64::from(u32::from_le_bytes(bytes)) / 4_294_967_296.0
 }
 
-/// 令牌桶限流器。
-#[derive(Debug, Clone)]
-pub struct RateLimiter {
-    config: RateLimitConfig,
+/// 令牌桶内部可变状态（`RateLimiter` 的克隆共享同一份状态）。
+#[derive(Debug)]
+struct RateLimiterState {
     tokens: f64,
     last_refill: Instant,
     rate_scale: f64,
@@ -117,19 +117,32 @@ pub struct RateLimiter {
     used_today: u32,
 }
 
+/// 令牌桶限流器。
+///
+/// **克隆共享同一底层状态**（`Arc<Mutex<…>>`）：同一进程内的多个客户端 / 多次工具调用
+/// 克隆出来的限流器共用同一个桶与预算计数；`RateLimiter::new` 才会创建独立状态。
+/// 这样 MCP 常驻服务不会在每次工具调用时重置突发容量。
+#[derive(Debug, Clone)]
+pub struct RateLimiter {
+    config: RateLimitConfig,
+    state: Arc<Mutex<RateLimiterState>>,
+}
+
 impl RateLimiter {
-    /// 以配置新建（初始满桶）。
+    /// 以配置新建（初始满桶，独立状态）。
     #[must_use]
     pub fn new(config: RateLimitConfig) -> Self {
         let burst = f64::from(config.burst.max(1));
         let now = Instant::now();
         Self {
-            tokens: burst,
-            last_refill: now,
             config,
-            rate_scale: 1.0,
-            day: unix_day_from_ms(crate::session::now_ms()),
-            used_today: 0,
+            state: Arc::new(Mutex::new(RateLimiterState {
+                tokens: burst,
+                last_refill: now,
+                rate_scale: 1.0,
+                day: unix_day_from_ms(crate::session::now_ms()),
+                used_today: 0,
+            })),
         }
     }
 
@@ -137,6 +150,10 @@ impl RateLimiter {
     #[must_use]
     pub const fn config(&self) -> &RateLimitConfig {
         &self.config
+    }
+
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, RateLimiterState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// 尝试获取一个令牌（纯状态机，时钟由调用方给出）。
@@ -152,32 +169,33 @@ impl RateLimiter {
         now: Instant,
         unix_day: i64,
     ) -> Result<Option<Duration>, RateLimitError> {
+        let mut state = self.lock_state();
         // 1) 跨日重置预算
-        if unix_day != self.day {
-            self.day = unix_day;
-            self.used_today = 0;
+        if unix_day != state.day {
+            state.day = unix_day;
+            state.used_today = 0;
         }
-        if self.used_today >= self.config.daily_budget {
+        if state.used_today >= self.config.daily_budget {
             return Err(RateLimitError::DailyBudgetExhausted {
-                used: self.used_today,
+                used: state.used_today,
                 limit: self.config.daily_budget,
             });
         }
         // 2) 按经过时间补令牌（上限为桶容量）
-        let rate = self.effective_requests_per_second();
+        let rate = self.config.requests_per_second * state.rate_scale;
         let elapsed = now
-            .saturating_duration_since(self.last_refill)
+            .saturating_duration_since(state.last_refill)
             .as_secs_f64();
         let capacity = f64::from(self.config.burst.max(1));
-        self.tokens = (self.tokens + elapsed * rate).min(capacity);
-        self.last_refill = now;
+        state.tokens = (state.tokens + elapsed * rate).min(capacity);
+        state.last_refill = now;
         // 3) 有令牌就扣，没有就告诉调用方要等多久
-        if self.tokens >= 1.0 {
-            self.tokens -= 1.0;
-            self.used_today += 1;
+        if state.tokens >= 1.0 {
+            state.tokens -= 1.0;
+            state.used_today += 1;
             Ok(None)
         } else {
-            let wait_secs = (1.0 - self.tokens) / rate;
+            let wait_secs = (1.0 - state.tokens) / rate;
             Ok(Some(Duration::from_secs_f64(wait_secs)))
         }
     }
@@ -200,45 +218,48 @@ impl RateLimiter {
         }
     }
 
-    /// 风控恢复后限流减半：有效速率乘 0.5（可多次调用继续减半）。
+    /// 风控恢复后限流减半：有效速率乘 0.5（可多次调用继续减半；共享状态同步生效）。
     pub fn halve(&mut self) {
-        self.rate_scale *= 0.5;
+        self.lock_state().rate_scale *= 0.5;
     }
 
     /// 当前速率缩放系数（初始 1.0）。
     #[must_use]
-    pub const fn rate_scale(&self) -> f64 {
-        self.rate_scale
+    pub fn rate_scale(&self) -> f64 {
+        self.lock_state().rate_scale
     }
 
     /// 当前有效平均速率（配置速率 × 缩放）。
     #[must_use]
     pub fn effective_requests_per_second(&self) -> f64 {
-        self.config.requests_per_second * self.rate_scale
+        self.config.requests_per_second * self.rate_scale()
     }
 
     /// 今日已用次数。
     #[must_use]
-    pub const fn used_today(&self) -> u32 {
-        self.used_today
+    pub fn used_today(&self) -> u32 {
+        self.lock_state().used_today
     }
 
     /// 今日剩余次数。
     #[must_use]
-    pub const fn remaining_today(&self) -> u32 {
-        self.config.daily_budget.saturating_sub(self.used_today)
+    pub fn remaining_today(&self) -> u32 {
+        let used = self.lock_state().used_today;
+        self.config.daily_budget.saturating_sub(used)
     }
 
     /// 恢复已用预算（会话持久化恢复用）。
     pub fn restore_usage(&mut self, day: i64, used: u32) {
-        self.day = day;
-        self.used_today = used;
+        let mut state = self.lock_state();
+        state.day = day;
+        state.used_today = used;
     }
 
     /// 导出预算使用状态 `(day, used)`（持久化用）。
     #[must_use]
-    pub const fn usage(&self) -> (i64, u32) {
-        (self.day, self.used_today)
+    pub fn usage(&self) -> (i64, u32) {
+        let state = self.lock_state();
+        (state.day, state.used_today)
     }
 }
 
@@ -583,6 +604,24 @@ mod tests {
         );
         assert_eq!(next_action(&policy, 500, 3, 0.0), FailureAction::Fail);
         assert_eq!(next_action(&policy, 404, 0, 0.0), FailureAction::Fail);
+    }
+
+    #[test]
+    fn clones_share_bucket_state() {
+        let mut limiter = RateLimiter::new(RateLimitConfig::default());
+        let mut clone = limiter.clone();
+        let base = Instant::now();
+        assert_eq!(limiter.try_acquire(base, DAY), Ok(None));
+        assert_eq!(limiter.try_acquire(base, DAY), Ok(None));
+        assert_eq!(limiter.try_acquire(base, DAY), Ok(None));
+        // 克隆共享同一个桶：第 4 次必须等待，而不是重置出新的突发 3
+        assert!(
+            clone.try_acquire(base, DAY).expect("预算").is_some(),
+            "克隆应共享令牌桶状态"
+        );
+        assert_eq!(clone.used_today(), 3);
+        clone.halve();
+        assert!((limiter.rate_scale() - 0.5).abs() < 1e-12, "halve 共享生效");
     }
 
     #[tokio::test]

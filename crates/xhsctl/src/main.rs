@@ -220,6 +220,17 @@ enum AssetAction {
         #[arg(long)]
         limit: Option<usize>,
     },
+    /// 递归扫描目录，批量登记受支持的图片 / 视频
+    Scan {
+        /// 目录路径
+        dir: String,
+        /// 标签（逗号分隔）
+        #[arg(long, default_value = "")]
+        tags: String,
+        /// 递归子目录
+        #[arg(long)]
+        recursive: bool,
+    },
     /// 移除素材登记（不删除磁盘文件）
     Remove {
         /// 素材 ID
@@ -4923,7 +4934,102 @@ async fn cmd_creator_retry(history_id: i64, yes: bool) -> Result<(Value, Value),
     ))
 }
 
-#[expect(clippy::too_many_lines, reason = "素材库增删查分支集中在一处")]
+fn inspect_asset_file(db: &Db, path: &str, tags: &str, ts: i64) -> Result<Value, CtlError> {
+    let bytes = std::fs::read(path)
+        .map_err(|err| CtlError::new(ErrorKind::Failure, format!("读取素材失败 {path}: {err}")))?;
+    let cover_dir = xhsctl_core::store::app_dir().join("covers");
+    let (kind, width, height, cover_path) = if let Some((w, h)) =
+        xhsctl_core::api::creator::image_dimensions(&bytes)
+    {
+        ("image", u64::from(w), u64::from(h), String::new())
+    } else if let Ok((cover, metadata)) =
+        xhsctl_core::api::video::extract_video_cover_and_metadata(&bytes)
+    {
+        std::fs::create_dir_all(&cover_dir).map_err(|err| {
+            CtlError::new(ErrorKind::Failure, format!("创建封面缓存目录失败: {err}"))
+        })?;
+        let stem = Path::new(path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("video");
+        let cover_file = cover_dir.join(format!(
+            "{}-{}.jpg",
+            sanitize_segment(stem, "video", 40),
+            ts
+        ));
+        std::fs::write(&cover_file, &cover)
+            .map_err(|err| CtlError::new(ErrorKind::Failure, format!("写入封面缓存失败: {err}")))?;
+        let meta_video = &metadata["video"];
+        (
+            "video",
+            meta_video["width"].as_u64().unwrap_or(0),
+            meta_video["height"].as_u64().unwrap_or(0),
+            cover_file.display().to_string(),
+        )
+    } else {
+        return Err(CtlError::new(
+            ErrorKind::Failure,
+            format!("无法识别素材格式（支持图片 PNG/JPEG/GIF/WEBP/BMP/TIFF 与 MP4 视频）: {path}"),
+        ));
+    };
+    let absolute =
+        std::fs::canonicalize(path).map_or_else(|_| path.to_owned(), |p| p.display().to_string());
+    let id = db
+        .upsert_asset(
+            &absolute,
+            kind,
+            i64::try_from(width).unwrap_or(0),
+            i64::try_from(height).unwrap_or(0),
+            i64::try_from(bytes.len()).unwrap_or(0),
+            tags,
+            &cover_path,
+            ts,
+        )
+        .map_err(db_err)?;
+    Ok(json!({
+        "id": id,
+        "path": absolute,
+        "kind": kind,
+        "width": width,
+        "height": height,
+        "bytes": bytes.len(),
+        "tags": tags,
+        "cover_path": cover_path,
+    }))
+}
+
+fn collect_asset_files(dir: &Path, recursive: bool, out: &mut Vec<String>) -> Result<(), CtlError> {
+    const EXTENSIONS: &[&str] = &[
+        "jpg", "jpeg", "png", "gif", "webp", "bmp", "tif", "tiff", "mp4",
+    ];
+    let entries = std::fs::read_dir(dir).map_err(|err| {
+        CtlError::new(
+            ErrorKind::Failure,
+            format!("读取目录失败 {}: {err}", dir.display()),
+        )
+    })?;
+    for entry in entries {
+        let entry = entry
+            .map_err(|err| CtlError::new(ErrorKind::Failure, format!("读取目录项失败: {err}")))?;
+        let path = entry.path();
+        if path.is_dir() {
+            if recursive {
+                collect_asset_files(&path, recursive, out)?;
+            }
+            continue;
+        }
+        let ext = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+        if EXTENSIONS.contains(&ext.as_str()) {
+            out.push(path.display().to_string());
+        }
+    }
+    Ok(())
+}
+
 fn cmd_asset(action: &AssetAction) -> Result<(Value, Value), CtlError> {
     let db = Db::open_default().map_err(db_err)?;
     let ts = now_ms();
@@ -4931,74 +5037,37 @@ fn cmd_asset(action: &AssetAction) -> Result<(Value, Value), CtlError> {
         AssetAction::Add { paths, tags } => {
             let mut items = Vec::new();
             for path in paths {
-                let bytes = std::fs::read(path).map_err(|err| {
-                    CtlError::new(ErrorKind::Failure, format!("读取素材失败 {path}: {err}"))
-                })?;
-                let cover_dir = xhsctl_core::store::app_dir().join("covers");
-                let (kind, width, height, cover_path) = if let Some((w, h)) =
-                    xhsctl_core::api::creator::image_dimensions(&bytes)
-                {
-                    ("image", u64::from(w), u64::from(h), String::new())
-                } else if let Ok((cover, metadata)) =
-                    xhsctl_core::api::video::extract_video_cover_and_metadata(&bytes)
-                {
-                    std::fs::create_dir_all(&cover_dir).map_err(|err| {
-                        CtlError::new(ErrorKind::Failure, format!("创建封面缓存目录失败: {err}"))
-                    })?;
-                    let stem = Path::new(path)
-                        .file_stem()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("video");
-                    let cover_file = cover_dir.join(format!(
-                        "{}-{}.jpg",
-                        sanitize_segment(stem, "video", 40),
-                        ts
-                    ));
-                    std::fs::write(&cover_file, &cover).map_err(|err| {
-                        CtlError::new(ErrorKind::Failure, format!("写入封面缓存失败: {err}"))
-                    })?;
-                    let meta_video = &metadata["video"];
-                    (
-                        "video",
-                        meta_video["width"].as_u64().unwrap_or(0),
-                        meta_video["height"].as_u64().unwrap_or(0),
-                        cover_file.display().to_string(),
-                    )
-                } else {
-                    return Err(CtlError::new(
-                        ErrorKind::Failure,
-                        format!(
-                            "无法识别素材格式（支持图片 PNG/JPEG/GIF/WEBP/BMP/TIFF 与 MP4 视频）: {path}"
-                        ),
-                    ));
-                };
-                let absolute = std::fs::canonicalize(path)
-                    .map_or_else(|_| (*path).clone(), |p| p.display().to_string());
-                let id = db
-                    .upsert_asset(
-                        &absolute,
-                        kind,
-                        i64::try_from(width).unwrap_or(0),
-                        i64::try_from(height).unwrap_or(0),
-                        i64::try_from(bytes.len()).unwrap_or(0),
-                        tags,
-                        &cover_path,
-                        ts,
-                    )
-                    .map_err(db_err)?;
-                items.push(json!({
-                    "id": id,
-                    "path": absolute,
-                    "kind": kind,
-                    "width": width,
-                    "height": height,
-                    "bytes": bytes.len(),
-                    "tags": tags,
-                    "cover_path": cover_path,
-                }));
+                items.push(inspect_asset_file(&db, path, tags, ts)?);
             }
             let count = items.len();
             Ok((json!({"items": items}), json!({"count": count})))
+        }
+        AssetAction::Scan {
+            dir,
+            tags,
+            recursive,
+        } => {
+            let root = Path::new(dir);
+            if !root.is_dir() {
+                return Err(CtlError::new(ErrorKind::Usage, format!("不是目录: {dir}")));
+            }
+            let mut files = Vec::new();
+            collect_asset_files(root, *recursive, &mut files)?;
+            files.sort();
+            let mut items = Vec::new();
+            let mut skipped = Vec::new();
+            for path in &files {
+                match inspect_asset_file(&db, path, tags, ts) {
+                    Ok(item) => items.push(item),
+                    Err(err) => skipped.push(json!({"path": path, "error": err.message()})),
+                }
+            }
+            let count = items.len();
+            let skipped_count = skipped.len();
+            Ok((
+                json!({"items": items, "skipped": skipped}),
+                json!({"count": count, "skipped": skipped_count}),
+            ))
         }
         AssetAction::List { kind, tag, limit } => {
             if let Some(kind) = kind

@@ -852,6 +852,58 @@ fn asset_library_add_list_remove() {
 }
 
 #[test]
+fn asset_scan_collects_supported_files_and_reports_skips() {
+    let home = temp_home();
+    let root = std::path::Path::new(&home).join("assets");
+    std::fs::create_dir_all(root.join("nested")).expect("建素材目录");
+    let png = temp_png(&home);
+    std::fs::copy(&png, root.join("a.png")).expect("复制 png");
+    std::fs::copy(&png, root.join("nested/b.png")).expect("复制 nested png");
+    std::fs::write(root.join("bad.png"), b"not an image").expect("写坏 png");
+    std::fs::write(root.join("ignore.txt"), b"text").expect("写 txt");
+
+    // 非递归只扫当前目录（a.png 成功、bad.png 跳过；nested 不进入）
+    let (code, json, _) = run(
+        &[
+            "--format",
+            "json",
+            "asset",
+            "scan",
+            &root.display().to_string(),
+            "--tags",
+            "批量",
+        ],
+        &home,
+    );
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["meta"]["count"], 1, "{json}");
+    assert_eq!(json["meta"]["skipped"], 1, "{json}");
+    assert!(
+        json["data"]["skipped"][0]["path"]
+            .as_str()
+            .unwrap_or("")
+            .ends_with("bad.png")
+    );
+
+    // 递归扫描补上 nested/b.png，并去重（a.png 已登记）
+    let (code, json, _) = run(
+        &[
+            "--format",
+            "json",
+            "asset",
+            "scan",
+            &root.display().to_string(),
+            "--recursive",
+        ],
+        &home,
+    );
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["items"].as_array().expect("items").len(), 2);
+    let (_, json, _) = run(&["--format", "json", "asset", "list"], &home);
+    assert_eq!(json["data"]["items"].as_array().expect("items").len(), 2);
+}
+
+#[test]
 fn creator_publish_checklist_reports_and_blocks_yes() {
     let home = temp_home();
     let png = temp_png(&home);

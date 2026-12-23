@@ -35,6 +35,7 @@ xhsctl topic update <id> --status drafted
 
 # 3) 发布（Creator，先预览检查，再人工确认）
 xhsctl asset add cover.png --tags 封面
+xhsctl asset scan ./素材 --recursive --tags 封面     # 批量登记（JSON/表格返回 skipped 列表）
 xhsctl creator publish --title "标题" --desc "正文" --topics "露营,装备" --images cover.png
 #   → 输出 checklist（title/desc/media/topics/privacy/post_time/duplicate）与 checklist_ok
 xhsctl creator publish --title "标题" --desc "正文" --images cover.png --yes   # 检查全过才放行
@@ -71,7 +72,7 @@ xhsctl im inbox --limit 20                          # 私信未读会话 + 待�
 | 批量采集 | `collect note <引用>`（单篇归档）、`collect user <url>`、`collect search "词"`（`--out`、`--limit`、`--with-media`） |
 | 追踪 / 复盘 | `track <url>`、`track --all`、`report --days 7 [--html file]`、`overview [--offline]`（本地表现 + 运维状态 + 在线账号/通知）、`export` |
 | 数据库维护 | `db backup --out file`、`db restore file --yes` |
-| 素材 / 发布历史 | `asset add|list|remove`、`creator history`、`creator publish ... [--asset-ids 1,2]`、`creator retry <id> --yes`（复用已上传 fileIds 重试提交） |
+| 素材 / 发布历史 | `asset add|scan|list|remove`、`creator history`、`creator publish ... [--asset-ids 1,2]`、`creator retry <id> --yes`（复用已上传 fileIds 重试提交） |
 | 通知 / 私信 / 直播 | `notify unread|mentions|likes|connections|inbox`、`im chats|history|unread|following|inbox`、`live categories|square|room|listen` |
 | 下载去水印 | `xhsctl download <url> --out dir` |
 | 审计 / 风控 | `xhsctl audit list`、`risk status|verify|clear` |

@@ -218,6 +218,11 @@ impl Db {
             std::fs::create_dir_all(parent).map_err(|err| format!("创建目录失败: {err}"))?;
         }
         let conn = Connection::open(path).map_err(|err| format!("打开数据库失败: {err}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        }
         Self::init(&conn)?;
         Ok(Self { conn })
     }
@@ -1348,6 +1353,16 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("建目录");
         let source_path = dir.join("source.db");
         let db = Db::open(&source_path).expect("打开源库");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&source_path)
+                .expect("meta")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "指标库文件权限应为 0600");
+        }
         db.upsert_note(&TrackedNote {
             note_id: "n1".to_owned(),
             xsec_token: "tok".to_owned(),

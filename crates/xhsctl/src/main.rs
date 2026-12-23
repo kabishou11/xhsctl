@@ -1291,12 +1291,24 @@ pub(crate) fn api_err(err: &ApiError) -> CtlError {
 
 pub(crate) fn ensure_success(result: &ApiResult) -> Result<(), CtlError> {
     if result.success {
-        Ok(())
-    } else if result.msg.is_empty() {
-        Err(CtlError::new(ErrorKind::Failure, "接口返回 success=false"))
-    } else {
-        Err(CtlError::new(ErrorKind::Failure, result.msg.clone()))
+        return Ok(());
     }
+    let message = if result.msg.is_empty() {
+        "接口返回 success=false".to_owned()
+    } else {
+        result.msg.clone()
+    };
+    // 业务层会话失效：映射为退出码 3，提示重新登录
+    let code = result.json.get("code").and_then(Value::as_i64);
+    let login_expired = code == Some(-100)
+        || ["登录已过期", "登录失效", "未登录", "请先登录"]
+            .iter()
+            .any(|needle| message.contains(needle));
+    if login_expired {
+        return Err(CtlError::new(ErrorKind::NotLoggedIn, message)
+            .with_hint("会话可能已过期：运行 xhsctl login 重新扫码登录"));
+    }
+    Err(CtlError::new(ErrorKind::Failure, message))
 }
 
 /// 测试 / 自托管代理用端点覆盖：`XHSCTL_TEST_ENDPOINTS` 为 JSON 对象（字段同 `Endpoints`）。
@@ -5009,4 +5021,54 @@ async fn cmd_im(action: ImAction) -> Result<(Value, Value), CtlError> {
         .and_then(Value::as_array)
         .map_or(0, Vec::len);
     Ok((data, json!({"count": count})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ensure_success_maps_login_expired_to_not_logged_in() {
+        let expired = ApiResult {
+            success: false,
+            msg: "登录已过期".to_owned(),
+            json: serde_json::json!({"success": false, "code": -100, "msg": "登录已过期"}),
+        };
+        let err = ensure_success(&expired).expect_err("过期");
+        assert_eq!(err.exit_code().code(), 3);
+        assert!(err.hint_text().contains("xhsctl login"));
+
+        let code_only = ApiResult {
+            success: false,
+            msg: "unknown".to_owned(),
+            json: serde_json::json!({"success": false, "code": -100}),
+        };
+        assert_eq!(
+            ensure_success(&code_only)
+                .expect_err("code -100")
+                .exit_code()
+                .code(),
+            3
+        );
+
+        let generic = ApiResult {
+            success: false,
+            msg: "参数错误".to_owned(),
+            json: serde_json::json!({"success": false, "code": -1, "msg": "参数错误"}),
+        };
+        assert_eq!(
+            ensure_success(&generic)
+                .expect_err("generic")
+                .exit_code()
+                .code(),
+            1
+        );
+
+        let ok = ApiResult {
+            success: true,
+            msg: String::new(),
+            json: serde_json::json!({"success": true}),
+        };
+        assert!(ensure_success(&ok).is_ok());
+    }
 }

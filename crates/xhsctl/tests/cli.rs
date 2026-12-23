@@ -21,6 +21,8 @@ fn run(args: &[&str], home: &str) -> (i32, Value, String) {
     (code, json, stderr)
 }
 
+static TEMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn temp_home() -> String {
     let dir = std::env::temp_dir().join(format!("xhsctl-cli-test-{}", std::process::id()));
     let home = dir.join(format!("case-{}", rand_suffix()));
@@ -29,9 +31,11 @@ fn temp_home() -> String {
 }
 
 fn rand_suffix() -> u128 {
-    std::time::SystemTime::now()
+    let seq = u128::from(TEMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
+    let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos())
+        .map_or(0, |d| d.as_nanos());
+    (seq << 96) | nanos
 }
 
 #[test]
@@ -1296,4 +1300,73 @@ fn mock_creator_publish_and_retry_flow() {
     assert_eq!(code, 0, "{json}");
     assert_eq!(json["data"]["items"][0]["status"], "success");
     assert_eq!(json["data"]["items"][0]["note_id"], "note-xyz");
+}
+
+#[test]
+fn mcp_http_token_auth_enforced() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpStream;
+
+    let home = temp_home();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_xhsctl"))
+        .args(["mcp", "--http", "127.0.0.1:0", "--token", "test-token-123"])
+        .env("XHSCTL_HOME", &home)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("启动 mcp --http");
+    let stderr = child.stderr.take().expect("stderr");
+    let mut reader = BufReader::new(stderr);
+    let mut address = String::new();
+    let mut line = String::new();
+    for _ in 0..30 {
+        line.clear();
+        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+            break;
+        }
+        if let Some(start) = line.find("http://127.0.0.1:") {
+            let rest = &line[start..];
+            if let Some(end) = rest.find("/mcp") {
+                address = rest[..end].to_owned();
+                break;
+            }
+        }
+    }
+    assert!(!address.is_empty(), "应打印监听地址");
+    let addr = address.trim_start_matches("http://");
+
+    // 无 token → 401
+    let mut stream = TcpStream::connect(addr).expect("连接 mcp http");
+    let body = "{}";
+    let request = format!(
+        "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(request.as_bytes()).expect("写请求");
+    let mut response = String::new();
+    stream.read_to_string(&mut response).expect("读响应");
+    assert!(
+        response.starts_with("HTTP/1.1 401"),
+        "无 token 应 401: {}",
+        response.lines().next().unwrap_or("")
+    );
+
+    // 带正确 token → 通过鉴权（不再是 401；空 JSON 由 MCP 协议层报 4xx）
+    let mut stream = TcpStream::connect(addr).expect("连接 mcp http 2");
+    let request = format!(
+        "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer test-token-123\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(request.as_bytes()).expect("写请求 2");
+    let mut response = String::new();
+    stream.read_to_string(&mut response).expect("读响应 2");
+    let status = response.lines().next().unwrap_or("");
+    assert!(
+        !status.starts_with("HTTP/1.1 401"),
+        "正确 token 不应 401: {status}"
+    );
+
+    let _ = child.kill();
+    let _ = child.wait();
 }

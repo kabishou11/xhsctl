@@ -64,9 +64,12 @@ impl Drop for McpClient {
     }
 }
 
+static TEMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn temp_home() -> String {
+    let seq = TEMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let dir = std::env::temp_dir().join(format!(
-        "xhsctl-mcp-home-{}-{:?}",
+        "xhsctl-mcp-home-{}-{seq}-{:?}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

@@ -37,10 +37,10 @@ impl MockServer {
                         let fail = Arc::clone(&fail_clone);
                         thread::spawn(move || handle(&mut stream, &hits, &fail));
                     }
-                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    // 非阻塞 accept 可能因并发/信号返回 WouldBlock/EINTR/ECONNABORTED 等瞬时错误，继续监听
+                    Err(_) => {
                         thread::sleep(Duration::from_millis(5));
                     }
-                    Err(_) => break,
                 }
             }
         });
@@ -80,6 +80,9 @@ impl Drop for MockServer {
 }
 
 fn handle(stream: &mut TcpStream, hits: &Mutex<Vec<String>>, fail_note_submit: &AtomicBool) {
+    // macOS 上 accept 出来的连接会继承监听 socket 的非阻塞标志；这里显式改回阻塞，
+    // 否则偶发在请求字节到达前读到 WouldBlock 并提前关闭连接（客户端 SendRequest 错误）。
+    let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 8192];

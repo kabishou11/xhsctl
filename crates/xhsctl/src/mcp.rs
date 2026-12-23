@@ -608,3 +608,38 @@ pub async fn serve_stdio() -> Result<(), CtlError> {
         .map_err(|err| CtlError::new(ErrorKind::Failure, format!("MCP 服务异常结束: {err}")))?;
     Ok(())
 }
+
+/// 启动 Streamable HTTP MCP 服务（默认只绑回环地址，如 `127.0.0.1:8765`）。
+///
+/// 路由：`POST/GET/DELETE /mcp`（rmcp `StreamableHttpService`，内存会话）。
+///
+/// # Errors
+/// 绑定端口或服务异常。
+pub async fn serve_http(addr: &str) -> Result<(), CtlError> {
+    use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
+    use rmcp::transport::streamable_http_server::{
+        StreamableHttpServerConfig, StreamableHttpService,
+    };
+
+    let service = StreamableHttpService::new(
+        || Ok(XhsMcp::new()),
+        Arc::new(LocalSessionManager::default()),
+        StreamableHttpServerConfig::default().with_json_response(true),
+    );
+    let app = axum::Router::new().route("/mcp", axum::routing::any_service(service));
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .map_err(|err| CtlError::new(ErrorKind::Failure, format!("绑定 {addr} 失败: {err}")))?;
+    let local = listener
+        .local_addr()
+        .map_err(|err| CtlError::new(ErrorKind::Failure, err.to_string()))?;
+    log(&format!("xhsctl MCP HTTP 服务监听 http://{local}/mcp"));
+    axum::serve(listener, app)
+        .await
+        .map_err(|err| CtlError::new(ErrorKind::Failure, format!("MCP HTTP 服务异常: {err}")))?;
+    Ok(())
+}
+
+fn log(message: &str) {
+    eprintln!("{message}");
+}

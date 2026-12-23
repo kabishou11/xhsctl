@@ -43,6 +43,28 @@ struct Cli {
     command: Command,
 }
 
+/// MCP 子命令（缺省时启动服务）。
+#[derive(Subcommand)]
+enum McpAction {
+    /// 把 xhsctl mcp 写入各 Agent 的 MCP 配置（先备份原文件）
+    Install {
+        /// 目标客户端：auto | claude-code | claude-desktop | cursor | gemini
+        #[arg(long, default_value = "auto")]
+        client: String,
+    },
+}
+
+/// 技能子命令。
+#[derive(Subcommand)]
+enum SkillAction {
+    /// 安装 SKILL.md 到 ~/.agents/skills/xhsctl/
+    Install {
+        /// 目标目录（缺省 ~/.agents/skills/xhsctl）
+        #[arg(long)]
+        dir: Option<String>,
+    },
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// 扫描二维码登录并保存会话
@@ -100,8 +122,19 @@ enum Command {
     },
     /// 自检
     Doctor,
-    /// 启动 MCP 服务（stdio）
-    Mcp,
+    /// MCP 服务（stdio，或 --http 启动 Streamable HTTP）
+    Mcp {
+        /// 用 Streamable HTTP 监听（如 127.0.0.1:8765）；缺省 stdio
+        #[arg(long)]
+        http: Option<String>,
+        #[command(subcommand)]
+        action: Option<McpAction>,
+    },
+    /// Agent 技能（SKILL.md）安装
+    Skill {
+        #[command(subcommand)]
+        action: SkillAction,
+    },
     /// 追踪笔记互动数据（写入本地 SQLite 指标库）
     Track { url: String },
     /// 生成追踪笔记的增长报告
@@ -152,9 +185,13 @@ fn main() {
             std::process::exit(i32::from(ErrorKind::Failure.exit_code().code()));
         }
     };
-    // MCP stdio：stdout 是协议通道，日志只走 stderr
-    if matches!(cli.command, Command::Mcp) {
-        if let Err(err) = runtime.block_on(mcp::serve_stdio()) {
+    // MCP 服务：stdout 是协议通道，日志只走 stderr
+    if let Command::Mcp { http, action: None } = &cli.command {
+        let outcome = match http {
+            Some(addr) => runtime.block_on(mcp::serve_http(addr)),
+            None => runtime.block_on(mcp::serve_stdio()),
+        };
+        if let Err(err) = outcome {
             eprintln!("错误: {}", err.message());
             eprintln!("提示: {}", err.hint_text());
             std::process::exit(i32::from(err.exit_code().code()));
@@ -282,7 +319,14 @@ async fn run(cli: Cli) -> Result<(Value, Value), CtlError> {
         Command::User { url, notes } => cmd_user(&url, notes).await,
         Command::Feed { category, limit } => cmd_feed(&category, limit).await,
         Command::Doctor => cmd_doctor(),
-        Command::Mcp => unreachable!("mcp 在 main 中特判"),
+        Command::Mcp {
+            action: Some(McpAction::Install { client }),
+            ..
+        } => cmd_mcp_install(&client),
+        Command::Mcp { action: None, .. } => unreachable!("mcp 服务在 main 中特判"),
+        Command::Skill {
+            action: SkillAction::Install { dir },
+        } => cmd_skill_install(dir.as_deref()),
         Command::Track { url } => cmd_track(&url).await,
         Command::Report { days } => cmd_report(days),
         Command::Export { out } => cmd_export(&out),
@@ -845,5 +889,124 @@ async fn cmd_download(url: &str, out: &str) -> Result<(Value, Value), CtlError> 
             "saved": saved_paths,
         }),
         json!({"count": saved.len()}),
+    ))
+}
+
+/// 内嵌的 SKILL.md（`skills/xhsctl/SKILL.md`）。
+const SKILL_MD: &str = include_str!("../../../skills/xhsctl/SKILL.md");
+
+fn home_dir() -> std::path::PathBuf {
+    std::env::var("HOME").map_or_else(|_| std::path::PathBuf::from("."), std::path::PathBuf::from)
+}
+
+fn xhsctl_bin() -> String {
+    std::env::current_exe().map_or_else(|_| "xhsctl".to_owned(), |path| path.display().to_string())
+}
+
+fn mcp_config_targets(client: &str) -> Vec<(&'static str, std::path::PathBuf)> {
+    let home = home_dir();
+    let claude_code = home.join(".claude.json");
+    let claude_desktop = home.join("Library/Application Support/Claude/claude_desktop_config.json");
+    let cursor = home.join(".cursor/mcp.json");
+    let gemini = home.join(".gemini/settings.json");
+    match client {
+        "claude-code" => vec![("claude-code", claude_code)],
+        "claude-desktop" => vec![("claude-desktop", claude_desktop)],
+        "cursor" => vec![("cursor", cursor)],
+        "gemini" => vec![("gemini", gemini)],
+        "auto" => {
+            let mut targets = Vec::new();
+            if claude_code.exists() || home.join(".claude").exists() {
+                targets.push(("claude-code", claude_code));
+            }
+            if home.join("Library/Application Support/Claude").exists() {
+                targets.push(("claude-desktop", claude_desktop));
+            }
+            if home.join(".cursor").exists() {
+                targets.push(("cursor", cursor));
+            }
+            if home.join(".gemini").exists() {
+                targets.push(("gemini", gemini));
+            }
+            targets
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn install_mcp_entry(path: &Path, entry: &Value) -> Result<(), String> {
+    let existed = path.exists();
+    let mut root: Value = if existed {
+        let text = std::fs::read_to_string(path)
+            .map_err(|err| format!("读取 {} 失败: {err}", path.display()))?;
+        let value: Value = serde_json::from_str(&text)
+            .map_err(|err| format!("解析 {} 失败: {err}", path.display()))?;
+        if !value.is_object() {
+            return Err(format!("{} 不是 JSON 对象", path.display()));
+        }
+        value
+    } else {
+        json!({})
+    };
+    if existed {
+        let backup = path.with_extension("xhsctl.bak");
+        std::fs::copy(path, &backup)
+            .map_err(|err| format!("备份 {} 失败: {err}", backup.display()))?;
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| format!("创建目录失败: {err}"))?;
+    }
+    let root_map = root.as_object_mut().expect("已校验为对象");
+    let servers = root_map
+        .entry("mcpServers".to_owned())
+        .or_insert_with(|| json!({}));
+    let Some(servers_map) = servers.as_object_mut() else {
+        return Err(format!("{} 的 mcpServers 不是对象", path.display()));
+    };
+    servers_map.insert("xhsctl".to_owned(), entry.clone());
+    let text = serde_json::to_string_pretty(&root).map_err(|err| format!("序列化失败: {err}"))?;
+    std::fs::write(path, text).map_err(|err| format!("写入 {} 失败: {err}", path.display()))?;
+    Ok(())
+}
+
+fn cmd_mcp_install(client: &str) -> Result<(Value, Value), CtlError> {
+    let targets = mcp_config_targets(client);
+    if targets.is_empty() {
+        return Err(CtlError::new(
+            ErrorKind::Usage,
+            format!("未知客户端或未检测到可安装的客户端: {client}"),
+        )
+        .with_hint("可用：auto | claude-code | claude-desktop | cursor | gemini"));
+    }
+    let entry = json!({"command": xhsctl_bin(), "args": ["mcp"], "env": {}});
+    let mut results = Vec::new();
+    for (name, path) in targets {
+        let record = match install_mcp_entry(&path, &entry) {
+            Ok(()) => {
+                json!({"client": name, "path": path.display().to_string(), "installed": true})
+            }
+            Err(err) => {
+                json!({"client": name, "path": path.display().to_string(), "installed": false, "error": err})
+            }
+        };
+        results.push(record);
+    }
+    let count = results.len();
+    Ok((json!({"clients": results}), json!({"count": count})))
+}
+
+fn cmd_skill_install(dir: Option<&str>) -> Result<(Value, Value), CtlError> {
+    let target_dir = match dir {
+        Some(dir) => std::path::PathBuf::from(dir),
+        None => home_dir().join(".agents/skills/xhsctl"),
+    };
+    std::fs::create_dir_all(&target_dir)
+        .map_err(|err| CtlError::new(ErrorKind::Failure, format!("创建技能目录失败: {err}")))?;
+    let path = target_dir.join("SKILL.md");
+    std::fs::write(&path, SKILL_MD)
+        .map_err(|err| CtlError::new(ErrorKind::Failure, format!("写 SKILL.md 失败: {err}")))?;
+    Ok((
+        json!({"installed": true, "path": path.display().to_string()}),
+        json!({}),
     ))
 }

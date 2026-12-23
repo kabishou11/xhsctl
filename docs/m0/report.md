@@ -32,7 +32,7 @@
 ### 验证 4：许可审计 —— ✅ 完成，用户已决策
 
 - 审计结论（[license-audit.md](license-audit.md)）：Spider_XHS 无 LICENSE 正文；xhshow 是完整 MIT；jackwener 声明 Apache-2.0 但无正文，其签名本就委托 xhshow；MNS 0101/0201、websectiga、webSsk、profileData、x5/x6/x7、x12、Creator 登录/XYW、`q-sign-algorithm`、手机号登录、视频发布**只有 Spider_XHS 有实现**；
-- **用户决定（2026-12-23）**：与上游同一立场——学习交流、禁止商用。LICENSE 为自写非商用条款；发布渠道 GitHub/crates.io（license-file），放弃 Homebrew；原发布门槛解除，礼节性告知信备好待发（[upstream-license-inquiry.md](upstream-license-inquiry.md)）；
+- **用户决定（2026-12-23）**：与上游同一立场——学习交流、禁止商用。LICENSE 为自写非商用条款；发布渠道 GitHub/crates.io（license-file），放弃 Homebrew；原发布门槛解除。另决定不发告知信，README 致谢参考项目即可（第二项同日决定）；
 - **用户决定：聚合多仓库**。[aggregation-map.md](aggregation-map.md) 逐产物标注来源与双源交叉验证计划；xhshow 直接补上了 `x-rap-param` 与 Creator `XYW_` 签名两个原本的来源缺口。
 
 ### 验证 2：JS 引擎 —— ⏸ 按计划并入 M1
@@ -63,7 +63,7 @@
 | 纯 Rust 签名层 | **go**（194 项 KAT；仅 websectiga/_dsf 留 JS 引擎，M1 实测） |
 | 许可 | **go**（非商用学习条款，用户拍板） |
 | 聚合策略 | **go**（xhshow 直搬 + SPX 洁净室 + 双源对拍） |
-| 公开发布 | 待用户执行：建 GitHub 仓库并推送（本地已就绪） |
+| 公开发布 | 待用户执行：建 GitHub 仓库并推送（本地已就绪）；不发告知信，README 致谢即可 |
 
 ## 5. M1 计划（下一步）
 

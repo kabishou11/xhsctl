@@ -878,6 +878,99 @@ fn asset_library_add_list_remove() {
 }
 
 #[test]
+fn mock_pgy_and_qf_read_commands_end_to_end() {
+    let home = temp_home();
+    let server = common::MockServer::start();
+    common::write_mock_session(&home);
+    let endpoints = server.endpoints_json();
+    let env = [("XHSCTL_TEST_ENDPOINTS", endpoints.as_str())];
+
+    let (code, json, _) = run_env(&["--format", "json", "pgy", "categories"], &home, &env);
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["items"][0]["name"], "美妆");
+    assert_eq!(json["data"]["items"][1]["children"][0], "探店");
+
+    let (code, json, _) = run_env(
+        &["--format", "json", "pgy", "users", "--limit", "2"],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["meta"]["count"], 2);
+    assert_eq!(json["data"]["items"][0]["userId"], "k1");
+
+    let (code, json, _) = run_env(&["--format", "json", "pgy", "user", "k1"], &home, &env);
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["data"]["nickname"], "博主A");
+    let (code, json, _) = run_env(&["--format", "json", "pgy", "fans", "k1"], &home, &env);
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["data"]["fans"], 1000);
+    let (code, json, _) = run_env(
+        &["--format", "json", "pgy", "fans-history", "k1"],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["data"]["list"][0]["value"], 12);
+    let (code, json, _) = run_env(&["--format", "json", "pgy", "notes", "k1"], &home, &env);
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["data"]["notes"][0]["noteId"], "n1");
+    let (code, json, _) = run_env(&["--format", "json", "pgy", "self-info"], &home, &env);
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["data"]["userId"], "brand-1");
+
+    let (code, json, _) = run_env(&["--format", "json", "qf", "categories"], &home, &env);
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["items"][0]["first_category"], "美食");
+    let (code, json, _) = run_env(
+        &["--format", "json", "qf", "users", "--limit", "2"],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["meta"]["count"], 2);
+    assert_eq!(json["data"]["items"][0]["buyer_id"], "d1");
+    for (sub, key) in [
+        ("user", "buyer_id"),
+        ("cooperation", "list"),
+        ("shop", "list"),
+        ("item", "list"),
+        ("fans", "fans"),
+    ] {
+        let (code, json, _) = run_env(&["--format", "json", "qf", sub, "d1"], &home, &env);
+        assert_eq!(code, 0, "{sub}: {json}");
+        assert!(!json["data"]["data"][key].is_null(), "{sub}: {json}");
+    }
+
+    let requests = server.requests();
+    assert!(
+        requests
+            .iter()
+            .any(|line| line.contains("/api/solar/user/info"))
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|line| line.contains("/api/solar/cooperator/blogger/track"))
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|line| line.contains("/api/solar/cooperator/blogger/v2"))
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|line| line.contains("/api/draco/distributor-square/distributors"))
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|line| line.contains("/api/draco/distributor-square/distribuitor/detail/fans"))
+    );
+}
+
+#[test]
 fn asset_scan_collects_supported_files_and_reports_skips() {
     let home = temp_home();
     let root = std::path::Path::new(&home).join("assets");

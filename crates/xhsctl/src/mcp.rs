@@ -1119,6 +1119,9 @@ async fn dispatch_pgy_users(args: &JsonObject) -> Result<Value, CtlError> {
     let mut client = PgyClient::from_cookie_str(&cookies)
         .map_err(|err| api_err(&err))?
         .with_budget_store(xhsctl_core::store::BudgetStore::default_location());
+    if let Some(endpoints) = crate::test_endpoints_override() {
+        client = client.with_base_url(endpoints.pgy);
+    }
     if crate::risk_rate_halved() {
         client.rate_limiter.halve();
     }
@@ -1159,6 +1162,9 @@ async fn dispatch_pgy_user_detail(args: &JsonObject) -> Result<Value, CtlError> 
     let mut client = PgyClient::from_cookie_str(&cookies)
         .map_err(|err| api_err(&err))?
         .with_budget_store(xhsctl_core::store::BudgetStore::default_location());
+    if let Some(endpoints) = crate::test_endpoints_override() {
+        client = client.with_base_url(endpoints.pgy);
+    }
     if crate::risk_rate_halved() {
         client.rate_limiter.halve();
     }
@@ -1185,6 +1191,9 @@ async fn dispatch_qf_users(args: &JsonObject) -> Result<Value, CtlError> {
     let mut client = QfClient::from_cookie_str(&cookies)
         .map_err(|err| api_err(&err))?
         .with_budget_store(xhsctl_core::store::BudgetStore::default_location());
+    if let Some(endpoints) = crate::test_endpoints_override() {
+        client = client.with_base_url(endpoints.pgy);
+    }
     if crate::risk_rate_halved() {
         client.rate_limiter.halve();
     }

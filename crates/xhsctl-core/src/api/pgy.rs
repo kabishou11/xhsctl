@@ -150,6 +150,7 @@ pub struct PgyClient {
     /// 设备档案（Cookie 视图 / 签名上下文）。
     pub profile: PcDeviceProfile,
     http: WireClient,
+    base_url: String,
     /// 限流器（默认 1 rps / 突发 3 / 日预算 800）。
     pub rate_limiter: RateLimiter,
     /// 日预算持久化（`None` 表示不落盘）。
@@ -171,6 +172,7 @@ impl PgyClient {
         Ok(Self {
             profile,
             http,
+            base_url: PGY_BASE.to_owned(),
             rate_limiter: RateLimiter::new(RateLimitConfig::default()),
             budget_store: None,
         })
@@ -180,6 +182,14 @@ impl PgyClient {
     #[must_use]
     pub fn with_rate_limit(mut self, config: RateLimitConfig) -> Self {
         self.rate_limiter = RateLimiter::new(config);
+        self
+    }
+
+    /// 覆盖站点基址（测试 mock 用；默认 [`PGY_BASE`]）。
+    #[must_use]
+    pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
+        let base: String = base_url.into();
+        base.trim_end_matches('/').clone_into(&mut self.base_url);
         self
     }
 
@@ -314,7 +324,7 @@ impl PgyClient {
     ) -> Result<Value, ApiError> {
         let request = WireRequest {
             method: method.to_owned(),
-            url: format!("{PGY_BASE}{path}"),
+            url: format!("{}{path}", self.base_url),
             headers,
             body: body.map(String::into_bytes),
             timeout: Some(REQUEST_TIMEOUT),

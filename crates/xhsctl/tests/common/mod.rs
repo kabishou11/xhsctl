@@ -62,7 +62,7 @@ impl MockServer {
     pub fn endpoints_json(&self) -> String {
         let base = &self.base;
         format!(
-            r#"{{"api":"{base}","search":"{base}","security":"{base}","web":"{base}","login":"{base}","captcha":"{base}","sem":"{base}","creator_api":"{base}","live":"{base}","upload":"{base}"}}"#
+            r#"{{"api":"{base}","search":"{base}","security":"{base}","web":"{base}","login":"{base}","captcha":"{base}","sem":"{base}","creator_api":"{base}","live":"{base}","pgy":"{base}","upload":"{base}"}}"#
         )
     }
 
@@ -174,6 +174,49 @@ fn scripted(path: &str, body: &str, fail_note_submit: bool) -> String {
         }
         "/api/media/v1/upload/creator/permit" => {
             r#"{"success":true,"data":{"uploadTempPermits":[{"fileIds":["spectrum/fid-1"],"expireTime":1760000999000,"token":"tok-1"}]}}"#.to_owned()
+        }
+        "/api/solar/cooperator/content/tag_tree" => {
+            r#"{"success":true,"data":[{"taxonomy1Tag":"美妆","taxonomy2Tags":["护肤","彩妆"]},{"taxonomy1Tag":"美食","taxonomy2Tags":["探店"]}]}"#.to_owned()
+        }
+        "/api/solar/user/info" => r#"{"success":true,"data":{"userId":"brand-1"}}"#.to_owned(),
+        "/api/solar/cooperator/blogger/track" => {
+            r#"{"success":true,"data":{"trackId":"track-1"}}"#.to_owned()
+        }
+        "/api/solar/cooperator/blogger/v2" => {
+            r#"{"success":true,"data":{"total":2,"kols":[{"userId":"k1","nickname":"博主A"},{"userId":"k2","nickname":"博主B"}]}}"#.to_owned()
+        }
+        "/api/solar/kol/dataV3/dataSummary" => {
+            r#"{"success":true,"data":{"userId":"k1","nickname":"博主A","fans":1000}}"#.to_owned()
+        }
+        "/api/solar/kol/dataV3/fansSummary" => {
+            r#"{"success":true,"data":{"fans":1000,"femaleRate":0.7}}"#.to_owned()
+        }
+        "/api/solar/kol/data/k1/fans_overall_new_history" => {
+            r#"{"success":true,"data":{"list":[{"date":"2026-12-23","value":12}]}}"#.to_owned()
+        }
+        "/api/solar/kol/dataV3/notesRate" => {
+            r#"{"success":true,"data":{"notes":[{"noteId":"n1"}]}}"#.to_owned()
+        }
+        "/api/draco/distributor-square/distributors-tags" => {
+            r#"{"success":true,"data":{"distributor_tag_map":{"distribution_category":[{"first_category":"美食","second_category":["探店","试吃"]}]}}}"#.to_owned()
+        }
+        "/api/draco/distributor-square/distributors" => {
+            r#"{"success":true,"data":{"total":2,"list":[{"buyer_id":"d1","name":"分销A"},{"buyer_id":"d2","name":"分销B"}]}}"#.to_owned()
+        }
+        "/api/draco/distributor-square/distributor/detail/overview/v2" => {
+            r#"{"success":true,"data":{"buyer_id":"d1","name":"分销A"}}"#.to_owned()
+        }
+        "/api/draco/distributor-square/distributor/cooperative/category/v2" => {
+            r#"{"success":true,"data":{"list":[{"category":"美食"}]}}"#.to_owned()
+        }
+        "/api/draco/distributor-square/distributor/cooperative/shop/v2" => {
+            r#"{"success":true,"data":{"list":[{"shop":"示例小店"}]}}"#.to_owned()
+        }
+        "/api/draco/distributor-square/distributor/cooperative/item/v2" => {
+            r#"{"success":true,"data":{"list":[{"item":"示例商品"}]}}"#.to_owned()
+        }
+        "/api/draco/distributor-square/distribuitor/detail/fans" => {
+            r#"{"success":true,"data":{"fans":500,"maleRate":0.3}}"#.to_owned()
         }
         "/web_api/sns/v2/note" => {
             if fail_note_submit {

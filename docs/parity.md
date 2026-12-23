@@ -46,8 +46,8 @@
 | 直播域 / 消息域 HTTP（`LiveApi`） | `apis/xhs_live.py` §3.6–§3.8、§3.10 | 测试通过 | 直播域自管签名（无 trace、`xy-common-params`、严格头表、限流 + 461/471 + 只读 GET 重试）；消息域复用 `PcApi`；12 个捕获参数型接口具名封装 + 路径常量（写类 `pub(crate)` 写门） |
 | RWP WebSocket 推送客户端（`PushClient`） | `apis/xhs_live.py` §3.5 | 测试通过 | 握手/注册/进房/事件流；CLI `live listen` 为有界只读（不调用任何 `send_*`）；`send_*` 写门（仅协议测试保留） |
 | IM/直播 CLI | — | 已实现 | `live categories/square/room/listen`、`im chats/history/unread/following/inbox/send`；`im send` 需 `--yes` 单次 + 审计；`chats/history` 输出归一为 `items` |
-| 蒲公英（pgy） | `xhs_pugongying_apis.py` | 测试通过 | 签名头（轻量 `x-s`/`x-t`）、ensure_ascii JSON、类目/博主/详情/粉丝/笔记/self_info；令牌桶 + 日预算 + 461/471 识别 + 风控减半；`send_invite` 降级 `pub(crate)` 写门；CLI `pgy` 只读 + MCP 只读工具（固定域名，仅单测覆盖预算接线） |
-| 千帆（qf） | `xhs_qianfan_apis.py` | 测试通过 | 无签名头模板、类目/分页/详情/合作/店铺/商品/粉丝；令牌桶 + 日预算 + 461/471 识别 + 风控减半；CLI `qf` 只读 + MCP 只读工具 |
+| 蒲公英（pgy） | `xhs_pugongying_apis.py` | 测试通过 | 签名头（轻量 `x-s`/`x-t`）、ensure_ascii JSON、类目/博主/详情/粉丝/笔记/self_info；令牌桶 + 日预算 + 461/471 识别 + 风控减半；`send_invite` 降级 `pub(crate)` 写门；CLI `pgy` 只读 + MCP 只读工具；`with_base_url` + `XHSCTL_TEST_ENDPOINTS.pgy` 支持本地 mock 端到端（CLI 测试覆盖全部只读子命令） |
+| 千帆（qf） | `xhs_qianfan_apis.py` | 测试通过 | 无签名头模板、类目/分页/详情/合作/店铺/商品/粉丝；令牌桶 + 日预算 + 461/471 识别 + 风控减半；CLI `qf` 只读 + MCP 只读工具；`with_base_url` + `XHSCTL_TEST_ENDPOINTS.pgy` 支持本地 mock 端到端（CLI 测试覆盖全部只读子命令） |
 | 数据下载（去水印） | `xhs_utils/data_util.py` | 测试通过 | `download.rs`：批量复用客户端、逐 URL 限流 + 日预算、张数/体积上限、视频 `og:video` 兜底 |
 
 ## 3. 产品化与运营层（上游普遍缺失）

@@ -1585,7 +1585,7 @@ pub(crate) fn ensure_success(result: &ApiResult) -> Result<(), CtlError> {
 /// 测试 / 自托管代理用端点覆盖：`XHSCTL_TEST_ENDPOINTS` 为 JSON 对象（字段同 `Endpoints`）。
 ///
 /// 仅在显式设置该环境变量时生效；未设置时一律使用线上默认域名。
-fn test_endpoints_override() -> Option<xhsctl_core::profile::Endpoints> {
+pub(crate) fn test_endpoints_override() -> Option<xhsctl_core::profile::Endpoints> {
     let raw = std::env::var("XHSCTL_TEST_ENDPOINTS").ok()?;
     if raw.trim().is_empty() {
         return None;
@@ -3489,6 +3489,9 @@ async fn cmd_pgy(action: PgyAction) -> Result<(Value, Value), CtlError> {
     let mut client = PgyClient::from_cookie_str(&cookies)
         .map_err(|err| api_err(&err))?
         .with_budget_store(BudgetStore::default_location());
+    if let Some(endpoints) = test_endpoints_override() {
+        client = client.with_base_url(endpoints.pgy);
+    }
     if risk_rate_halved() {
         client.rate_limiter.halve();
     }
@@ -3557,6 +3560,9 @@ async fn cmd_qf(action: QfAction) -> Result<(Value, Value), CtlError> {
     let mut client = QfClient::from_cookie_str(&cookies)
         .map_err(|err| api_err(&err))?
         .with_budget_store(BudgetStore::default_location());
+    if let Some(endpoints) = test_endpoints_override() {
+        client = client.with_base_url(endpoints.pgy);
+    }
     if risk_rate_halved() {
         client.rate_limiter.halve();
     }

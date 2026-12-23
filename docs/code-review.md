@@ -16,6 +16,7 @@
 | MCP HTTP 可绑任意地址且无鉴权 | 非回环地址必须 `--token`；`Authorization: Bearer` 或 `x-xhsctl-token` 校验 | 防未授权访问 |
 | 库层写方法可被外部直接调用 | `pgy::send_invite`、`live::send_comment`、`pc::report_*`/`sync_search_history*`、`push::send_*`（多数）降级 `pub(crate)` + 写门说明；协议测试用方法 `#[doc(hidden)]` | CLI/MCP 不暴露写面 |
 | 媒体下载不受限流/预算/张数约束 | `download_media_to_dir_with`：逐 URL 令牌 + 预算落盘 + 张数 60 / 体积 300 MiB 上限；`cmd_download` 复用 API 限流状态（含减半） | CDN 下载纳入同一护栏 |
+| 蒲公英 / 千帆基址硬编码，无法本地 mock 端到端验证 | `PgyClient`/`QfClient` 增加 `with_base_url`，CLI 与 MCP 接线 `XHSCTL_TEST_ENDPOINTS.pgy`；mock 服务端补齐蒲公英/千帆各接口响应；CLI 端到端覆盖 7 个蒲公英与 7 个千帆只读子命令 | 全接口域均有 mock 契约回归 |
 | 运营导出缺少 Excel 格式（上游也没有） | `xhsctl-core::xlsx` 极简 XLSX 写出器（Stored ZIP + 内联字符串/整数 + 首行冻结 + 自动筛选，零新依赖）；`export --xlsx` 输出 Notes 快照 + 可选 Series 时间序列双工作表；`collect note/user/search --xlsx` 与 CSV 并行写 `notes.xlsx`；标准 `zipfile`/XML 解析验证通过；CLI 端到端覆盖 | 运营表格可直接交付 Excel |
 | `collect note`/短序号采集时条目只有 `id` 无卡片，`notes.csv` 与目录名的标题/作者为空 | `collect_items` 在拉取详情后用 `extract_note_summary` 回填缺失的标题/作者（目录名、CSV/XLSX、detail.txt 一致） | 归档信息完整 |
 | 素材只能逐个 `asset add`，目录批量登记要手工循环 | 新增 `asset scan <dir> [--recursive] [--tags]`：按扩展名收集、逐文件复用 `inspect_asset_file`（尺寸/视频抽帧/入库），返回 items + skipped；CLI 测试覆盖非递归/递归/坏文件/重复去重 | 素材批量入库 |
@@ -60,7 +61,6 @@
 | `api/pc.rs`、`src/main.rs`、`src/mcp.rs` 偏长 | 40+ 方法/大量只读命令/32 个工具集中定义；如需拆分可按域分文件，纯重排不影响行为 |
 | `main.rs` 与 `mcp.rs` 的「加载 API → 调方法 → ensure_success」仍有少量重复 | 可抽公共 helper/宏收敛 |
 | `PcSignContext` 每次签名克隆 6 个版本串 | 微基准里占比极小（~10µs 总耗时），暂不优化 |
-| 蒲公英 / 千帆缺少本地 mock 服务端契约测试 | 客户端基址为常量（`PGY_BASE`/`QF_BASE`）；已单测预算/限流接线与 461/471 分类，端到端需真实会话 |
 | `live listen` 依赖会话里的 `RWP_LOGIN_TOKEN` | 无令牌时给出重新扫码登录提示；真实直播间事件尚未实测（等待账号风控恢复） |
 | 账号粉丝变化 / Creator 后台统计 | 尚未验证接口可得性，未纳入 `overview`（避免臆造数据） |
 | release.yml 的 musl 交叉构建 | 尚未在真实 tag 上验证（需 `musl-gcc` + BoringSSL cmake） |

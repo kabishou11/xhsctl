@@ -36,6 +36,12 @@ pub enum SessionError {
         /// 原始值。
         value: String,
     },
+    /// 未知的 PC b1 档案名。
+    #[error("unknown PC b1 profile {0:?}; available: login")]
+    UnknownPcB1Profile(String),
+    /// 未知的 Creator b1 档案名。
+    #[error("unknown Creator b1 profile {0:?}; available: login, note_manager")]
+    UnknownCreatorB1Profile(String),
 }
 
 /// 当前毫秒时间戳。

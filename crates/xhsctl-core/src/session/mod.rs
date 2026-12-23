@@ -8,10 +8,15 @@
 //!   就绪标志与快照；
 //! - [`dsl`]：DS 锚点的常量与 `"dsllt;dsl"` 解析格式化。
 
+pub mod b1_runtime;
 pub mod dsl;
 pub mod material;
 pub mod state;
 
+pub use b1_runtime::{
+    B1Template, CREATOR_B1_NOTE_MANAGER, CREATOR_B1_REFERENCE, CreatorB1RuntimeState,
+    PC_B1_PROFILE_LOGIN, PC_B1_REFERENCE, PcB1RuntimeState,
+};
 pub use dsl::{
     CREATOR_DSN_BOOTSTRAP, CREATOR_DSN_READY, PC_DSN_STATIC, format_dsl_pair,
     normalize_ets_timestamp, parse_dsl_value,

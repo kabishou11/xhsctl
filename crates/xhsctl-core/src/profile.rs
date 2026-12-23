@@ -104,6 +104,10 @@ pub struct CreatorReleaseProfile {
     pub web_profile_sdk_version: String,
     /// wreq 的 TLS/HTTP2 模拟档案名（上游 Creator 用 `chrome150`）。
     pub tls_emulation: String,
+    /// User-Agent（与 PC 默认相同，Chrome/155）。
+    pub user_agent: String,
+    /// `sec-ch-ua` 请求头（与 PC 默认相同）。
+    pub sec_ch_ua: String,
 }
 
 impl CreatorReleaseProfile {
@@ -118,6 +122,11 @@ impl CreatorReleaseProfile {
             b1_sdk_version: "3.5.6".to_owned(),
             web_profile_sdk_version: "4.3.6".to_owned(),
             tls_emulation: "chrome150".to_owned(),
+            user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+                         (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36"
+                .to_owned(),
+            sec_ch_ua: r#""Google Chrome";v="155", "Chromium";v="155", "Not(A:Brand";v="24""#
+                .to_owned(),
         }
     }
 }

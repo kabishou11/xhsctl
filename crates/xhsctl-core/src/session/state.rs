@@ -42,6 +42,42 @@ pub enum SessionError {
     /// 未知的 Creator b1 档案名。
     #[error("unknown Creator b1 profile {0:?}; available: login, note_manager")]
     UnknownCreatorB1Profile(String),
+    /// 未知的 PC MNS 档案名。
+    #[error("unknown PC MNS profile {name:?}; available: {available}")]
+    UnknownPcMnsProfile {
+        /// 档案名。
+        name: String,
+        /// 可用列表（排序后拼接）。
+        available: String,
+    },
+    /// PC MNS 档案档位与解析结果不匹配。
+    #[error("PC MNS profile {name:?} tier mismatch: {material} != {resolved}")]
+    PcMnsProfileTierMismatch {
+        /// 档案名。
+        name: String,
+        /// 档案的档位。
+        material: String,
+        /// 解析出的档位。
+        resolved: String,
+    },
+    /// 未知的 Creator MNS 档案名。
+    #[error("unknown Creator MNS profile {name:?}; available: {available}")]
+    UnknownCreatorMnsProfile {
+        /// 档案名。
+        name: String,
+        /// 可用列表。
+        available: String,
+    },
+    /// Creator MNS 档案档位与解析结果不匹配。
+    #[error("Creator MNS profile {name:?} uses {material}, request resolved to {resolved}")]
+    CreatorMnsProfileTierMismatch {
+        /// 档案名。
+        name: String,
+        /// 档案的档位。
+        material: String,
+        /// 解析出的档位。
+        resolved: String,
+    },
 }
 
 /// 当前毫秒时间戳。

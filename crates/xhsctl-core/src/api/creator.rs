@@ -144,11 +144,72 @@ impl CreatorProfile {
         }
     }
 
-    /// 合并响应 Cookie（只增改）。
-    pub fn merge_response_cookies(&mut self, pairs: &[(String, String)]) {
+    /// 合并响应 Cookie：写入映射并联动会话状态（`update_cookies`）。
+    pub fn update_cookies(&mut self, pairs: &[(String, String)]) {
         for (name, value) in pairs {
             self.cookies.insert(name.clone(), value.clone());
         }
+        if let Some(loadts) = self.cookies.get("loadts").filter(|value| !value.is_empty())
+            && let Ok(loadts) = loadts.trim().parse::<i64>()
+        {
+            self.session.loadts = loadts;
+        }
+        if let Some(ets) = self.cookies.get("ets").filter(|value| !value.is_empty())
+            && let Ok(ets) = ets.trim().parse::<i64>()
+        {
+            self.session.ets = ets;
+        }
+        if self
+            .cookies
+            .get("websectiga")
+            .is_some_and(|value| !value.is_empty())
+            || self
+                .cookies
+                .get("gid")
+                .is_some_and(|value| !value.is_empty())
+        {
+            self.session.security_ready = true;
+        }
+    }
+
+    /// 合并响应 Cookie（`update_cookies` 的别名，保持既有调用）。
+    pub fn merge_response_cookies(&mut self, pairs: &[(String, String)]) {
+        self.update_cookies(pairs);
+    }
+
+    /// 指纹字段 `x57` 用的 document.cookie 视图（HttpOnly 登录凭证被剔除）。
+    #[must_use]
+    pub fn document_cookie(&self) -> String {
+        crate::http::creator_document_cookie(&self.cookies)
+    }
+
+    /// 现算 Creator `profileData`（`profile_data_options` + `profile.js`）。
+    ///
+    /// # Errors
+    /// 模板装配失败返回 [`crate::sign::profile::ProfileError`]。
+    pub fn profile_data(
+        &self,
+        timestamp_ms: i64,
+        location: &str,
+        referer: &str,
+    ) -> Result<String, crate::sign::profile::ProfileError> {
+        use crate::sign::profile::{
+            CreatorProfileOptions, ProfileTemplate, build_creator_profile_data,
+        };
+        let template = ProfileTemplate::embedded_creator();
+        let cookie = self.document_cookie();
+        let time_origin = crate::sign::b1::js_number(self.b1_state.time_origin_ms);
+        build_creator_profile_data(
+            &template,
+            &CreatorProfileOptions {
+                timestamp_ms,
+                document_cookie: &cookie,
+                time_origin: Some(&time_origin),
+                location: Some(location),
+                referer: Some(referer),
+                fields_overrides: Vec::new(),
+            },
+        )
     }
 
     /// 签名用 Cookie 串：Creator 用**完整** cookie_map（与 PC 的 document_cookie 不同）。
@@ -180,19 +241,17 @@ impl CreatorProfile {
             .map_err(|err| ApiError::Api(err.to_string()))
     }
 
-    /// 生成请求头与 body（`generate_request_params` 的 Creator 子集）。
-    #[expect(clippy::too_many_arguments, reason = "请求装配参数与上游签名一一对应")]
-    fn signed_headers(
+    /// 签名请求头（`generate_request_params` 的 Creator 版本）。
+    ///
+    /// # Errors
+    /// 缺 `a1`、会话状态非法、`_dsf` 程序缺失或执行失败、签名失败。
+    #[expect(
+        clippy::too_many_lines,
+        reason = "签名输入与头模板逐项对应上游 generate_request_params"
+    )]
+    pub fn signed_request_headers(
         &mut self,
-        api: &str,
-        body_text: &str,
-        method: &str,
-        referer: &str,
-        sec_fetch_site: &str,
-        b1_profile: &str,
-        mns_profile: Option<&str>,
-        tier: Option<&str>,
-        include_trace: bool,
+        options: &CreatorSignOptions<'_>,
     ) -> Result<Vec<(String, String)>, ApiError> {
         let a1 = self
             .cookies
@@ -201,8 +260,8 @@ impl CreatorProfile {
             .cloned()
             .ok_or_else(|| ApiError::Api("Creator profile Cookie must contain a1".to_owned()))?;
         let context = creator_next_sign_context(
-            tier,
-            mns_profile,
+            options.tier,
+            options.mns_profile,
             None,
             None,
             &mut self.session,
@@ -215,20 +274,23 @@ impl CreatorProfile {
                 Some(self.ds_program.as_str())
             },
         )?;
-        let b1 = self.current_b1(Some(context.now), Some(b1_profile));
-        let dsl_pair = self.dsl_pair(Some(context.now));
-        let ds_sig_bytes = self.ds_sig_bytes(&context, api)?;
+        let b1 = self.current_b1(Some(context.now), Some(options.b1_profile));
+        let dsl_pair = match options.dsl_pair {
+            Some(value) => value.to_owned(),
+            None => self.dsl_pair(Some(context.now)),
+        };
+        let ds_sig_bytes = self.ds_sig_bytes(&context, options.api)?;
         let ds_sig = match &ds_sig_bytes {
             Some(bytes) => DsSig::Provided(bytes.as_slice()),
             None => DsSig::Static,
         };
-        let body = if body_text.is_empty() {
+        let body = if options.body_text.is_empty() {
             Body::None
         } else {
-            Body::Object(body_text)
+            Body::Object(options.body_text)
         };
         let output = sign_full(&SignFullInput {
-            api,
+            api: options.api,
             body,
             a1: &a1,
             loadts: u64::try_from(context.loadts).unwrap_or(0),
@@ -264,7 +326,7 @@ impl CreatorProfile {
             u32::try_from(context.seq).unwrap_or(0),
             u64::from_le_bytes(r8),
         );
-        let is_get = method.eq_ignore_ascii_case("GET");
+        let is_get = options.method.eq_ignore_ascii_case("GET");
         let mut headers: Vec<(String, String)> = vec![
             ("user-agent".to_owned(), context.user_agent.clone()),
             ("accept".to_owned(), ACCEPT_XHR.to_owned()),
@@ -274,17 +336,24 @@ impl CreatorProfile {
             ),
             ("sec-fetch-dest".to_owned(), "empty".to_owned()),
             ("sec-fetch-mode".to_owned(), "cors".to_owned()),
-            ("sec-fetch-site".to_owned(), sec_fetch_site.to_owned()),
-            ("referer".to_owned(), referer.to_owned()),
+            (
+                "sec-fetch-site".to_owned(),
+                options.sec_fetch_site.to_owned(),
+            ),
+            ("referer".to_owned(), options.referer.to_owned()),
             ("priority".to_owned(), "u=1, i".to_owned()),
-            ("authorization".to_owned(), String::new()),
         ];
-        if include_trace {
+        if options.include_authorization {
+            headers.push(("authorization".to_owned(), String::new()));
+        }
+        if options.include_trace {
             headers.push(("x-b3-traceid".to_owned(), x_b3));
             headers.push(("x-xray-traceid".to_owned(), xray));
         }
-        if !is_get {
+        if options.include_origin.unwrap_or(!is_get) {
             headers.push(("origin".to_owned(), CREATOR_ORIGIN.to_owned()));
+        }
+        if !is_get {
             headers.push(("content-type".to_owned(), "application/json".to_owned()));
         }
         headers.push(("x-s".to_owned(), output.xs));
@@ -295,11 +364,70 @@ impl CreatorProfile {
         Ok(headers)
     }
 
+    /// 生成请求头与 body（`generate_request_params` 的 Creator 子集）。
+    #[expect(clippy::too_many_arguments, reason = "请求装配参数与上游签名一一对应")]
+    fn signed_headers(
+        &mut self,
+        api: &str,
+        body_text: &str,
+        method: &str,
+        referer: &str,
+        sec_fetch_site: &str,
+        b1_profile: &str,
+        mns_profile: Option<&str>,
+        tier: Option<&str>,
+        include_trace: bool,
+    ) -> Result<Vec<(String, String)>, ApiError> {
+        self.signed_request_headers(&CreatorSignOptions {
+            api,
+            body_text,
+            method,
+            referer,
+            sec_fetch_site,
+            b1_profile,
+            mns_profile,
+            tier,
+            include_trace,
+            include_authorization: true,
+            include_origin: None,
+            dsl_pair: None,
+        })
+    }
+
     /// Cookie 里的 `a1`。
     #[must_use]
     pub fn a1(&self) -> &str {
         self.cookies.get("a1").map_or("", String::as_str)
     }
+}
+
+/// Creator 签名请求的装配选项（`_signed` 的可调项）。
+#[derive(Debug, Clone)]
+pub struct CreatorSignOptions<'a> {
+    /// API 路径（含查询串；签名的 `api` 输入）。
+    pub api: &'a str,
+    /// 请求体文本（JSON 紧凑串；空串表示无 body）。
+    pub body_text: &'a str,
+    /// HTTP 方法。
+    pub method: &'a str,
+    /// referer 头。
+    pub referer: &'a str,
+    /// `sec-fetch-site` 头。
+    pub sec_fetch_site: &'a str,
+    /// b1 档案名。
+    pub b1_profile: &'a str,
+    /// MNS 具名档案。
+    pub mns_profile: Option<&'a str>,
+    /// 显式 MNS 档位（缺省自动）。
+    pub tier: Option<&'a str>,
+    /// 是否带 `x-b3-traceid` / `x-xray-traceid`。
+    pub include_trace: bool,
+    /// 是否带空 `authorization` 头。
+    pub include_authorization: bool,
+    /// 是否带 `origin`；缺省非 GET 才带。
+    pub include_origin: Option<bool>,
+    /// 显式 `dsl_pair`（`redcaptcha` / DS 拉取用 `{loadts};undefined`）。
+    pub dsl_pair: Option<&'a str>,
 }
 
 /// Creator 请求的装配选项。

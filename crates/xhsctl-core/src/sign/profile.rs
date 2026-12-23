@@ -103,6 +103,17 @@ impl ProfileTemplate {
             .unwrap_or_else(|err| panic!("内嵌 webProfile 模板损坏: {err}"));
         Self::from_web_profile(&value).unwrap_or_else(|| panic!("内嵌 webProfile 模板缺少 fields"))
     }
+
+    /// 内嵌的 Creator `webProfile` 模板（来自上游 `xhs_creator/js/reference_profile.json`
+    /// 的 `webProfile` 节点，数据文件 `data/creator_web_profile.json`）。
+    #[must_use]
+    pub fn embedded_creator() -> Self {
+        let text = include_str!("data/creator_web_profile.json");
+        let value: Value = serde_json::from_str(text)
+            .unwrap_or_else(|err| panic!("内嵌 Creator webProfile 模板损坏: {err}"));
+        Self::from_web_profile(&value)
+            .unwrap_or_else(|| panic!("内嵌 Creator webProfile 模板缺少 fields"))
+    }
 }
 
 /// 档案装配的输入。
@@ -334,6 +345,96 @@ pub fn build_profile_fields(
     Ok(fields)
 }
 
+/// Creator `profileData` 的装配选项（`CreatorDeviceProfile.profile_data_options`）。
+#[derive(Debug, Clone)]
+pub struct CreatorProfileOptions<'a> {
+    /// `x44` 的毫秒时间戳（必须为正整数）。
+    pub timestamp_ms: i64,
+    /// `x57` 的 document.cookie 视图。
+    pub document_cookie: &'a str,
+    /// 遥测时间原点（`b1_state.time_origin_ms` 的 JS 数字文本）；
+    /// `None` 时退回 JS 默认 `timestampMs - 613.5`。
+    pub time_origin: Option<&'a str>,
+    /// `x66.location` 覆盖（为空不改）。
+    pub location: Option<&'a str>,
+    /// `x66.referer` 覆盖（为空不改）。
+    pub referer: Option<&'a str>,
+    /// 对模板字段的最终覆盖。
+    pub fields_overrides: Vec<(String, Value)>,
+}
+
+/// 组装 Creator 的字段表（`xhs_creator/js/profile.js` 的 `buildProfileFields`）。
+///
+/// 与 PC 模板的差异：只改 `x44` / `x57` / `x84` 与 `x66` 的 `location`/`referer`；
+/// 遥测串的时间原点默认 `timestampMs - 613.5`；不重算 `x83`。
+///
+/// # Errors
+/// 时间戳非正或覆盖了模板之外的字段返回 [`ProfileError`]。
+pub fn build_creator_profile_fields(
+    template: &ProfileTemplate,
+    options: &CreatorProfileOptions<'_>,
+) -> Result<Map<String, Value>, ProfileError> {
+    if options.timestamp_ms <= 0 {
+        return Err(ProfileError::IntegerOption {
+            min: 1,
+            max: i64::MAX,
+        });
+    }
+    let mut fields = template.fields.clone();
+    fields.insert(
+        "x44".to_owned(),
+        Value::String(options.timestamp_ms.to_string()),
+    );
+    fields.insert(
+        "x57".to_owned(),
+        Value::String(options.document_cookie.to_owned()),
+    );
+    #[expect(clippy::cast_precision_loss, reason = "毫秒时间戳 < 2^53，转换无损")]
+    let time_origin = options.time_origin.map_or_else(
+        || crate::sign::b1::js_number(options.timestamp_ms as f64 - 613.5),
+        ToOwned::to_owned,
+    );
+    let telemetry = format!(
+        "{{mt:{{to:{time_origin}}},m:{{}},k:{{}},p:{{ulr:1,ps:1}},st:{{h:0,f:1,kr:0}},\
+         ft:{{ae:null,ak:null,cdr:null,bf:null,fi:null}}}}"
+    );
+    fields.insert("x84".to_owned(), Value::String(telemetry));
+    if options.location.is_some() || options.referer.is_some() {
+        let mut x66 = fields
+            .get("x66")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        if let Some(location) = options.location {
+            x66.insert("location".to_owned(), Value::String(location.to_owned()));
+        }
+        if let Some(referer) = options.referer {
+            x66.insert("referer".to_owned(), Value::String(referer.to_owned()));
+        }
+        fields.insert("x66".to_owned(), Value::Object(x66));
+    }
+    for (key, value) in &options.fields_overrides {
+        if !fields.contains_key(key) {
+            return Err(ProfileError::UnsupportedField(key.clone()));
+        }
+        fields.insert(key.clone(), value.clone());
+    }
+    Ok(fields)
+}
+
+/// 组装并编码 Creator `profileData`（JSON → Base64 → DES-ECB 零填充 → 小写十六进制）。
+///
+/// # Errors
+/// 字段装配失败返回 [`ProfileError`]。
+pub fn build_creator_profile_data(
+    template: &ProfileTemplate,
+    options: &CreatorProfileOptions<'_>,
+) -> Result<String, ProfileError> {
+    Ok(encode_profile_data(&build_creator_profile_fields(
+        template, options,
+    )?))
+}
+
 /// 把字段表编码成 `profileData`：JSON → Base64 → DES-ECB（零填充）→ 小写十六进制。
 #[must_use]
 pub fn encode_profile_data(fields: &Map<String, Value>) -> String {
@@ -477,5 +578,81 @@ mod tests {
         .unwrap_err();
         assert!(error.to_string().contains("missing=x1"));
         assert!(error.to_string().contains("extra=zz"));
+    }
+}
+
+#[cfg(test)]
+mod creator_tests {
+    use super::*;
+
+    #[test]
+    fn embedded_creator_template_has_82_fields() {
+        let template = ProfileTemplate::embedded_creator();
+        assert_eq!(template.fields.len(), 82);
+        assert!(template.fields.contains_key("x84"));
+        assert_eq!(
+            template.fields["x66"]["location"],
+            "https://creator.xiaohongshu.com/publish/publish?source=official"
+        );
+    }
+
+    #[test]
+    fn creator_profile_fields_follow_js_template() {
+        let template = ProfileTemplate::embedded_creator();
+        let fields = build_creator_profile_fields(
+            &template,
+            &CreatorProfileOptions {
+                timestamp_ms: 1_760_000_001_234,
+                document_cookie: "a1=x; loadts=1",
+                time_origin: Some("1760000000620.5"),
+                location: Some("https://creator.xiaohongshu.com/login"),
+                referer: Some("https://creator.xiaohongshu.com/login"),
+                fields_overrides: Vec::new(),
+            },
+        )
+        .expect("字段表");
+        assert_eq!(fields["x44"], "1760000001234");
+        assert_eq!(fields["x57"], "a1=x; loadts=1");
+        assert_eq!(
+            fields["x84"],
+            "{mt:{to:1760000000620.5},m:{},k:{},p:{ulr:1,ps:1},st:{h:0,f:1,kr:0},ft:{ae:null,ak:null,cdr:null,bf:null,fi:null}}"
+        );
+        assert_eq!(
+            fields["x66"]["location"],
+            "https://creator.xiaohongshu.com/login"
+        );
+        assert_eq!(
+            fields["x66"]["referer"],
+            "https://creator.xiaohongshu.com/login"
+        );
+        let encoded = encode_profile_data(&fields);
+        assert!((5000..=20000).contains(&encoded.len()));
+        assert!(
+            encoded
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+        );
+    }
+
+    #[test]
+    fn creator_profile_rejects_unknown_override() {
+        let template = ProfileTemplate::embedded_creator();
+        let error = build_creator_profile_fields(
+            &template,
+            &CreatorProfileOptions {
+                timestamp_ms: 1,
+                document_cookie: "",
+                time_origin: None,
+                location: None,
+                referer: None,
+                fields_overrides: vec![("zz".to_owned(), serde_json::json!("x"))],
+            },
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("unsupported webProfile field: zz")
+        );
     }
 }

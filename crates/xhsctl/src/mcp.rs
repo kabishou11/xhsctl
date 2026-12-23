@@ -585,8 +585,10 @@ async fn dispatch_research(args: &JsonObject) -> Result<Value, CtlError> {
     if !collected.success {
         return Err(CtlError::new(ErrorKind::Failure, collected.msg));
     }
+    let items = xhsctl_core::model::dedupe_note_items(&collected.items);
+    let analysis = xhsctl_core::model::analyze_notes(&items);
     Ok(apply_controls(
-        json!({"keyword": keyword, "items": collected.items}),
+        json!({"keyword": keyword, "analysis": analysis, "items": items}),
         args,
     ))
 }

@@ -286,6 +286,12 @@ impl PgyClient {
             .execute(&request)
             .await
             .map_err(|err| ApiError::Transport(err.to_string()))?;
+        if matches!(response.status, 461 | 471) {
+            return Err(crate::api::pc::risk_verify_error(
+                response.status,
+                &response,
+            ));
+        }
         serde_json::from_slice(&response.body).map_err(|err| ApiError::BadResponse(err.to_string()))
     }
 

@@ -16,15 +16,19 @@ use serde_json::{Value, json};
 use xhsctl_core::analytics::{assign_ranks, note_report};
 use xhsctl_core::api::{
     ApiError, ApiResult, AuthError, CreatorApi, CreatorLoginClient, CreatorLoginError,
-    CreatorProfile, LiveApi, MAX_ITEMS_LIMIT, PcApi, PcAuth, PcAuthInput, PcLoginClient,
-    PostNoteInput, SearchNoteParams, no_water_img_url, parse_note_url,
+    CreatorProfile, LiveApi, MAX_ITEMS_LIMIT, PcApi, PcAuth, PcAuthInput, PcLoginClient, PgyClient,
+    PostNoteInput, QfClient, SearchNoteParams, TrendingQueriesParams, no_water_img_url,
+    parse_note_url,
 };
 use xhsctl_core::db::{Db, MetricPoint, TrackedNote};
 use xhsctl_core::download::{DownloadLimits, download_media_to_dir_with};
 use xhsctl_core::error::{CtlError, ErrorKind};
 use xhsctl_core::http::HostCookieStore;
 use xhsctl_core::http::cookies::cookie_header;
-use xhsctl_core::model::{analyze_notes, extract_note_summary, extract_xhscdn_urls};
+use xhsctl_core::model::{
+    analyze_notes, dedupe_note_items, extract_note_summary, extract_xhscdn_urls, note_item_id,
+    note_item_title, note_item_user, note_item_xsec_token, sanitize_segment,
+};
 use xhsctl_core::session::now_ms;
 use xhsctl_core::store::{
     BudgetStore, CreatorSessionStore, RiskState, RiskStore, SavedCreatorSession, SavedSession,
@@ -231,6 +235,273 @@ enum AuditAction {
     },
 }
 
+/// 选题库（本地）子命令。
+#[derive(Subcommand)]
+enum TopicAction {
+    /// 新增选题
+    Add {
+        /// 选题关键词
+        keyword: String,
+        /// 调研结论 / 备注
+        #[arg(long, default_value = "")]
+        conclusion: String,
+        /// 关联笔记 ID
+        #[arg(long)]
+        note_id: Option<String>,
+        /// 关联笔记标题
+        #[arg(long)]
+        note_title: Option<String>,
+        /// 状态：idea / planned / drafted / published / dropped
+        #[arg(long, default_value = "idea")]
+        status: String,
+        /// 计划发布日期（YYYY-MM-DD）
+        #[arg(long)]
+        plan_date: Option<String>,
+    },
+    /// 列出选题（可按状态 / 关键词过滤）
+    List {
+        /// 按状态过滤
+        #[arg(long)]
+        status: Option<String>,
+        /// 按关键词子串过滤（本地检索）
+        #[arg(long)]
+        keyword: Option<String>,
+        /// 最多返回条数（默认 50，上限 500）
+        #[arg(long)]
+        limit: Option<usize>,
+    },
+    /// 更新选题
+    Update {
+        /// 选题 ID
+        id: i64,
+        /// 状态：idea / planned / drafted / published / dropped
+        #[arg(long)]
+        status: Option<String>,
+        /// 调研结论 / 备注
+        #[arg(long)]
+        conclusion: Option<String>,
+        /// 计划发布日期
+        #[arg(long)]
+        plan_date: Option<String>,
+        /// 关联笔记 ID
+        #[arg(long)]
+        note_id: Option<String>,
+        /// 关联笔记标题
+        #[arg(long)]
+        note_title: Option<String>,
+    },
+    /// 删除选题
+    Remove {
+        /// 选题 ID
+        id: i64,
+    },
+}
+
+/// 对标账号（本地）子命令。
+#[derive(Subcommand)]
+enum BenchmarkAction {
+    /// 新增 / 更新对标账号
+    Add {
+        /// 用户主页链接或 user_id
+        user: String,
+        /// 昵称
+        #[arg(long, default_value = "")]
+        name: String,
+        /// 备注（关注点 / 对标原因）
+        #[arg(long, default_value = "")]
+        note: String,
+        /// 标签（逗号分隔）
+        #[arg(long, default_value = "")]
+        tags: String,
+    },
+    /// 列出对标账号
+    List {
+        /// 按标签子串过滤
+        #[arg(long)]
+        tag: Option<String>,
+        /// 最多返回条数（默认 50，上限 500）
+        #[arg(long)]
+        limit: Option<usize>,
+    },
+    /// 删除对标账号
+    Remove {
+        /// 对标账号 user_id
+        user_id: String,
+    },
+}
+
+/// 发现类只读接口子命令（热搜 / 频道 / onebox / 筛选 / board / dqa）。
+#[derive(Subcommand)]
+enum DiscoverAction {
+    /// 热搜词（search/trending/query）
+    Trending {
+        /// 来源
+        #[arg(long, default_value = "UserPage")]
+        source: String,
+        /// 类型
+        #[arg(long = "type", default_value = "trend")]
+        search_type: String,
+    },
+    /// 首页全部频道
+    Channels,
+    /// 搜索 onebox（用户 / 话题直达）
+    Onebox {
+        /// 关键词
+        keyword: String,
+        /// 业务类型
+        #[arg(long, default_value = "web_search_user")]
+        biz_type: String,
+        /// 复用已有 search_id
+        #[arg(long)]
+        search_id: Option<String>,
+        /// 复用已有 request_id
+        #[arg(long)]
+        request_id: Option<String>,
+    },
+    /// 搜索筛选项（需要 search_id）
+    Filter {
+        /// 关键词
+        keyword: String,
+        /// 搜索返回的 search_id
+        #[arg(long)]
+        search_id: String,
+    },
+    /// 用户 board（user_id / num / page）
+    Board {
+        /// 用户 ID
+        user_id: String,
+        /// 每页条数
+        #[arg(long, default_value_t = 15)]
+        num: i64,
+        /// 页码
+        #[arg(long, default_value_t = 1)]
+        page: i64,
+    },
+    /// dqa 推荐（需要浏览器捕获的 source，如 diandian）
+    Dqa {
+        /// 来源标识
+        source: String,
+    },
+}
+
+/// 蒲公英（只读）子命令。
+#[derive(Subcommand)]
+enum PgyAction {
+    /// 内容类目树
+    Categories,
+    /// 博主列表（默认单页；--limit 自动翻页聚合）
+    Users {
+        /// 页码
+        #[arg(long, default_value_t = 1)]
+        page: i64,
+        /// 聚合到指定条数（设置后忽略 page）
+        #[arg(long)]
+        limit: Option<usize>,
+        /// 内容标签 JSON（如 {"taxonomy1Tag":"美妆"}）
+        #[arg(long)]
+        content_tag: Option<String>,
+    },
+    /// 博主数据概览
+    User {
+        /// 博主 user_id
+        user_id: String,
+    },
+    /// 粉丝画像
+    Fans {
+        /// 博主 user_id
+        user_id: String,
+    },
+    /// 粉丝趋势
+    FansHistory {
+        /// 博主 user_id
+        user_id: String,
+    },
+    /// 笔记数据
+    Notes {
+        /// 博主 user_id
+        user_id: String,
+    },
+    /// 当前蒲公英账号信息（user/info）
+    SelfInfo,
+}
+
+/// 千帆（只读）子命令。
+#[derive(Subcommand)]
+enum QfAction {
+    /// 类目列表
+    Categories,
+    /// 分销博主列表（choice 形如 -1 / 0 / 0(1,2)-1）
+    Users {
+        /// 类目选择串
+        #[arg(long, default_value = "-1")]
+        choice: String,
+        /// 页码
+        #[arg(long, default_value_t = 1)]
+        page: i64,
+        /// 聚合到指定条数（设置后忽略 page）
+        #[arg(long)]
+        limit: Option<usize>,
+    },
+    /// 博主详情概览
+    User {
+        /// 博主 user_id
+        user_id: String,
+    },
+    /// 合作类目
+    Cooperation {
+        /// 博主 user_id
+        user_id: String,
+    },
+    /// 合作店铺
+    Shop {
+        /// 博主 user_id
+        user_id: String,
+    },
+    /// 合作商品
+    Item {
+        /// 博主 user_id
+        user_id: String,
+    },
+    /// 粉丝画像
+    Fans {
+        /// 博主 user_id
+        user_id: String,
+    },
+}
+
+/// 批量采集导出子命令（按 `昵称_user_id/标题_note_id` 建目录 + info.json + detail.txt + CSV）。
+#[derive(Subcommand)]
+enum CollectAction {
+    /// 采集用户主页的全部笔记
+    User {
+        /// 用户主页链接
+        url: String,
+        /// 输出根目录
+        #[arg(long, default_value = "xhsctl-collect")]
+        out: String,
+        /// 最多采集条数（默认 20，上限 500）
+        #[arg(long)]
+        limit: Option<usize>,
+        /// 同时下载图片 / 视频到每条笔记的 media/ 目录
+        #[arg(long)]
+        with_media: bool,
+    },
+    /// 按关键词搜索采集
+    Search {
+        /// 搜索关键词
+        keyword: String,
+        /// 输出根目录
+        #[arg(long, default_value = "xhsctl-collect")]
+        out: String,
+        /// 采集条数（默认 20，上限 500）
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        /// 同时下载图片 / 视频到每条笔记的 media/ 目录
+        #[arg(long)]
+        with_media: bool,
+    },
+}
+
 /// 指标库维护子命令。
 #[derive(Subcommand)]
 enum DbAction {
@@ -260,7 +531,7 @@ enum Command {
     Status,
     /// 自己的信息（user/me）
     Me,
-    /// 搜索笔记（--users 搜用户）
+    /// 搜索笔记（--users 搜用户；支持 6 维筛选）
     Search {
         /// 关键词
         query: String,
@@ -273,6 +544,18 @@ enum Command {
         /// 笔记类型：0 不限 1 视频笔记 2 普通笔记
         #[arg(long, default_value_t = 0)]
         note_type: i64,
+        /// 时间范围：0 不限 1 一天内 2 一周内 3 半年内
+        #[arg(long, default_value_t = 0)]
+        note_time: i64,
+        /// 已看范围：0 不限 1 已看过 2 未看过 3 已关注
+        #[arg(long, default_value_t = 0)]
+        note_range: i64,
+        /// 距离：0 不限 1 同城 2 附近（别名 --pos-distance）
+        #[arg(long = "distance", alias = "pos-distance", default_value_t = 0)]
+        pos_distance: i64,
+        /// 地理范围（JSON 对象或字符串）
+        #[arg(long)]
+        geo: Option<String>,
         /// 翻页拉取到指定条数（不设则单页）
         #[arg(long)]
         limit: Option<usize>,
@@ -291,13 +574,22 @@ enum Command {
         #[arg(long)]
         limit: Option<usize>,
     },
-    /// 用户信息（--notes 拉全部笔记）
+    /// 用户信息（--notes / --likes / --collects 拉对应列表）
     User {
         /// 用户主页链接
         url: String,
         /// 拉取全部笔记
         #[arg(long)]
         notes: bool,
+        /// 拉取点赞过的笔记
+        #[arg(long)]
+        likes: bool,
+        /// 拉取收藏的笔记
+        #[arg(long)]
+        collects: bool,
+        /// 翻页聚合的最大条数（默认 100，上限 500）
+        #[arg(long)]
+        limit: Option<usize>,
     },
     /// 首页推荐
     Feed {
@@ -369,13 +661,46 @@ enum Command {
         #[command(subcommand)]
         action: DbAction,
     },
-    /// 选题调研：搜索 + 聚合统计（中位数/分位数/标题词频）
+    /// 选题调研：搜索 + 聚合统计（中位数/分位数/标题词频）；--save 写入选题库
     Research {
         /// 关键词
         keyword: String,
         /// 搜索条数
         #[arg(long, default_value_t = 20)]
         limit: usize,
+        /// 把本次调研结论写入本地选题库（topics）
+        #[arg(long)]
+        save: bool,
+    },
+    /// 选题库 / 内容日历（本地 SQLite）
+    Topic {
+        #[command(subcommand)]
+        action: TopicAction,
+    },
+    /// 对标账号清单（本地 SQLite）
+    Benchmark {
+        #[command(subcommand)]
+        action: BenchmarkAction,
+    },
+    /// 发现类只读接口：trending / channels / onebox / filter / board / dqa
+    Discover {
+        #[command(subcommand)]
+        action: DiscoverAction,
+    },
+    /// 蒲公英（只读）：类目 / 博主列表 / 博主数据 / 粉丝
+    Pgy {
+        #[command(subcommand)]
+        action: PgyAction,
+    },
+    /// 千帆（只读）：类目 / 分销博主列表 / 详情 / 合作 / 粉丝
+    Qf {
+        #[command(subcommand)]
+        action: QfAction,
+    },
+    /// 批量采集导出（用户 / 搜索）：目录 + info.json + detail.txt + CSV
+    Collect {
+        #[command(subcommand)]
+        action: CollectAction,
     },
     /// 风控状态：status / verify（人工验证步骤）/ clear（恢复并限流减半）
     Risk {
@@ -563,15 +888,41 @@ async fn run(cli: Cli) -> Result<(Value, Value), CtlError> {
             page,
             sort,
             note_type,
+            note_time,
+            note_range,
+            pos_distance,
+            geo,
             limit,
             users,
-        } => cmd_search(&query, page, sort, note_type, limit, users).await,
+        } => {
+            let geo_value =
+                geo.map(|text| serde_json::from_str::<Value>(&text).unwrap_or(Value::String(text)));
+            cmd_search(SearchRequest {
+                query,
+                page,
+                sort,
+                note_type,
+                note_time,
+                note_range,
+                pos_distance,
+                geo: geo_value,
+                limit,
+                users,
+            })
+            .await
+        }
         Command::Note {
             url,
             comments,
             limit,
         } => cmd_note(&url, comments, limit).await,
-        Command::User { url, notes } => cmd_user(&url, notes).await,
+        Command::User {
+            url,
+            notes,
+            likes,
+            collects,
+            limit,
+        } => cmd_user(&url, notes, likes, collects, limit).await,
         Command::Feed { category, limit } => cmd_feed(&category, limit).await,
         Command::Doctor => cmd_doctor(),
         Command::Mcp {
@@ -587,7 +938,17 @@ async fn run(cli: Cli) -> Result<(Value, Value), CtlError> {
         Command::Export { out, series, json } => cmd_export(&out, series, json),
         Command::Overview { days, offline } => cmd_overview(days, offline).await,
         Command::Db { action } => cmd_db(&action),
-        Command::Research { keyword, limit } => cmd_research(&keyword, limit).await,
+        Command::Research {
+            keyword,
+            limit,
+            save,
+        } => cmd_research(&keyword, limit, save).await,
+        Command::Topic { action } => cmd_topic(&action),
+        Command::Benchmark { action } => cmd_benchmark(&action),
+        Command::Discover { action } => cmd_discover(action).await,
+        Command::Pgy { action } => cmd_pgy(action).await,
+        Command::Qf { action } => cmd_qf(action).await,
+        Command::Collect { action } => cmd_collect(action).await,
         Command::Download { url, out } => cmd_download(&url, &out).await,
         Command::Creator { action } => cmd_creator(action).await,
         Command::Live { action } => cmd_live(action).await,
@@ -1029,20 +1390,38 @@ fn cmd_doctor() -> Result<(Value, Value), CtlError> {
     Ok((Value::Object(report), json!({})))
 }
 
-async fn cmd_search(
-    query: &str,
+struct SearchRequest {
+    query: String,
     page: i64,
     sort: i64,
     note_type: i64,
+    note_time: i64,
+    note_range: i64,
+    pos_distance: i64,
+    geo: Option<Value>,
     limit: Option<usize>,
     users: bool,
-) -> Result<(Value, Value), CtlError> {
+}
+
+async fn cmd_search(req: SearchRequest) -> Result<(Value, Value), CtlError> {
+    let SearchRequest {
+        query,
+        page,
+        sort,
+        note_type,
+        note_time,
+        note_range,
+        pos_distance,
+        geo,
+        limit,
+        users,
+    } = req;
     let mut api = load_api()?;
     if users {
         if let Some(limit) = limit {
             let limit = limit.clamp(1, MAX_ITEMS_LIMIT);
             let collected = api
-                .search_some_user(query, limit)
+                .search_some_user(&query, limit)
                 .await
                 .map_err(|err| api_err(&err))?;
             if !collected.success {
@@ -1055,7 +1434,7 @@ async fn cmd_search(
             ));
         }
         let result = api
-            .search_user(query, page)
+            .search_user(&query, page)
             .await
             .map_err(|err| api_err(&err))?;
         ensure_success(&result)?;
@@ -1076,14 +1455,14 @@ async fn cmd_search(
         ));
     }
     let params = SearchNoteParams {
-        query,
+        query: &query,
         page,
         sort_type_choice: sort,
         note_type,
-        note_time: 0,
-        note_range: 0,
-        pos_distance: 0,
-        geo: None,
+        note_time,
+        note_range,
+        pos_distance,
+        geo: geo.as_ref(),
         search_id: None,
     };
     if let Some(limit) = limit {
@@ -1157,7 +1536,20 @@ async fn cmd_note(
     Ok((result.data().clone(), json!({})))
 }
 
-async fn cmd_user(url: &str, notes: bool) -> Result<(Value, Value), CtlError> {
+async fn cmd_user(
+    url: &str,
+    notes: bool,
+    likes: bool,
+    collects: bool,
+    limit: Option<usize>,
+) -> Result<(Value, Value), CtlError> {
+    let modes = usize::from(notes) + usize::from(likes) + usize::from(collects);
+    if modes > 1 {
+        return Err(CtlError::new(
+            ErrorKind::Usage,
+            "--notes / --likes / --collects 只能选一个",
+        ));
+    }
     let (user_id, _xsec_token) = parse_note_url(url);
     if user_id.is_empty() {
         return Err(CtlError::new(ErrorKind::Usage, "无法从链接解析 user_id"));
@@ -1168,21 +1560,40 @@ async fn cmd_user(url: &str, notes: bool) -> Result<(Value, Value), CtlError> {
         .await
         .map_err(|err| api_err(&err))?;
     ensure_success(&info)?;
-    if notes {
-        let collected = api
-            .get_user_all_notes(url)
-            .await
-            .map_err(|err| api_err(&err))?;
-        if !collected.success {
-            return Err(CtlError::new(ErrorKind::Failure, collected.msg));
-        }
-        let count = collected.items.len();
-        return Ok((
-            json!({"info": info.data(), "items": collected.items}),
-            json!({"count": count, "truncated": collected.truncated}),
-        ));
+    let max_items = limit.unwrap_or(100).clamp(1, MAX_ITEMS_LIMIT);
+    api.aggregate_limits.max_items = max_items;
+    let (kind, collected) = if notes {
+        (
+            "notes",
+            api.get_user_all_notes(url)
+                .await
+                .map_err(|err| api_err(&err))?,
+        )
+    } else if likes {
+        (
+            "likes",
+            api.get_user_all_like_note_info(url)
+                .await
+                .map_err(|err| api_err(&err))?,
+        )
+    } else if collects {
+        (
+            "collects",
+            api.get_user_all_collect_note_info(url)
+                .await
+                .map_err(|err| api_err(&err))?,
+        )
+    } else {
+        return Ok((info.data().clone(), json!({})));
+    };
+    if !collected.success {
+        return Err(CtlError::new(ErrorKind::Failure, collected.msg));
     }
-    Ok((info.data().clone(), json!({})))
+    let count = collected.items.len();
+    Ok((
+        json!({"kind": kind, "info": info.data(), "items": collected.items}),
+        json!({"count": count, "limit": max_items, "truncated": collected.truncated}),
+    ))
 }
 
 async fn cmd_feed(category: &str, limit: usize) -> Result<(Value, Value), CtlError> {
@@ -1635,7 +2046,30 @@ fn cmd_db(action: &DbAction) -> Result<(Value, Value), CtlError> {
     }
 }
 
-async fn cmd_research(keyword: &str, limit: usize) -> Result<(Value, Value), CtlError> {
+fn research_summary(analysis: &Value) -> String {
+    let samples = analysis["count"].as_u64().unwrap_or(0);
+    let liked_med = &analysis["liked"]["median"];
+    let liked_p75 = &analysis["liked"]["p75"];
+    let liked_max = &analysis["liked"]["max"];
+    let collected_med = &analysis["collected"]["median"];
+    let comment_med = &analysis["comment"]["median"];
+    let words: Vec<String> = analysis["top_words"]
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .take(5)
+                .filter_map(|word| word["word"].as_str())
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    format!(
+        "样本 {samples}；点赞 中位 {liked_med} / P75 {liked_p75} / 最大 {liked_max}；收藏中位 {collected_med}；评论中位 {comment_med}；高频词：{}",
+        words.join("、")
+    )
+}
+
+async fn cmd_research(keyword: &str, limit: usize, save: bool) -> Result<(Value, Value), CtlError> {
     let params = SearchNoteParams::new(keyword);
     let limit = limit.clamp(1, MAX_ITEMS_LIMIT);
     let mut api = load_api()?;
@@ -1646,12 +2080,704 @@ async fn cmd_research(keyword: &str, limit: usize) -> Result<(Value, Value), Ctl
     if !collected.success {
         return Err(CtlError::new(ErrorKind::Failure, collected.msg));
     }
-    let analysis = analyze_notes(&collected.items);
-    let count = collected.items.len();
+    let items = dedupe_note_items(&collected.items);
+    let analysis = analyze_notes(&items);
+    let mut saved_topic_id: Option<i64> = None;
+    if save {
+        let db = Db::open_default().map_err(db_err)?;
+        let top_note = items.first();
+        let note_id = top_note.map(note_item_id).unwrap_or_default();
+        let note_title = top_note.map(note_item_title).unwrap_or_default();
+        let summary = research_summary(&analysis);
+        let id = db
+            .insert_topic(
+                keyword,
+                &summary,
+                &note_id,
+                &note_title,
+                "idea",
+                "",
+                now_ms(),
+            )
+            .map_err(db_err)?;
+        saved_topic_id = Some(id);
+    }
+    let count = items.len();
     Ok((
-        json!({"keyword": keyword, "analysis": analysis, "items": collected.items}),
+        json!({
+            "keyword": keyword,
+            "analysis": analysis,
+            "items": items,
+            "saved_topic_id": saved_topic_id,
+        }),
         json!({"count": count, "limit": limit, "truncated": collected.truncated}),
     ))
+}
+
+const TOPIC_STATUSES: &[&str] = &["idea", "planned", "drafted", "published", "dropped"];
+
+fn validate_topic_status(status: &str) -> Result<(), CtlError> {
+    if TOPIC_STATUSES.contains(&status) {
+        Ok(())
+    } else {
+        Err(CtlError::new(
+            ErrorKind::Usage,
+            format!(
+                "未知选题状态 {status}（可用：{}）",
+                TOPIC_STATUSES.join(" / ")
+            ),
+        ))
+    }
+}
+
+#[expect(clippy::too_many_lines, reason = "选题 CRUD 分支集中在一处")]
+fn cmd_topic(action: &TopicAction) -> Result<(Value, Value), CtlError> {
+    let db = Db::open_default().map_err(db_err)?;
+    let ts = now_ms();
+    match action {
+        TopicAction::Add {
+            keyword,
+            conclusion,
+            note_id,
+            note_title,
+            status,
+            plan_date,
+        } => {
+            validate_topic_status(status)?;
+            let id = db
+                .insert_topic(
+                    keyword,
+                    conclusion,
+                    note_id.as_deref().unwrap_or_default(),
+                    note_title.as_deref().unwrap_or_default(),
+                    status,
+                    plan_date.as_deref().unwrap_or_default(),
+                    ts,
+                )
+                .map_err(db_err)?;
+            Ok((
+                json!({"added": true, "id": id, "keyword": keyword, "status": status}),
+                json!({}),
+            ))
+        }
+        TopicAction::List {
+            status,
+            keyword,
+            limit,
+        } => {
+            if let Some(status) = status {
+                validate_topic_status(status)?;
+            }
+            let limit = limit.unwrap_or(50).clamp(1, MAX_ITEMS_LIMIT);
+            let topics = db
+                .list_topics(status.as_deref(), keyword.as_deref(), limit)
+                .map_err(db_err)?;
+            let items: Vec<Value> = topics
+                .iter()
+                .map(|topic| {
+                    json!({
+                        "id": topic.id,
+                        "keyword": topic.keyword,
+                        "conclusion": topic.conclusion,
+                        "note_id": topic.note_id,
+                        "note_title": topic.note_title,
+                        "status": topic.status,
+                        "plan_date": topic.plan_date,
+                        "created_at": topic.created_at,
+                        "updated_at": topic.updated_at,
+                    })
+                })
+                .collect();
+            let count = items.len();
+            Ok((
+                json!({"items": items}),
+                json!({"count": count, "limit": limit}),
+            ))
+        }
+        TopicAction::Update {
+            id,
+            status,
+            conclusion,
+            plan_date,
+            note_id,
+            note_title,
+        } => {
+            if let Some(status) = status {
+                validate_topic_status(status)?;
+            }
+            if status.is_none()
+                && conclusion.is_none()
+                && plan_date.is_none()
+                && note_id.is_none()
+                && note_title.is_none()
+            {
+                return Err(CtlError::new(ErrorKind::Usage, "至少提供一个要更新的字段"));
+            }
+            let updated = db
+                .update_topic(
+                    *id,
+                    status.as_deref(),
+                    conclusion.as_deref(),
+                    plan_date.as_deref(),
+                    note_id.as_deref(),
+                    note_title.as_deref(),
+                    ts,
+                )
+                .map_err(db_err)?;
+            if !updated {
+                return Err(CtlError::new(
+                    ErrorKind::NotFound,
+                    format!("未找到选题 #{id}"),
+                ));
+            }
+            Ok((json!({"updated": true, "id": id}), json!({})))
+        }
+        TopicAction::Remove { id } => {
+            let deleted = db.delete_topic(*id).map_err(db_err)?;
+            if !deleted {
+                return Err(CtlError::new(
+                    ErrorKind::NotFound,
+                    format!("未找到选题 #{id}"),
+                ));
+            }
+            Ok((json!({"removed": true, "id": id}), json!({})))
+        }
+    }
+}
+
+fn cmd_benchmark(action: &BenchmarkAction) -> Result<(Value, Value), CtlError> {
+    let db = Db::open_default().map_err(db_err)?;
+    let ts = now_ms();
+    match action {
+        BenchmarkAction::Add {
+            user,
+            name,
+            note,
+            tags,
+        } => {
+            let user_id = if user.starts_with("http") {
+                let (parsed, _) = parse_note_url(user);
+                parsed
+            } else {
+                user.trim().to_owned()
+            };
+            if user_id.is_empty() {
+                return Err(CtlError::new(
+                    ErrorKind::Usage,
+                    "无法解析用户 ID（请传主页链接或 user_id）",
+                ));
+            }
+            db.upsert_benchmark(&user_id, name, note, tags, ts)
+                .map_err(db_err)?;
+            Ok((json!({"saved": true, "user_id": user_id}), json!({})))
+        }
+        BenchmarkAction::List { tag, limit } => {
+            let limit = limit.unwrap_or(50).clamp(1, MAX_ITEMS_LIMIT);
+            let rows = db.list_benchmarks(tag.as_deref(), limit).map_err(db_err)?;
+            let items: Vec<Value> = rows
+                .iter()
+                .map(|benchmark| {
+                    json!({
+                        "user_id": benchmark.user_id,
+                        "user_name": benchmark.user_name,
+                        "note": benchmark.note,
+                        "tags": benchmark.tags,
+                        "created_at": benchmark.created_at,
+                        "updated_at": benchmark.updated_at,
+                    })
+                })
+                .collect();
+            let count = items.len();
+            Ok((
+                json!({"items": items}),
+                json!({"count": count, "limit": limit}),
+            ))
+        }
+        BenchmarkAction::Remove { user_id } => {
+            let deleted = db.delete_benchmark(user_id).map_err(db_err)?;
+            if !deleted {
+                return Err(CtlError::new(
+                    ErrorKind::NotFound,
+                    format!("未找到对标账号 {user_id}"),
+                ));
+            }
+            Ok((json!({"removed": true, "user_id": user_id}), json!({})))
+        }
+    }
+}
+
+async fn cmd_discover(action: DiscoverAction) -> Result<(Value, Value), CtlError> {
+    let mut api = load_api()?;
+    let result = match action {
+        DiscoverAction::Trending {
+            source,
+            search_type,
+        } => {
+            let params = TrendingQueriesParams {
+                source: &source,
+                search_type: &search_type,
+                ..TrendingQueriesParams::default()
+            };
+            api.get_trending_queries(&params).await
+        }
+        DiscoverAction::Channels => api.get_homefeed_all_channel().await,
+        DiscoverAction::Onebox {
+            keyword,
+            biz_type,
+            search_id,
+            request_id,
+        } => {
+            api.search_onebox(
+                &keyword,
+                search_id.as_deref(),
+                &biz_type,
+                request_id.as_deref(),
+            )
+            .await
+        }
+        DiscoverAction::Filter { keyword, search_id } => {
+            api.search_filter(&keyword, &search_id).await
+        }
+        DiscoverAction::Board { user_id, num, page } => {
+            api.get_user_board(&user_id, num, page).await
+        }
+        DiscoverAction::Dqa { source } => api.get_dqa_recommend(&source).await,
+    }
+    .map_err(|err| api_err(&err))?;
+    ensure_success(&result)?;
+    Ok((result.data().clone(), json!({})))
+}
+
+fn simple_result(result: Result<Value, ApiError>) -> Result<(Value, Value), CtlError> {
+    let data = result.map_err(|err| api_err(&err))?;
+    Ok((data, json!({})))
+}
+
+fn load_session_cookies() -> Result<String, CtlError> {
+    let store = SessionStore::default_location();
+    let Some(saved) = store.load().map_err(store_err)? else {
+        return Err(
+            CtlError::new(ErrorKind::NotLoggedIn, "尚未登录：本地没有会话")
+                .with_hint("运行 xhsctl login 扫码登录"),
+        );
+    };
+    check_risk_guard()?;
+    Ok(saved.cookies)
+}
+
+async fn cmd_pgy(action: PgyAction) -> Result<(Value, Value), CtlError> {
+    let cookies = load_session_cookies()?;
+    let mut client = PgyClient::from_cookie_str(&cookies).map_err(|err| api_err(&err))?;
+    match action {
+        PgyAction::Categories => {
+            let raw = client
+                .get_all_categories()
+                .await
+                .map_err(|err| api_err(&err))?;
+            let categories = PgyClient::categories_from_response(&raw);
+            let list: Vec<Value> = categories
+                .iter()
+                .map(|category| json!({"name": category.name, "children": category.children}))
+                .collect();
+            let count = list.len();
+            Ok((json!({"items": list, "raw": raw}), json!({"count": count})))
+        }
+        PgyAction::Users {
+            page,
+            limit,
+            content_tag,
+        } => {
+            let tag = match content_tag {
+                Some(text) => Some(serde_json::from_str::<Value>(&text).map_err(|err| {
+                    CtlError::new(
+                        ErrorKind::Usage,
+                        format!("--content-tag 不是合法 JSON: {err}"),
+                    )
+                })?),
+                None => None,
+            };
+            if let Some(limit) = limit {
+                let limit = limit.clamp(1, MAX_ITEMS_LIMIT);
+                let items = client
+                    .get_some_user(limit, tag.as_ref())
+                    .await
+                    .map_err(|err| api_err(&err))?;
+                let count = items.len();
+                return Ok((
+                    json!({"items": items}),
+                    json!({"count": count, "limit": limit}),
+                ));
+            }
+            let (items, total) = client
+                .get_user_by_page(page, tag.as_ref())
+                .await
+                .map_err(|err| api_err(&err))?;
+            let count = items.len();
+            Ok((
+                json!({"items": items, "page": page, "total": total}),
+                json!({"count": count, "page": page}),
+            ))
+        }
+        PgyAction::User { user_id } => simple_result(client.get_user_detail(&user_id).await),
+        PgyAction::Fans { user_id } => simple_result(client.get_user_fans_detail(&user_id).await),
+        PgyAction::FansHistory { user_id } => {
+            simple_result(client.get_user_fans_history(&user_id).await)
+        }
+        PgyAction::Notes { user_id } => simple_result(client.get_user_notes_detail(&user_id).await),
+        PgyAction::SelfInfo => simple_result(client.get_self_info().await),
+    }
+}
+
+async fn cmd_qf(action: QfAction) -> Result<(Value, Value), CtlError> {
+    let cookies = load_session_cookies()?;
+    let client = QfClient::from_cookie_str(&cookies).map_err(|err| api_err(&err))?;
+    match action {
+        QfAction::Categories => {
+            let items = client
+                .get_all_categories()
+                .await
+                .map_err(|err| api_err(&err))?;
+            let count = items.len();
+            Ok((json!({"items": items}), json!({"count": count})))
+        }
+        QfAction::Users {
+            choice,
+            page,
+            limit,
+        } => {
+            let categories = client
+                .get_all_categories()
+                .await
+                .map_err(|err| api_err(&err))?;
+            if let Some(limit) = limit {
+                let limit = limit.clamp(1, MAX_ITEMS_LIMIT);
+                let items = client
+                    .get_some_user(&choice, &categories, limit)
+                    .await
+                    .map_err(|err| api_err(&err))?;
+                let count = items.len();
+                return Ok((
+                    json!({"items": items}),
+                    json!({"count": count, "limit": limit}),
+                ));
+            }
+            let (items, total) = client
+                .get_user_by_page(&choice, &categories, page)
+                .await
+                .map_err(|err| api_err(&err))?;
+            let count = items.len();
+            Ok((
+                json!({"items": items, "page": page, "total": total}),
+                json!({"count": count, "page": page}),
+            ))
+        }
+        QfAction::User { user_id } => simple_result(client.get_user_detail(&user_id).await),
+        QfAction::Cooperation { user_id } => {
+            simple_result(client.get_user_cooperation(&user_id).await)
+        }
+        QfAction::Shop { user_id } => simple_result(client.get_user_shop(&user_id).await),
+        QfAction::Item { user_id } => simple_result(client.get_user_item(&user_id).await),
+        QfAction::Fans { user_id } => simple_result(client.get_user_fans(&user_id).await),
+    }
+}
+
+async fn cmd_collect(action: CollectAction) -> Result<(Value, Value), CtlError> {
+    match action {
+        CollectAction::User {
+            url,
+            out,
+            limit,
+            with_media,
+        } => {
+            collect_user(
+                &url,
+                &out,
+                limit.unwrap_or(20).clamp(1, MAX_ITEMS_LIMIT),
+                with_media,
+            )
+            .await
+        }
+        CollectAction::Search {
+            keyword,
+            out,
+            limit,
+            with_media,
+        } => collect_search(&keyword, &out, limit.clamp(1, MAX_ITEMS_LIMIT), with_media).await,
+    }
+}
+
+async fn collect_user(
+    url: &str,
+    out: &str,
+    max: usize,
+    with_media: bool,
+) -> Result<(Value, Value), CtlError> {
+    let (user_id, _) = parse_note_url(url);
+    if user_id.is_empty() {
+        return Err(CtlError::new(ErrorKind::Usage, "无法从链接解析 user_id"));
+    }
+    let mut api = load_api()?;
+    let info = api
+        .get_user_info(&user_id)
+        .await
+        .map_err(|err| api_err(&err))?;
+    ensure_success(&info)?;
+    let nickname = info
+        .data()
+        .get("user")
+        .unwrap_or(info.data())
+        .get("nickname")
+        .or_else(|| info.data().get("nickname"))
+        .and_then(Value::as_str)
+        .unwrap_or("user")
+        .to_owned();
+    api.aggregate_limits.max_items = max;
+    let collected = api
+        .get_user_all_notes(url)
+        .await
+        .map_err(|err| api_err(&err))?;
+    if !collected.success {
+        return Err(CtlError::new(ErrorKind::Failure, collected.msg));
+    }
+    let truncated = collected.truncated;
+    let items: Vec<Value> = collected.items.into_iter().take(max).collect();
+    let root = Path::new(out);
+    let (rows, csv_path) = collect_items(
+        &mut api,
+        &items,
+        root,
+        with_media,
+        "notes.csv",
+        Some((&user_id, &nickname)),
+    )
+    .await?;
+    let count = rows.len();
+    Ok((
+        json!({
+            "kind": "user",
+            "user_id": user_id,
+            "user_name": nickname,
+            "out": root.display().to_string(),
+            "csv": csv_path.display().to_string(),
+            "items": rows,
+        }),
+        json!({"count": count, "truncated": truncated}),
+    ))
+}
+
+async fn collect_search(
+    keyword: &str,
+    out: &str,
+    max: usize,
+    with_media: bool,
+) -> Result<(Value, Value), CtlError> {
+    let params = SearchNoteParams::new(keyword);
+    let mut api = load_api()?;
+    let collected = api
+        .search_some_note(&params, max)
+        .await
+        .map_err(|err| api_err(&err))?;
+    if !collected.success {
+        return Err(CtlError::new(ErrorKind::Failure, collected.msg));
+    }
+    let truncated = collected.truncated;
+    let items = dedupe_note_items(&collected.items);
+    let root = Path::new(out);
+    let (rows, csv_path) =
+        collect_items(&mut api, &items, root, with_media, "notes.csv", None).await?;
+    let count = rows.len();
+    Ok((
+        json!({
+            "kind": "search",
+            "keyword": keyword,
+            "out": root.display().to_string(),
+            "csv": csv_path.display().to_string(),
+            "items": rows,
+        }),
+        json!({"count": count, "truncated": truncated}),
+    ))
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "采集单条笔记的落盘流程集中在一处便于核对输出结构"
+)]
+async fn collect_items(
+    api: &mut PcApi,
+    items: &[Value],
+    root: &Path,
+    with_media: bool,
+    csv_name: &str,
+    fallback: Option<(&str, &str)>,
+) -> Result<(Vec<Value>, PathBuf), CtlError> {
+    std::fs::create_dir_all(root)
+        .map_err(|err| CtlError::new(ErrorKind::Failure, format!("创建输出目录失败: {err}")))?;
+    let mut rows = Vec::new();
+    let mut limiter = api.rate_limiter.clone();
+    let budget = api.budget_store.clone();
+    for item in items {
+        let note_id = note_item_id(item);
+        let title = note_item_title(item);
+        let (mut user_id, mut user_name) = note_item_user(item);
+        if let Some((fallback_id, fallback_name)) = fallback {
+            if user_id.is_empty() {
+                user_id = fallback_id.to_owned();
+            }
+            if user_name.is_empty() {
+                user_name = fallback_name.to_owned();
+            }
+        }
+        let token = note_item_xsec_token(item);
+        let mut detail_value = Value::Null;
+        let mut detail_error: Option<String> = None;
+        if !note_id.is_empty() {
+            match api.get_note_info(&note_id, &token, "pc_search").await {
+                Ok(result) if result.success => detail_value = result.data().clone(),
+                Ok(result) => detail_error = Some(result.msg),
+                Err(err) => return Err(api_err(&err)),
+            }
+        }
+        let summary = extract_note_summary(&detail_value)
+            .or_else(|| extract_note_summary(&json!({"items": [item]})));
+        let (liked, collected_count, comment, share) = summary
+            .as_ref()
+            .map_or((0, 0, 0, 0), |s| (s.liked, s.collected, s.comment, s.share));
+        let user_dir = root.join(format!(
+            "{}_{}",
+            sanitize_segment(&user_name, "user", 40),
+            sanitize_segment(&user_id, "id", 40)
+        ));
+        let note_dir = user_dir.join(format!(
+            "{}_{}",
+            sanitize_segment(&title, "note", 60),
+            sanitize_segment(&note_id, "id", 40)
+        ));
+        std::fs::create_dir_all(&note_dir)
+            .map_err(|err| CtlError::new(ErrorKind::Failure, format!("创建笔记目录失败: {err}")))?;
+        let link = if note_id.is_empty() {
+            String::new()
+        } else if token.is_empty() {
+            format!("https://www.xiaohongshu.com/explore/{note_id}")
+        } else {
+            format!(
+                "https://www.xiaohongshu.com/explore/{note_id}?xsec_token={token}&xsec_source=pc_search"
+            )
+        };
+        let media_urls = extract_xhscdn_urls(&detail_value);
+        let mut media_saved: Vec<String> = Vec::new();
+        if with_media && !media_urls.is_empty() {
+            let media_dir = note_dir.join("media");
+            let media: Vec<String> = media_urls
+                .iter()
+                .map(|url| {
+                    if url.contains(".mp4") {
+                        url.clone()
+                    } else {
+                        no_water_img_url(url)
+                    }
+                })
+                .collect();
+            match download_media_to_dir_with(
+                &media,
+                &media_dir,
+                &DownloadLimits::default(),
+                &mut limiter,
+                budget.as_ref(),
+            )
+            .await
+            {
+                Ok(saved) => {
+                    media_saved = saved.iter().map(|p| p.display().to_string()).collect();
+                }
+                Err(err) => detail_error = Some(format!("媒体下载失败: {err}")),
+            }
+        }
+        let collected_at = now_ms();
+        let info = json!({
+            "collected_at": collected_at,
+            "note_id": note_id,
+            "title": title,
+            "user_id": user_id,
+            "user_name": user_name,
+            "link": link,
+            "item": item,
+            "detail": detail_value,
+            "detail_error": detail_error,
+            "media_urls": media_urls,
+            "media_saved": media_saved,
+        });
+        std::fs::write(
+            note_dir.join("info.json"),
+            serde_json::to_string_pretty(&info).unwrap_or_default(),
+        )
+        .map_err(|err| CtlError::new(ErrorKind::Failure, format!("写 info.json 失败: {err}")))?;
+        let desc = detail_value
+            .pointer("/items/0/note_card/desc")
+            .or_else(|| item.pointer("/note_card/desc"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let tags: Vec<String> = detail_value
+            .pointer("/items/0/note_card/tag_list")
+            .and_then(Value::as_array)
+            .map(|list| {
+                list.iter()
+                    .filter_map(|tag| tag.get("name").and_then(Value::as_str))
+                    .map(ToOwned::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let media_lines = if media_urls.is_empty() {
+            "- (无)".to_owned()
+        } else {
+            media_urls
+                .iter()
+                .map(|url| format!("- {url}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let detail_txt = format!(
+            "标题: {title}\n笔记ID: {note_id}\n作者: {user_name} ({user_id})\n链接: {link}\n采集时间: {collected_at}\n互动: 点赞 {liked} / 收藏 {collected_count} / 评论 {comment} / 分享 {share}\n话题: {}\n媒体:\n{media_lines}\n正文:\n{desc}\n",
+            tags.join(", ")
+        );
+        std::fs::write(note_dir.join("detail.txt"), detail_txt).map_err(|err| {
+            CtlError::new(ErrorKind::Failure, format!("写 detail.txt 失败: {err}"))
+        })?;
+        rows.push(json!({
+            "note_id": note_id,
+            "title": title,
+            "user_id": user_id,
+            "user_name": user_name,
+            "liked": liked,
+            "collected": collected_count,
+            "comment": comment,
+            "share": share,
+            "link": link,
+            "dir": note_dir.display().to_string(),
+        }));
+    }
+    let csv_path = root.join(csv_name);
+    let escape = |text: &str| format!("\"{}\"", text.replace('"', "\"\""));
+    let mut csv =
+        String::from("note_id,title,user_id,user_name,liked,collected,comment,share,link,dir\n");
+    for row in &rows {
+        let _ = writeln!(
+            csv,
+            "{},{},{},{},{},{},{},{},{},{}",
+            escape(row["note_id"].as_str().unwrap_or_default()),
+            escape(row["title"].as_str().unwrap_or_default()),
+            escape(row["user_id"].as_str().unwrap_or_default()),
+            escape(row["user_name"].as_str().unwrap_or_default()),
+            row["liked"].as_i64().unwrap_or(0),
+            row["collected"].as_i64().unwrap_or(0),
+            row["comment"].as_i64().unwrap_or(0),
+            row["share"].as_i64().unwrap_or(0),
+            escape(row["link"].as_str().unwrap_or_default()),
+            escape(row["dir"].as_str().unwrap_or_default()),
+        );
+    }
+    std::fs::write(&csv_path, csv)
+        .map_err(|err| CtlError::new(ErrorKind::Failure, format!("写 CSV 失败: {err}")))?;
+    Ok((rows, csv_path))
 }
 
 async fn cmd_download(url: &str, out: &str) -> Result<(Value, Value), CtlError> {

@@ -194,25 +194,83 @@ fn round1(value: f64) -> f64 {
     (value * 10.0).round() / 10.0
 }
 
-/// 选题调研聚合：条数、点赞分布（中位数 / P25 / P75 / 最大）与标题高频词。
+/// 标题词频停用词（过于泛化的片段，不参与选题关键词统计）。
+const STOP_WORDS: &[&str] = &[
+    "什么",
+    "怎么",
+    "如何",
+    "为什么",
+    "一个",
+    "这个",
+    "那个",
+    "我的",
+    "你的",
+    "可以",
+    "没有",
+    "不是",
+    "就是",
+    "还是",
+    "以及",
+    "或者",
+    "但是",
+    "因为",
+    "所以",
+    "我们",
+    "你们",
+    "他们",
+    "自己",
+    "真的",
+    "非常",
+    "超级",
+    "一下",
+    "这些",
+    "那些",
+    "今天",
+    "时候",
+    "知道",
+    "觉得",
+    "发现",
+    "分享",
+    "推荐",
+];
+
+fn count_stats(mut values: Vec<i64>) -> Value {
+    values.sort_unstable();
+    json!({
+        "median": round1(percentile(&values, 0.5)),
+        "p25": round1(percentile(&values, 0.25)),
+        "p75": round1(percentile(&values, 0.75)),
+        "max": values.last().copied().unwrap_or(0),
+    })
+}
+
+/// 选题调研聚合：条数、4 项互动分布（中位数 / P25 / P75 / 最大）与标题高频词（去停用词）。
 #[must_use]
 pub fn analyze_notes(items: &[Value]) -> Value {
     let mut likes: Vec<i64> = Vec::new();
+    let mut collects: Vec<i64> = Vec::new();
+    let mut comments: Vec<i64> = Vec::new();
+    let mut shares: Vec<i64> = Vec::new();
     let mut words: HashMap<String, usize> = HashMap::new();
     for item in items {
         let card = item.get("note_card").unwrap_or(item);
         let interact = card.get("interact_info").cloned().unwrap_or(Value::Null);
         likes.push(count_of(interact.get("liked_count")));
+        collects.push(count_of(interact.get("collected_count")));
+        comments.push(count_of(interact.get("comment_count")));
+        shares.push(count_of(interact.get("share_count")));
         let title = card
             .get("display_title")
             .or_else(|| card.get("title"))
             .and_then(Value::as_str)
             .unwrap_or_default();
         for token in tokenize_title(title) {
+            if STOP_WORDS.contains(&token.as_str()) {
+                continue;
+            }
             *words.entry(token).or_insert(0) += 1;
         }
     }
-    likes.sort_unstable();
     let mut word_pairs: Vec<(String, usize)> = words.into_iter().collect();
     word_pairs.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     word_pairs.truncate(20);
@@ -222,14 +280,105 @@ pub fn analyze_notes(items: &[Value]) -> Value {
         .collect();
     json!({
         "count": items.len(),
-        "liked": {
-            "median": round1(percentile(&likes, 0.5)),
-            "p25": round1(percentile(&likes, 0.25)),
-            "p75": round1(percentile(&likes, 0.75)),
-            "max": likes.last().copied().unwrap_or(0),
-        },
+        "liked": count_stats(likes),
+        "collected": count_stats(collects),
+        "comment": count_stats(comments),
+        "share": count_stats(shares),
         "top_words": top_words,
     })
+}
+
+/// 搜索 / 列表条目中的笔记 ID（兼容 `id` 与 `note_card.note_id`）。
+#[must_use]
+pub fn note_item_id(item: &Value) -> String {
+    let card = item.get("note_card").unwrap_or(item);
+    item.get("id")
+        .and_then(Value::as_str)
+        .or_else(|| card.get("note_id").and_then(Value::as_str))
+        .or_else(|| card.get("id").and_then(Value::as_str))
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// 搜索 / 列表条目中的标题。
+#[must_use]
+pub fn note_item_title(item: &Value) -> String {
+    let card = item.get("note_card").unwrap_or(item);
+    card.get("display_title")
+        .or_else(|| card.get("title"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// 搜索 / 列表条目中的 `(user_id, nickname)`。
+#[must_use]
+pub fn note_item_user(item: &Value) -> (String, String) {
+    let card = item.get("note_card").unwrap_or(item);
+    let user = card.get("user").unwrap_or(&Value::Null);
+    let user_id = user
+        .get("user_id")
+        .or_else(|| user.get("id"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let nickname = user
+        .get("nickname")
+        .or_else(|| user.get("name"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    (user_id, nickname)
+}
+
+/// 搜索 / 列表条目中的 `xsec_token`（顶层或 `note_card` 内）。
+#[must_use]
+pub fn note_item_xsec_token(item: &Value) -> String {
+    item.get("xsec_token")
+        .or_else(|| {
+            item.get("note_card")
+                .and_then(|card| card.get("xsec_token"))
+        })
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// 按 `note_id` 去重（保留第一次出现的条目；无 ID 的条目原样保留）。
+#[must_use]
+pub fn dedupe_note_items(items: &[Value]) -> Vec<Value> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let id = note_item_id(item);
+        if id.is_empty() || seen.insert(id) {
+            out.push(item.clone());
+        }
+    }
+    out
+}
+
+/// 把文本清洗为安全的路径片段（替换路径分隔符与控制字符、裁剪首尾点、限制字符数）。
+#[must_use]
+pub fn sanitize_segment(input: &str, fallback: &str, max_chars: usize) -> String {
+    let cleaned: String = input
+        .chars()
+        .map(|ch| {
+            if matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || ch.is_control()
+            {
+                '_'
+            } else {
+                ch
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.').trim();
+    let out: String = trimmed.chars().take(max_chars).collect();
+    if out.trim().is_empty() {
+        fallback.to_owned()
+    } else {
+        out
+    }
 }
 
 #[cfg(test)]
@@ -313,5 +462,43 @@ mod tests {
         let top = report["top_words"].as_array().expect("top_words");
         assert_eq!(top[0]["word"], "ai");
         assert_eq!(top[0]["count"], 2);
+        assert!(
+            !top.iter().any(|word| word["word"] == "推荐"),
+            "停用词不应进入 top_words"
+        );
+        assert_eq!(report["collected"]["median"], 0.0);
+        assert_eq!(report["comment"]["max"], 0);
+    }
+
+    #[test]
+    fn note_item_helpers_and_dedupe() {
+        let items = vec![
+            json!({"id": "n1", "note_card": {"display_title": "标题一", "user": {"user_id": "u1", "nickname": "作者"}, "xsec_token": "t1"}}),
+            json!({"id": "n1", "note_card": {"display_title": "重复"}}),
+            json!({"note_card": {"note_id": "n2", "title": "标题二", "user": {"id": "u2", "name": "B"}}, "xsec_token": "t2"}),
+            json!({"foo": "bar"}),
+        ];
+        assert_eq!(note_item_id(&items[0]), "n1");
+        assert_eq!(note_item_id(&items[2]), "n2");
+        assert_eq!(note_item_title(&items[0]), "标题一");
+        assert_eq!(
+            note_item_user(&items[0]),
+            ("u1".to_owned(), "作者".to_owned())
+        );
+        assert_eq!(note_item_user(&items[2]), ("u2".to_owned(), "B".to_owned()));
+        assert_eq!(note_item_xsec_token(&items[0]), "t1");
+        assert_eq!(note_item_xsec_token(&items[2]), "t2");
+        let deduped = dedupe_note_items(&items);
+        assert_eq!(deduped.len(), 3, "n1 重复去掉一条，无 ID 保留");
+        assert_eq!(note_item_title(&deduped[1]), "标题二");
+    }
+
+    #[test]
+    fn sanitize_path_segment() {
+        assert_eq!(sanitize_segment("a/b\\c:d", "x", 20), "a_b_c_d");
+        assert_eq!(sanitize_segment("  ..  ", "fallback", 20), "fallback");
+        assert_eq!(sanitize_segment("", "fallback", 20), "fallback");
+        assert_eq!(sanitize_segment("abcdefghij", "x", 4), "abcd");
+        assert_eq!(sanitize_segment("标题?*<>", "x", 20), "标题____");
     }
 }

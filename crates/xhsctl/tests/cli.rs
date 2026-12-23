@@ -573,3 +573,205 @@ fn db_backup_and_restore_require_yes() {
     assert_eq!(json["data"]["restored"], true);
     assert!(json["data"]["auto_backup"].is_string());
 }
+
+#[test]
+fn topic_library_crud_and_search() {
+    let home = temp_home();
+    let (code, json, _) = run(
+        &[
+            "--format",
+            "json",
+            "topic",
+            "add",
+            "咖啡探店",
+            "--conclusion",
+            "中位点赞 100",
+            "--plan-date",
+            "2026-12-31",
+        ],
+        &home,
+    );
+    assert_eq!(code, 0);
+    assert_eq!(json["data"]["added"], true);
+    let id = json["data"]["id"].as_i64().expect("id");
+
+    let (code, _, _) = run(
+        &[
+            "--format",
+            "json",
+            "topic",
+            "add",
+            "咖啡器具",
+            "--status",
+            "planned",
+        ],
+        &home,
+    );
+    assert_eq!(code, 0);
+
+    // 未知状态 → 用法错误
+    let (code, json, _) = run(
+        &["--format", "json", "topic", "add", "x", "--status", "bogus"],
+        &home,
+    );
+    assert_eq!(code, 2);
+    assert!(
+        json["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("状态")
+    );
+
+    // 本地检索 + 状态过滤
+    let (code, json, _) = run(
+        &["--format", "json", "topic", "list", "--keyword", "探店"],
+        &home,
+    );
+    assert_eq!(code, 0);
+    assert_eq!(json["data"]["items"].as_array().expect("items").len(), 1);
+    assert_eq!(json["data"]["items"][0]["keyword"], "咖啡探店");
+
+    let (code, json, _) = run(
+        &["--format", "json", "topic", "list", "--status", "planned"],
+        &home,
+    );
+    assert_eq!(code, 0);
+    assert_eq!(json["data"]["items"][0]["keyword"], "咖啡器具");
+
+    // 更新
+    let (code, json, _) = run(
+        &[
+            "--format",
+            "json",
+            "topic",
+            "update",
+            &id.to_string(),
+            "--status",
+            "drafted",
+            "--conclusion",
+            "改成测评角度",
+        ],
+        &home,
+    );
+    assert_eq!(code, 0);
+    assert_eq!(json["data"]["updated"], true);
+    let (_, json, _) = run(
+        &["--format", "json", "topic", "list", "--keyword", "探店"],
+        &home,
+    );
+    assert_eq!(json["data"]["items"][0]["status"], "drafted");
+    assert_eq!(json["data"]["items"][0]["conclusion"], "改成测评角度");
+
+    // 删除 + 删除不存在 → not-found(5)
+    let (code, json, _) = run(
+        &["--format", "json", "topic", "remove", &id.to_string()],
+        &home,
+    );
+    assert_eq!(code, 0);
+    assert_eq!(json["data"]["removed"], true);
+    let (code, _, _) = run(
+        &["--format", "json", "topic", "remove", &id.to_string()],
+        &home,
+    );
+    assert_eq!(code, 5);
+}
+
+#[test]
+fn benchmark_list_crud_and_filters() {
+    let home = temp_home();
+    let (code, json, _) = run(
+        &[
+            "--format",
+            "json",
+            "benchmark",
+            "add",
+            "https://www.xiaohongshu.com/user/profile/u-1",
+            "--name",
+            "对标A",
+            "--note",
+            "封面风格",
+            "--tags",
+            "美妆,测评",
+        ],
+        &home,
+    );
+    assert_eq!(code, 0);
+    assert_eq!(json["data"]["user_id"], "u-1");
+
+    let (code, _, _) = run(
+        &[
+            "--format",
+            "json",
+            "benchmark",
+            "add",
+            "u-2",
+            "--tags",
+            "咖啡",
+        ],
+        &home,
+    );
+    assert_eq!(code, 0);
+
+    let (code, json, _) = run(
+        &["--format", "json", "benchmark", "list", "--tag", "美妆"],
+        &home,
+    );
+    assert_eq!(code, 0);
+    let items = json["data"]["items"].as_array().expect("items");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["user_name"], "对标A");
+    assert_eq!(items[0]["note"], "封面风格");
+
+    let (code, json, _) = run(&["--format", "json", "benchmark", "remove", "u-2"], &home);
+    assert_eq!(code, 0);
+    assert_eq!(json["data"]["removed"], true);
+    let (code, _, _) = run(&["--format", "json", "benchmark", "remove", "u-2"], &home);
+    assert_eq!(code, 5);
+}
+
+#[test]
+fn new_read_commands_require_login_and_validate_usage() {
+    let home = temp_home();
+    for args in [
+        vec!["--format", "json", "discover", "trending"],
+        vec!["--format", "json", "discover", "channels"],
+        vec!["--format", "json", "pgy", "categories"],
+        vec!["--format", "json", "qf", "categories"],
+        vec!["--format", "json", "research", "咖啡"],
+        vec!["--format", "json", "collect", "search", "咖啡"],
+        vec![
+            "--format",
+            "json",
+            "search",
+            "咖啡",
+            "--note-time",
+            "2",
+            "--distance",
+            "1",
+        ],
+    ] {
+        let (code, json, _) = run(&args, &home);
+        assert_eq!(code, 3, "{args:?} 未登录应退出 3");
+        assert_eq!(json["error"]["kind"], "not-logged-in", "{args:?}");
+    }
+
+    // 用户列表模式互斥
+    let (code, json, _) = run(
+        &[
+            "--format",
+            "json",
+            "user",
+            "https://www.xiaohongshu.com/user/profile/u-1",
+            "--notes",
+            "--likes",
+        ],
+        &home,
+    );
+    assert_eq!(code, 2);
+    assert!(
+        json["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("只能选一个")
+    );
+}

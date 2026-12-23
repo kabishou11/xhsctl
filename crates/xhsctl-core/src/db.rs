@@ -3,7 +3,9 @@
 //! 表：
 //! - `notes`：追踪的笔记（标题 / 作者 / xsec_token）；
 //! - `note_metrics`：互动数据时间序列（点赞 / 收藏 / 评论 / 分享）；
-//! - `audit_log`：写操作与关键动作的审计记录。
+//! - `audit_log`：写操作与关键动作的审计记录；
+//! - `topics`：选题库 / 内容日历；
+//! - `benchmarks`：对标账号清单。
 
 use std::path::{Path, PathBuf};
 
@@ -62,6 +64,46 @@ pub struct AuditEntry {
     pub ok: bool,
     /// 结果详情（接口 msg / 错误信息）。
     pub detail: String,
+}
+
+/// 选题库条目（`topics` 表）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Topic {
+    /// 自增 ID。
+    pub id: i64,
+    /// 选题关键词。
+    pub keyword: String,
+    /// 调研结论 / 备注。
+    pub conclusion: String,
+    /// 关联笔记 ID（可选）。
+    pub note_id: String,
+    /// 关联笔记标题（可选）。
+    pub note_title: String,
+    /// 状态：`idea` / `planned` / `drafted` / `published` / `dropped`。
+    pub status: String,
+    /// 计划发布时间（`YYYY-MM-DD` 或空）。
+    pub plan_date: String,
+    /// 创建时间（毫秒）。
+    pub created_at: i64,
+    /// 更新时间（毫秒）。
+    pub updated_at: i64,
+}
+
+/// 对标账号条目（`benchmarks` 表）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Benchmark {
+    /// 对标账号 user_id。
+    pub user_id: String,
+    /// 昵称。
+    pub user_name: String,
+    /// 备注（为什么对标 / 关注点）。
+    pub note: String,
+    /// 标签（逗号分隔）。
+    pub tags: String,
+    /// 创建时间（毫秒）。
+    pub created_at: i64,
+    /// 更新时间（毫秒）。
+    pub updated_at: i64,
 }
 
 /// 指标库。
@@ -129,6 +171,25 @@ impl Db {
                 ok INTEGER NOT NULL,
                 detail TEXT NOT NULL DEFAULT '',
                 state TEXT NOT NULL DEFAULT ''
+            );
+            CREATE TABLE IF NOT EXISTS topics (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                keyword TEXT NOT NULL,
+                conclusion TEXT NOT NULL DEFAULT '',
+                note_id TEXT NOT NULL DEFAULT '',
+                note_title TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'idea',
+                plan_date TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS benchmarks (
+                user_id TEXT PRIMARY KEY,
+                user_name TEXT NOT NULL DEFAULT '',
+                note TEXT NOT NULL DEFAULT '',
+                tags TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
             );",
         )
         .map_err(|err| format!("初始化数据库失败: {err}"))?;
@@ -471,6 +532,234 @@ impl Db {
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(|err| format!("读取 audit_log 失败: {err}"))
     }
+
+    /// 新增一条选题，返回自增 ID。
+    ///
+    /// # Errors
+    /// SQL 失败。
+    #[allow(clippy::too_many_arguments, reason = "选题字段与表列一一对应")]
+    pub fn insert_topic(
+        &self,
+        keyword: &str,
+        conclusion: &str,
+        note_id: &str,
+        note_title: &str,
+        status: &str,
+        plan_date: &str,
+        ts: i64,
+    ) -> Result<i64, String> {
+        self.conn
+            .execute(
+                "INSERT INTO topics
+                   (keyword, conclusion, note_id, note_title, status, plan_date, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+                params![
+                    keyword,
+                    conclusion,
+                    note_id,
+                    note_title,
+                    status,
+                    plan_date,
+                    ts
+                ],
+            )
+            .map_err(|err| format!("写入 topics 失败: {err}"))?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// 查询选题（按更新时间倒序；`status` / `keyword` 为可选过滤）。
+    ///
+    /// # Errors
+    /// SQL 失败。
+    pub fn list_topics(
+        &self,
+        status: Option<&str>,
+        keyword: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<Topic>, String> {
+        use rusqlite::types::Value as SqlValue;
+        let mut sql = String::from(
+            "SELECT id, keyword, conclusion, note_id, note_title, status, plan_date, created_at, updated_at
+             FROM topics WHERE 1=1",
+        );
+        let mut values: Vec<SqlValue> = Vec::new();
+        if let Some(status) = status {
+            sql.push_str(" AND status = ?");
+            values.push(SqlValue::Text(status.to_owned()));
+        }
+        if let Some(keyword) = keyword {
+            sql.push_str(" AND keyword LIKE ?");
+            values.push(SqlValue::Text(format!("%{keyword}%")));
+        }
+        sql.push_str(" ORDER BY updated_at DESC, id DESC LIMIT ?");
+        values.push(SqlValue::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
+        let mut statement = self
+            .conn
+            .prepare(&sql)
+            .map_err(|err| format!("查询 topics 失败: {err}"))?;
+        let rows = statement
+            .query_map(rusqlite::params_from_iter(values), |row| {
+                Ok(Topic {
+                    id: row.get(0)?,
+                    keyword: row.get(1)?,
+                    conclusion: row.get(2)?,
+                    note_id: row.get(3)?,
+                    note_title: row.get(4)?,
+                    status: row.get(5)?,
+                    plan_date: row.get(6)?,
+                    created_at: row.get(7)?,
+                    updated_at: row.get(8)?,
+                })
+            })
+            .map_err(|err| format!("查询 topics 失败: {err}"))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|err| format!("读取 topics 失败: {err}"))
+    }
+
+    /// 更新一条选题（只更新给出的字段），返回是否命中。
+    ///
+    /// # Errors
+    /// SQL 失败。
+    #[allow(clippy::too_many_arguments, reason = "选题更新字段与表列一一对应")]
+    pub fn update_topic(
+        &self,
+        id: i64,
+        status: Option<&str>,
+        conclusion: Option<&str>,
+        plan_date: Option<&str>,
+        note_id: Option<&str>,
+        note_title: Option<&str>,
+        ts: i64,
+    ) -> Result<bool, String> {
+        let mut sets: Vec<&str> = Vec::new();
+        let mut values: Vec<rusqlite::types::Value> = Vec::new();
+        if let Some(status) = status {
+            sets.push("status = ?");
+            values.push(rusqlite::types::Value::Text(status.to_owned()));
+        }
+        if let Some(conclusion) = conclusion {
+            sets.push("conclusion = ?");
+            values.push(rusqlite::types::Value::Text(conclusion.to_owned()));
+        }
+        if let Some(plan_date) = plan_date {
+            sets.push("plan_date = ?");
+            values.push(rusqlite::types::Value::Text(plan_date.to_owned()));
+        }
+        if let Some(note_id) = note_id {
+            sets.push("note_id = ?");
+            values.push(rusqlite::types::Value::Text(note_id.to_owned()));
+        }
+        if let Some(note_title) = note_title {
+            sets.push("note_title = ?");
+            values.push(rusqlite::types::Value::Text(note_title.to_owned()));
+        }
+        if sets.is_empty() {
+            return Ok(false);
+        }
+        sets.push("updated_at = ?");
+        values.push(rusqlite::types::Value::Integer(ts));
+        values.push(rusqlite::types::Value::Integer(id));
+        let sql = format!("UPDATE topics SET {} WHERE id = ?", sets.join(", "));
+        let changed = self
+            .conn
+            .execute(&sql, rusqlite::params_from_iter(values))
+            .map_err(|err| format!("更新 topics 失败: {err}"))?;
+        Ok(changed > 0)
+    }
+
+    /// 删除一条选题，返回是否命中。
+    ///
+    /// # Errors
+    /// SQL 失败。
+    pub fn delete_topic(&self, id: i64) -> Result<bool, String> {
+        let changed = self
+            .conn
+            .execute("DELETE FROM topics WHERE id = ?1", params![id])
+            .map_err(|err| format!("删除 topics 失败: {err}"))?;
+        Ok(changed > 0)
+    }
+
+    /// 新增 / 更新对标账号（按 `user_id` 覆盖；空字段保留原值）。
+    ///
+    /// # Errors
+    /// SQL 失败。
+    pub fn upsert_benchmark(
+        &self,
+        user_id: &str,
+        user_name: &str,
+        note: &str,
+        tags: &str,
+        ts: i64,
+    ) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT INTO benchmarks (user_id, user_name, note, tags, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?5)
+                 ON CONFLICT(user_id) DO UPDATE SET
+                   user_name = CASE WHEN excluded.user_name <> '' THEN excluded.user_name ELSE benchmarks.user_name END,
+                   note = CASE WHEN excluded.note <> '' THEN excluded.note ELSE benchmarks.note END,
+                   tags = CASE WHEN excluded.tags <> '' THEN excluded.tags ELSE benchmarks.tags END,
+                   updated_at = excluded.updated_at",
+                params![user_id, user_name, note, tags, ts],
+            )
+            .map_err(|err| format!("写入 benchmarks 失败: {err}"))?;
+        Ok(())
+    }
+
+    /// 查询对标账号（按更新时间倒序；`tag` 为可选子串过滤）。
+    ///
+    /// # Errors
+    /// SQL 失败。
+    pub fn list_benchmarks(
+        &self,
+        tag: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<Benchmark>, String> {
+        use rusqlite::types::Value as SqlValue;
+        let mut sql = String::from(
+            "SELECT user_id, user_name, note, tags, created_at, updated_at FROM benchmarks WHERE 1=1",
+        );
+        let mut values: Vec<SqlValue> = Vec::new();
+        if let Some(tag) = tag {
+            sql.push_str(" AND tags LIKE ?");
+            values.push(SqlValue::Text(format!("%{tag}%")));
+        }
+        sql.push_str(" ORDER BY updated_at DESC LIMIT ?");
+        values.push(SqlValue::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
+        let mut statement = self
+            .conn
+            .prepare(&sql)
+            .map_err(|err| format!("查询 benchmarks 失败: {err}"))?;
+        let rows = statement
+            .query_map(rusqlite::params_from_iter(values), |row| {
+                Ok(Benchmark {
+                    user_id: row.get(0)?,
+                    user_name: row.get(1)?,
+                    note: row.get(2)?,
+                    tags: row.get(3)?,
+                    created_at: row.get(4)?,
+                    updated_at: row.get(5)?,
+                })
+            })
+            .map_err(|err| format!("查询 benchmarks 失败: {err}"))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|err| format!("读取 benchmarks 失败: {err}"))
+    }
+
+    /// 删除一个对标账号，返回是否命中。
+    ///
+    /// # Errors
+    /// SQL 失败。
+    pub fn delete_benchmark(&self, user_id: &str) -> Result<bool, String> {
+        let changed = self
+            .conn
+            .execute(
+                "DELETE FROM benchmarks WHERE user_id = ?1",
+                params![user_id],
+            )
+            .map_err(|err| format!("删除 benchmarks 失败: {err}"))?;
+        Ok(changed > 0)
+    }
 }
 
 #[cfg(test)]
@@ -628,5 +917,79 @@ mod tests {
             [],
         )
         .expect("写入新列");
+    }
+
+    #[test]
+    fn topics_crud_and_filter() {
+        let db = Db::open_in_memory().expect("内存库");
+        let id1 = db
+            .insert_topic(
+                "咖啡探店",
+                "中位点赞 100",
+                "n1",
+                "标题1",
+                "idea",
+                "2026-12-30",
+                10,
+            )
+            .expect("插入1");
+        let id2 = db
+            .insert_topic("咖啡器具", "", "", "", "planned", "", 20)
+            .expect("插入2");
+        let all = db.list_topics(None, None, 10).expect("list");
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].id, id2, "按更新时间倒序");
+        let by_status = db.list_topics(Some("idea"), None, 10).expect("status");
+        assert_eq!(by_status.len(), 1);
+        assert_eq!(by_status[0].keyword, "咖啡探店");
+        let by_kw = db.list_topics(None, Some("器具"), 10).expect("kw");
+        assert_eq!(by_kw.len(), 1);
+        assert!(
+            db.update_topic(
+                id1,
+                Some("drafted"),
+                Some("新结论"),
+                Some("2027-01-02"),
+                None,
+                None,
+                30
+            )
+            .expect("update")
+        );
+        assert!(
+            !db.update_topic(999, Some("idea"), None, None, None, None, 31)
+                .expect("miss")
+        );
+        let updated = db.list_topics(None, Some("探店"), 10).expect("list");
+        assert_eq!(updated[0].status, "drafted");
+        assert_eq!(updated[0].conclusion, "新结论");
+        assert_eq!(updated[0].plan_date, "2027-01-02");
+        assert!(db.delete_topic(id2).expect("delete"));
+        assert!(!db.delete_topic(id2).expect("delete again"));
+        assert_eq!(db.list_topics(None, None, 10).expect("list").len(), 1);
+    }
+
+    #[test]
+    fn benchmarks_upsert_and_filter() {
+        let db = Db::open_in_memory().expect("内存库");
+        db.upsert_benchmark("u1", "作者A", "对标文案", "美妆,测评", 10)
+            .expect("upsert");
+        db.upsert_benchmark("u2", "作者B", "", "咖啡", 20)
+            .expect("upsert2");
+        // 覆盖时保留空字段的原值
+        db.upsert_benchmark("u1", "", "更新备注", "", 30)
+            .expect("upsert3");
+        let all = db.list_benchmarks(None, 10).expect("list");
+        assert_eq!(all.len(), 2);
+        let u1 = all.iter().find(|b| b.user_id == "u1").expect("u1");
+        assert_eq!(u1.user_name, "作者A");
+        assert_eq!(u1.note, "更新备注");
+        assert_eq!(u1.tags, "美妆,测评");
+        assert_eq!(u1.created_at, 10);
+        assert_eq!(u1.updated_at, 30);
+        let by_tag = db.list_benchmarks(Some("美妆"), 10).expect("tag");
+        assert_eq!(by_tag.len(), 1);
+        assert!(db.delete_benchmark("u2").expect("delete"));
+        assert!(!db.delete_benchmark("u2").expect("miss"));
     }
 }

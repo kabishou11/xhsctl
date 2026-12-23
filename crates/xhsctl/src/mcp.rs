@@ -609,31 +609,101 @@ pub async fn serve_stdio() -> Result<(), CtlError> {
     Ok(())
 }
 
+/// 判断监听地址是否为回环地址（`localhost` / `127.*` / `::1`）。
+fn is_loopback_host(addr: &str) -> bool {
+    let host = if let Some(rest) = addr.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        addr.rsplit_once(':').map_or(addr, |(host, _)| host)
+    };
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
 /// 启动 Streamable HTTP MCP 服务（默认只绑回环地址，如 `127.0.0.1:8765`）。
 ///
 /// 路由：`POST/GET/DELETE /mcp`（rmcp `StreamableHttpService`，内存会话）。
+/// 非回环地址必须提供 `token`；提供后所有请求需带
+/// `Authorization: Bearer <token>`（或 `x-xhsctl-token: <token>`）。
 ///
 /// # Errors
-/// 绑定端口或服务异常。
-pub async fn serve_http(addr: &str) -> Result<(), CtlError> {
+/// 参数不合法、绑定端口或服务异常。
+pub async fn serve_http(addr: &str, token: Option<&str>) -> Result<(), CtlError> {
+    use axum::response::IntoResponse as _;
     use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
     use rmcp::transport::streamable_http_server::{
         StreamableHttpServerConfig, StreamableHttpService,
     };
 
+    let token = token.map(str::trim).filter(|value| !value.is_empty());
+    if !is_loopback_host(addr) && token.is_none() {
+        return Err(CtlError::new(
+            ErrorKind::Usage,
+            format!("HTTP MCP 监听非回环地址 {addr} 时必须提供 --token"),
+        )
+        .with_hint(
+            "加 --token <随机长串>，客户端用 Authorization: Bearer <token> 访问；或改绑 127.0.0.1:8765",
+        ));
+    }
     let service = StreamableHttpService::new(
         || Ok(XhsMcp::new()),
         Arc::new(LocalSessionManager::default()),
         StreamableHttpServerConfig::default().with_json_response(true),
     );
-    let app = axum::Router::new().route("/mcp", axum::routing::any_service(service));
+    let mut app = axum::Router::new().route("/mcp", axum::routing::any_service(service));
+    if let Some(expected) = token {
+        let expected = expected.to_owned();
+        app = app.layer(axum::middleware::from_fn(
+            move |request: axum::extract::Request, next: axum::middleware::Next| {
+                let expected = expected.clone();
+                async move {
+                    let provided = request
+                        .headers()
+                        .get(axum::http::header::AUTHORIZATION)
+                        .and_then(|value| value.to_str().ok())
+                        .and_then(|value| {
+                            value
+                                .strip_prefix("Bearer ")
+                                .or_else(|| value.strip_prefix("bearer "))
+                        })
+                        .or_else(|| {
+                            request
+                                .headers()
+                                .get("x-xhsctl-token")
+                                .and_then(|value| value.to_str().ok())
+                        });
+                    if provided.is_some_and(|provided| provided == expected) {
+                        next.run(request).await.into_response()
+                    } else {
+                        (
+                            axum::http::StatusCode::UNAUTHORIZED,
+                            axum::Json(json!({
+                                "error": "unauthorized",
+                                "hint": "需要 Authorization: Bearer <token>"
+                            })),
+                        )
+                            .into_response()
+                    }
+                }
+            },
+        ));
+    }
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .map_err(|err| CtlError::new(ErrorKind::Failure, format!("绑定 {addr} 失败: {err}")))?;
     let local = listener
         .local_addr()
         .map_err(|err| CtlError::new(ErrorKind::Failure, err.to_string()))?;
-    log(&format!("xhsctl MCP HTTP 服务监听 http://{local}/mcp"));
+    let auth_note = if token.is_some() {
+        "（已启用 Bearer token 校验）"
+    } else {
+        "（仅回环地址，无 token）"
+    };
+    log(&format!(
+        "xhsctl MCP HTTP 服务监听 http://{local}/mcp {auth_note}"
+    ));
     axum::serve(listener, app)
         .await
         .map_err(|err| CtlError::new(ErrorKind::Failure, format!("MCP HTTP 服务异常: {err}")))?;

@@ -25,6 +25,7 @@ use crate::session::now_ms;
 use crate::sign::ids::{generate_search_id, generate_search_request_id};
 use crate::sign::rap::{RapBody, RapInput, XRAP_SDK_VERSION, x_rap_param};
 use crate::sign::xs::WebSsk;
+use crate::store::BudgetStore;
 
 use super::fetch_dsl;
 use super::pc_auth::{AuthError, PcAuth};
@@ -369,6 +370,27 @@ pub fn search_note_body(params: &SearchNoteParams<'_>, timestamp_ms: u64) -> Val
     Value::Object(map)
 }
 
+/// 聚合翻页上限（防止大账号 / 爆款笔记一次拉爆每日预算）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AggregateLimits {
+    /// 单个聚合方法最多翻页数。
+    pub max_pages: usize,
+    /// 单个聚合方法最多返回条数。
+    pub max_items: usize,
+}
+
+impl Default for AggregateLimits {
+    fn default() -> Self {
+        Self {
+            max_pages: 30,
+            max_items: 500,
+        }
+    }
+}
+
+/// CLI / MCP 对外 `--limit` 的硬上限（聚合条数硬顶）。
+pub const MAX_ITEMS_LIMIT: usize = 500;
+
 /// PC 业务接口客户端。
 pub struct PcApi {
     /// 鉴权对象（Cookie、设备档案、`user_id`）。
@@ -381,6 +403,10 @@ pub struct PcApi {
     pub rate_limiter: RateLimiter,
     /// 重试策略（429/5xx 退避最多 3 次）。
     pub retry_policy: RetryPolicy,
+    /// 日预算持久化（`None` 表示不落盘，测试默认如此）。
+    pub budget_store: Option<BudgetStore>,
+    /// 聚合翻页上限。
+    pub aggregate_limits: AggregateLimits,
 }
 
 impl PcApi {
@@ -397,6 +423,8 @@ impl PcApi {
             http,
             rate_limiter: RateLimiter::new(RateLimitConfig::default()),
             retry_policy: RetryPolicy::default(),
+            budget_store: None,
+            aggregate_limits: AggregateLimits::default(),
         })
     }
 
@@ -412,6 +440,36 @@ impl PcApi {
     pub fn with_rate_limit(mut self, config: RateLimitConfig) -> Self {
         self.rate_limiter = RateLimiter::new(config);
         self
+    }
+
+    /// 启用日预算跨进程持久化（启动时恢复已用次数，每次扣令牌后写回）。
+    #[must_use]
+    pub fn with_budget_store(mut self, store: BudgetStore) -> Self {
+        store.restore_into(&mut self.rate_limiter);
+        self.budget_store = Some(store);
+        self
+    }
+
+    /// 覆盖聚合翻页上限。
+    #[must_use]
+    pub fn with_aggregate_limits(mut self, limits: AggregateLimits) -> Self {
+        self.aggregate_limits = limits;
+        self
+    }
+
+    /// 获取一个限流令牌并把 `(day, used)` 写回预算文件。
+    ///
+    /// # Errors
+    /// 预算耗尽或限流失败。
+    pub(crate) async fn acquire_token(&mut self) -> Result<(), ApiError> {
+        self.rate_limiter
+            .acquire()
+            .await
+            .map_err(|err| ApiError::RateLimited(err.to_string()))?;
+        if let Some(store) = &self.budget_store {
+            store.persist(&self.rate_limiter);
+        }
+        Ok(())
     }
 
     /// `bootstrap`：调 `user/me` 取 `user_id` 并写入 `auth`（§4.1）。
@@ -647,10 +705,7 @@ impl PcApi {
         let ordered =
             ordered_wire_headers(&headers, &order, &wire_cookie, ACCEPT_ENCODING, true, &[])?;
         // 11) 限流 + 发送
-        self.rate_limiter
-            .acquire()
-            .await
-            .map_err(|err| ApiError::RateLimited(err.to_string()))?;
+        self.acquire_token().await?;
         let request = WireRequest {
             method: method.to_ascii_uppercase(),
             url: target,
@@ -678,6 +733,8 @@ pub struct Collected {
     pub msg: String,
     /// 累计条目。
     pub items: Vec<Value>,
+    /// 是否因翻页 / 条数上限提前截断（还有更多数据未拉取）。
+    pub truncated: bool,
 }
 
 /// Python `urlencode` 语义的查询串（`quote_plus`：空格 → `+`，非 ASCII 按 UTF-8 编码）。
@@ -690,6 +747,7 @@ fn query(pairs: &[(&str, String)]) -> String {
 }
 
 /// `_captured_json_body`：要求 mapping 且含全部必填键，原样返回（保留调用方键序）。
+#[allow(dead_code, reason = "写门：仅库内保留（单测覆盖），CLI / MCP 不暴露")]
 fn captured_json_body<'a>(
     data: &'a Value,
     required: &[&str],
@@ -907,12 +965,21 @@ impl PcApi {
         category: &str,
         require_num: usize,
     ) -> Result<Collected, ApiError> {
+        let limits = self.aggregate_limits;
+        let requested = require_num;
+        let require_num = requested.min(limits.max_items);
+        let mut truncated = require_num < requested;
+        let mut pages = 0usize;
         let mut cursor_score = Value::String(String::new());
         let mut refresh_type = 1i64;
         let mut note_index = 0i64;
         let mut items: Vec<Value> = Vec::new();
-        let mut msg;
+        let mut msg = String::new();
         loop {
+            if pages >= limits.max_pages {
+                truncated = true;
+                break;
+            }
             let params = HomefeedParams {
                 category,
                 cursor_score: &cursor_score,
@@ -928,8 +995,10 @@ impl PcApi {
                     success: false,
                     msg,
                     items,
+                    truncated,
                 });
             }
+            pages += 1;
             let Some(data) = result.json.get("data") else {
                 break;
             };
@@ -943,7 +1012,7 @@ impl PcApi {
                 .unwrap_or_else(|| Value::String(String::new()));
             refresh_type = 3;
             note_index += 20;
-            if items.len() > require_num {
+            if items.len() >= require_num {
                 break;
             }
         }
@@ -954,6 +1023,7 @@ impl PcApi {
             success: true,
             msg,
             items,
+            truncated,
         })
     }
 
@@ -1072,10 +1142,17 @@ impl PcApi {
         xsec_source: &str,
         kind: UserNotesKind,
     ) -> Result<Collected, ApiError> {
+        let limits = self.aggregate_limits;
+        let mut truncated = false;
+        let mut pages = 0usize;
         let mut cursor = String::new();
         let mut items: Vec<Value> = Vec::new();
-        let mut msg;
+        let mut msg = String::new();
         loop {
+            if pages >= limits.max_pages {
+                truncated = true;
+                break;
+            }
             let result = match kind {
                 UserNotesKind::Posted => {
                     self.get_user_note_info(user_id, &cursor, xsec_token, xsec_source)
@@ -1096,8 +1173,10 @@ impl PcApi {
                     success: false,
                     msg,
                     items,
+                    truncated,
                 });
             }
+            pages += 1;
             let Some(data) = result.json.get("data") else {
                 break;
             };
@@ -1111,6 +1190,11 @@ impl PcApi {
             };
             cursor = value_to_string(next_cursor);
             items.extend(notes);
+            if items.len() >= limits.max_items {
+                items.truncate(limits.max_items);
+                truncated = true;
+                break;
+            }
             if items.is_empty() || !data["has_more"].as_bool().unwrap_or(false) {
                 break;
             }
@@ -1119,6 +1203,7 @@ impl PcApi {
             success: true,
             msg,
             items,
+            truncated,
         })
     }
 
@@ -1228,9 +1313,15 @@ impl PcApi {
 
     /// §4.18 `report_note_metrics`：POST `/api/sns/web/v1/note/metrics_report`（风格 B）。
     ///
+    /// 写操作（上报浏览埋点）：仅库内保留，CLI / MCP 不暴露。
+    ///
     /// # Errors
     /// 缺必填键或传输失败。
-    pub async fn report_note_metrics(&mut self, data: &Value) -> Result<ApiResult, ApiError> {
+    #[allow(dead_code, reason = "写门：仅库内保留，CLI / MCP 不暴露")]
+    pub(crate) async fn report_note_metrics(
+        &mut self,
+        data: &Value,
+    ) -> Result<ApiResult, ApiError> {
         const REQUIRED: &[&str] = &[
             "note_id",
             "note_type",
@@ -1255,9 +1346,12 @@ impl PcApi {
 
     /// §4.19 `report_history_web`：POST `/api/sns/v1/history/report_web`（`content-type: application/json`）。
     ///
+    /// 写操作（上报浏览历史）：仅库内保留，CLI / MCP 不暴露。
+    ///
     /// # Errors
     /// 缺必填键或传输失败。
-    pub async fn report_history_web(&mut self, data: &Value) -> Result<ApiResult, ApiError> {
+    #[allow(dead_code, reason = "写门：仅库内保留，CLI / MCP 不暴露")]
+    pub(crate) async fn report_history_web(&mut self, data: &Value) -> Result<ApiResult, ApiError> {
         const REQUIRED: &[&str] = &["events", "extra_map"];
         let body = captured_json_body(data, REQUIRED, "report_history_web")?;
         let response = self
@@ -1445,9 +1539,12 @@ impl PcApi {
 
     /// §4.30 `sync_search_history`：POST `{so}/api/sns/web/search/history/sync`（回写 Cookie）。
     ///
+    /// 写操作（同步搜索历史）：仅库内保留，CLI / MCP 不暴露。
+    ///
     /// # Errors
     /// 见 [`ApiError`]。
-    pub async fn sync_search_history(
+    #[allow(dead_code, reason = "写门：仅库内保留，CLI / MCP 不暴露")]
+    pub(crate) async fn sync_search_history(
         &mut self,
         query_text: &str,
         client_time: Option<i64>,
@@ -1469,9 +1566,12 @@ impl PcApi {
 
     /// §4.31 `sync_search_history_captured`：同接口的捕获体（`ops` 原样传入）。
     ///
+    /// 写操作：仅库内保留，CLI / MCP 不暴露。
+    ///
     /// # Errors
     /// `ops` 不是数组或传输失败。
-    pub async fn sync_search_history_captured(
+    #[allow(dead_code, reason = "写门：仅库内保留，CLI / MCP 不暴露")]
+    pub(crate) async fn sync_search_history_captured(
         &mut self,
         client_time: i64,
         ops: &Value,
@@ -1587,10 +1687,19 @@ impl PcApi {
         query_text: &str,
         require_num: usize,
     ) -> Result<Collected, ApiError> {
+        let limits = self.aggregate_limits;
+        let requested = require_num;
+        let require_num = requested.min(limits.max_items);
+        let mut truncated = require_num < requested;
+        let mut pages = 0usize;
         let mut page = 1i64;
         let mut users: Vec<Value> = Vec::new();
-        let mut msg;
+        let mut msg = String::new();
         loop {
+            if pages >= limits.max_pages {
+                truncated = true;
+                break;
+            }
             let result = self.search_user(query_text, page).await?;
             msg = result.msg;
             if !result.success {
@@ -1598,8 +1707,10 @@ impl PcApi {
                     success: false,
                     msg,
                     items: users,
+                    truncated,
                 });
             }
+            pages += 1;
             let Some(data) = result.json.get("data") else {
                 break;
             };
@@ -1619,6 +1730,7 @@ impl PcApi {
             success: true,
             msg,
             items: users,
+            truncated,
         })
     }
 
@@ -1631,12 +1743,21 @@ impl PcApi {
         params: &SearchNoteParams<'_>,
         require_num: usize,
     ) -> Result<Collected, ApiError> {
+        let limits = self.aggregate_limits;
+        let requested = require_num;
+        let require_num = requested.min(limits.max_items);
+        let mut truncated = require_num < requested;
+        let mut pages = 0usize;
         let now = u64::try_from(now_ms()).unwrap_or(0);
         let search_id = generate_search_id(now, random_search_part());
         let mut page = 1i64;
         let mut items: Vec<Value> = Vec::new();
-        let mut msg;
+        let mut msg = String::new();
         loop {
+            if pages >= limits.max_pages {
+                truncated = true;
+                break;
+            }
             let page_params = SearchNoteParams {
                 query: params.query,
                 page,
@@ -1655,8 +1776,10 @@ impl PcApi {
                     success: false,
                     msg,
                     items,
+                    truncated,
                 });
             }
+            pages += 1;
             let Some(data) = result.json.get("data") else {
                 break;
             };
@@ -1676,6 +1799,7 @@ impl PcApi {
             success: true,
             msg,
             items,
+            truncated,
         })
     }
 
@@ -1713,10 +1837,17 @@ impl PcApi {
         note_id: &str,
         xsec_token: &str,
     ) -> Result<Collected, ApiError> {
+        let limits = self.aggregate_limits;
+        let mut truncated = false;
+        let mut pages = 0usize;
         let mut cursor = String::new();
         let mut items: Vec<Value> = Vec::new();
-        let mut msg;
+        let mut msg = String::new();
         loop {
+            if pages >= limits.max_pages {
+                truncated = true;
+                break;
+            }
             let result = self
                 .get_note_out_comment(note_id, &cursor, xsec_token)
                 .await?;
@@ -1726,8 +1857,10 @@ impl PcApi {
                     success: false,
                     msg,
                     items,
+                    truncated,
                 });
             }
+            pages += 1;
             let Some(data) = result.json.get("data") else {
                 break;
             };
@@ -1745,6 +1878,11 @@ impl PcApi {
             };
             cursor = value_to_string(next_cursor);
             items.extend(comments);
+            if items.len() >= limits.max_items {
+                items.truncate(limits.max_items);
+                truncated = true;
+                break;
+            }
             if items.is_empty() || !has_more {
                 break;
             }
@@ -1753,6 +1891,7 @@ impl PcApi {
             success: true,
             msg,
             items,
+            truncated,
         })
     }
 
@@ -1784,6 +1923,8 @@ impl PcApi {
 
     /// §4.42 `get_note_all_inner_comment`：原地把二级评论补进 `comment["sub_comments"]`。
     ///
+    /// 单条评论最多翻 `aggregate_limits.max_pages` 页（超出即停）。
+    ///
     /// # Errors
     /// `comment` 缺 `id`/`note_id` 或传输失败。
     pub async fn get_note_all_inner_comment(
@@ -1791,13 +1932,33 @@ impl PcApi {
         comment: &mut Value,
         xsec_token: &str,
     ) -> Result<(), ApiError> {
+        let mut pages_left = self.aggregate_limits.max_pages;
+        let _truncated = self
+            .fetch_inner_comments(comment, xsec_token, &mut pages_left)
+            .await?;
+        Ok(())
+    }
+
+    /// 拉取一条一级评论的全部二级评论；返回是否因页数上限被截断。
+    async fn fetch_inner_comments(
+        &mut self,
+        comment: &mut Value,
+        xsec_token: &str,
+        pages_left: &mut usize,
+    ) -> Result<bool, ApiError> {
         if comment["sub_comment_has_more"].as_bool() != Some(true) {
-            return Ok(());
+            return Ok(false);
         }
         let note_id = comment["note_id"].as_str().unwrap_or_default().to_owned();
         let root_id = comment["id"].as_str().unwrap_or_default().to_owned();
         let mut cursor = value_to_string(&comment["sub_comment_cursor"]);
+        let mut truncated = false;
         loop {
+            if *pages_left == 0 {
+                truncated = true;
+                break;
+            }
+            *pages_left -= 1;
             let result = self
                 .get_note_inner_comment(&note_id, &root_id, &cursor, xsec_token)
                 .await?;
@@ -1824,10 +1985,13 @@ impl PcApi {
                 break;
             }
         }
-        Ok(())
+        Ok(truncated)
     }
 
     /// §4.43 `get_note_all_comment`：一级评论 + 每条的子评论（原地补 `sub_comments`）。
+    ///
+    /// 受 `aggregate_limits` 约束：一级评论条数 ≤ `max_items`，全部二级评论翻页请求
+    /// 合计 ≤ `max_pages`（防止爆款笔记产生数百次请求）。
     ///
     /// # Errors
     /// 见 [`ApiError`]。
@@ -1836,18 +2000,41 @@ impl PcApi {
         note_id: &str,
         xsec_token: &str,
     ) -> Result<Collected, ApiError> {
+        let limits = self.aggregate_limits;
         let out = self.get_note_all_out_comment(note_id, xsec_token).await?;
         if !out.success {
             return Ok(out);
         }
-        let mut items = out.items;
+        let Collected {
+            success,
+            msg,
+            mut items,
+            mut truncated,
+        } = out;
+        if items.len() > limits.max_items {
+            items.truncate(limits.max_items);
+            truncated = true;
+        }
+        let mut inner_pages_left = limits.max_pages;
         for comment in &mut items {
-            self.get_note_all_inner_comment(comment, xsec_token).await?;
+            if inner_pages_left == 0 {
+                if comment["sub_comment_has_more"].as_bool() == Some(true) {
+                    truncated = true;
+                }
+                continue;
+            }
+            if self
+                .fetch_inner_comments(comment, xsec_token, &mut inner_pages_left)
+                .await?
+            {
+                truncated = true;
+            }
         }
         Ok(Collected {
-            success: out.success,
-            msg: out.msg,
+            success,
+            msg,
             items,
+            truncated,
         })
     }
 
@@ -1921,10 +2108,17 @@ impl PcApi {
     }
 
     async fn collect_you_list(&mut self, path: &str) -> Result<Collected, ApiError> {
+        let limits = self.aggregate_limits;
+        let mut truncated = false;
+        let mut pages = 0usize;
         let mut cursor = String::new();
         let mut items: Vec<Value> = Vec::new();
-        let mut msg;
+        let mut msg = String::new();
         loop {
+            if pages >= limits.max_pages {
+                truncated = true;
+                break;
+            }
             let result = self.you_list(path, &cursor).await?;
             msg = result.msg;
             if !result.success {
@@ -1932,8 +2126,10 @@ impl PcApi {
                     success: false,
                     msg,
                     items,
+                    truncated,
                 });
             }
+            pages += 1;
             let Some(data) = result.json.get("data") else {
                 break;
             };
@@ -1947,6 +2143,11 @@ impl PcApi {
             };
             cursor = value_to_string(next_cursor);
             items.extend(batch);
+            if items.len() >= limits.max_items {
+                items.truncate(limits.max_items);
+                truncated = true;
+                break;
+            }
             if !data["has_more"].as_bool().unwrap_or(false) {
                 break;
             }
@@ -1955,6 +2156,7 @@ impl PcApi {
             success: true,
             msg,
             items,
+            truncated,
         })
     }
 }
@@ -2096,12 +2298,12 @@ pub async fn fetch_note_video_url(note_id: &str) -> Result<String, ApiError> {
         .ok_or_else(|| ApiError::Api("og:video meta not found in note page".to_owned()))
 }
 
-fn random_unit() -> f64 {
+pub(crate) fn random_unit() -> f64 {
     f64::from(random_u32()) / 4_294_967_296.0
 }
 
 /// 把 461 / 471 响应转成带诊断信息的 [`ApiError::RiskVerify`]。
-fn risk_verify_error(status: u16, response: &WireResponse) -> ApiError {
+pub(crate) fn risk_verify_error(status: u16, response: &WireResponse) -> ApiError {
     let header = |name: &str| response.header(name).map(ToOwned::to_owned);
     let body: String = String::from_utf8_lossy(&response.body)
         .chars()

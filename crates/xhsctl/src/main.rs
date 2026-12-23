@@ -15,18 +15,19 @@ use serde_json::{Value, json};
 
 use xhsctl_core::api::{
     ApiError, ApiResult, AuthError, CreatorApi, CreatorLoginClient, CreatorLoginError,
-    CreatorProfile, LiveApi, PcApi, PcAuth, PcAuthInput, PcLoginClient, PostNoteInput,
-    SearchNoteParams, no_water_img_url, parse_note_url,
+    CreatorProfile, LiveApi, MAX_ITEMS_LIMIT, PcApi, PcAuth, PcAuthInput, PcLoginClient,
+    PostNoteInput, SearchNoteParams, no_water_img_url, parse_note_url,
 };
 use xhsctl_core::db::{Db, MetricPoint, TrackedNote};
-use xhsctl_core::download::download_media_to_dir;
+use xhsctl_core::download::{DownloadLimits, download_media_to_dir_with};
 use xhsctl_core::error::{CtlError, ErrorKind};
 use xhsctl_core::http::HostCookieStore;
 use xhsctl_core::http::cookies::cookie_header;
 use xhsctl_core::model::{analyze_notes, extract_note_summary, extract_xhscdn_urls};
 use xhsctl_core::session::now_ms;
 use xhsctl_core::store::{
-    CreatorSessionStore, RiskState, RiskStore, SavedCreatorSession, SavedSession, SessionStore,
+    BudgetStore, CreatorSessionStore, RiskState, RiskStore, SavedCreatorSession, SavedSession,
+    SessionStore,
 };
 use xhsctl_core::vm::WebsectigaVm;
 
@@ -212,6 +213,23 @@ enum RiskAction {
     Clear,
 }
 
+/// 审计日志子命令（只读）。
+#[derive(Subcommand)]
+enum AuditAction {
+    /// 查看本地审计记录（最新在前）
+    List {
+        /// 最多返回条数（默认 50，上限 500）
+        #[arg(long)]
+        limit: Option<usize>,
+        /// 只看某个动作（如 creator_publish / im_send）
+        #[arg(long)]
+        action: Option<String>,
+        /// 最近 N 天（0 表示不限时间）
+        #[arg(long, default_value_t = 30)]
+        days: i64,
+    },
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// 扫描二维码登录并保存会话
@@ -242,13 +260,16 @@ enum Command {
         #[arg(long)]
         users: bool,
     },
-    /// 笔记详情（--comments 拉全部评论）
+    /// 笔记详情（--comments 拉评论，可配合 --limit）
     Note {
         /// 笔记链接（含 xsec_token）
         url: String,
-        /// 拉取全部评论（一级 + 二级）
+        /// 拉取评论（一级 + 二级）
         #[arg(long)]
         comments: bool,
+        /// 评论最多返回条数（默认 100，上限 500）
+        #[arg(long)]
+        limit: Option<usize>,
     },
     /// 用户信息（--notes 拉全部笔记）
     User {
@@ -274,6 +295,9 @@ enum Command {
         /// 用 Streamable HTTP 监听（如 127.0.0.1:8765）；缺省 stdio
         #[arg(long)]
         http: Option<String>,
+        /// HTTP 模式的访问令牌（Authorization: Bearer <token>；非回环地址必填）
+        #[arg(long)]
+        token: Option<String>,
         #[command(subcommand)]
         action: Option<McpAction>,
     },
@@ -308,6 +332,11 @@ enum Command {
     Risk {
         #[command(subcommand)]
         action: RiskAction,
+    },
+    /// 审计日志（本地写操作记录）
+    Audit {
+        #[command(subcommand)]
+        action: AuditAction,
     },
     /// 直播域读接口
     Live {
@@ -353,9 +382,14 @@ fn main() {
         }
     };
     // MCP 服务：stdout 是协议通道，日志只走 stderr
-    if let Command::Mcp { http, action: None } = &cli.command {
+    if let Command::Mcp {
+        http,
+        token,
+        action: None,
+    } = &cli.command
+    {
         let outcome = match http {
-            Some(addr) => runtime.block_on(mcp::serve_http(addr)),
+            Some(addr) => runtime.block_on(mcp::serve_http(addr, token.as_deref())),
             None => runtime.block_on(mcp::serve_stdio()),
         };
         if let Err(err) = outcome {
@@ -465,6 +499,7 @@ async fn run(cli: Cli) -> Result<(Value, Value), CtlError> {
             SessionStore::default_location()
                 .clear()
                 .map_err(store_err)?;
+            write_audit("session_logout", "pc", "{}", "success", "session cleared")?;
             Ok((json!({"cleared": true}), json!({})))
         }
         Command::Status => cmd_status(),
@@ -482,7 +517,11 @@ async fn run(cli: Cli) -> Result<(Value, Value), CtlError> {
             limit,
             users,
         } => cmd_search(&query, page, sort, note_type, limit, users).await,
-        Command::Note { url, comments } => cmd_note(&url, comments).await,
+        Command::Note {
+            url,
+            comments,
+            limit,
+        } => cmd_note(&url, comments, limit).await,
         Command::User { url, notes } => cmd_user(&url, notes).await,
         Command::Feed { category, limit } => cmd_feed(&category, limit).await,
         Command::Doctor => cmd_doctor(),
@@ -502,12 +541,85 @@ async fn run(cli: Cli) -> Result<(Value, Value), CtlError> {
         Command::Creator { action } => cmd_creator(action).await,
         Command::Live { action } => cmd_live(action).await,
         Command::Risk { action } => cmd_risk(&action),
+        Command::Audit { action } => cmd_audit(&action),
         Command::Im { action } => cmd_im(action).await,
     }
 }
 
 fn store_err(message: String) -> CtlError {
     CtlError::new(ErrorKind::Failure, message)
+}
+
+/// 写一条审计记录；失败时打印警告并返回错误（写操作会因此以非零退出）。
+fn write_audit(
+    action: &str,
+    target: &str,
+    args: &str,
+    state: &str,
+    detail: &str,
+) -> Result<(), CtlError> {
+    let db = Db::open_default().map_err(|err| {
+        let message = format!("写入审计失败（{action}/{state}）: {err}");
+        eprintln!("警告: {message}");
+        CtlError::new(ErrorKind::Failure, message)
+    })?;
+    db.log_audit_state(now_ms(), action, target, args, state, detail)
+        .map_err(|err| {
+            eprintln!("警告: {err}");
+            CtlError::new(ErrorKind::Failure, err)
+        })
+}
+
+/// 写操作响应是否成功：优先看 `success` 布尔，其次看 `code == 0`，都没有时按成功处理。
+fn response_ok(value: &Value) -> bool {
+    if let Some(flag) = value.get("success").and_then(Value::as_bool) {
+        return flag;
+    }
+    match value.get("code") {
+        Some(Value::Number(code)) => code.as_i64() == Some(0),
+        _ => true,
+    }
+}
+
+fn cmd_audit(action: &AuditAction) -> Result<(Value, Value), CtlError> {
+    match action {
+        AuditAction::List {
+            limit,
+            action,
+            days,
+        } => {
+            let db = Db::open_default().map_err(db_err)?;
+            let limit = limit.unwrap_or(50).clamp(1, MAX_ITEMS_LIMIT);
+            let since = if *days > 0 {
+                Some(now_ms() - days * 86_400_000)
+            } else {
+                None
+            };
+            let entries = db
+                .audit_query(since, action.as_deref(), None, limit)
+                .map_err(db_err)?;
+            let items: Vec<Value> = entries
+                .iter()
+                .map(|entry| {
+                    json!({
+                        "id": entry.id,
+                        "ts": entry.ts,
+                        "action": entry.action,
+                        "target": entry.target,
+                        "args": entry.args,
+                        "state": entry.state,
+                        "ok": entry.ok,
+                        "detail": entry.detail,
+                    })
+                })
+                .collect();
+            let count = items.len();
+            Ok((
+                json!({"items": items}),
+                json!({"count": count, "limit": limit}),
+            ))
+        }
+    }
 }
 
 fn auth_kind(err: &AuthError) -> ErrorKind {
@@ -565,7 +677,9 @@ pub(crate) fn load_api() -> Result<PcApi, CtlError> {
     if !saved.user_id.is_empty() {
         let _ = auth.set_user_id(&saved.user_id);
     }
-    let mut api = PcApi::new(auth).map_err(|err| api_err(&err))?;
+    let mut api = PcApi::new(auth)
+        .map_err(|err| api_err(&err))?
+        .with_budget_store(BudgetStore::default_location());
     if risk.rate_halved {
         api.rate_limiter.halve();
     }
@@ -640,8 +754,16 @@ fn cmd_risk(action: &RiskAction) -> Result<(Value, Value), CtlError> {
         }
         RiskAction::Clear => {
             let mut state = store.load().map_err(store_err)?.unwrap_or_default();
+            let previous_status = state.status;
             state.recover(now_ms());
             store.save(&state).map_err(store_err)?;
+            write_audit(
+                "risk_clear",
+                "risk",
+                &json!({"previous_status": previous_status}).to_string(),
+                "success",
+                "人工验证完成，解除暂停并启用限流减半",
+            )?;
             Ok((
                 json!({
                     "cleared": true,
@@ -830,6 +952,29 @@ fn cmd_doctor() -> Result<(Value, Value), CtlError> {
     report.insert("risk_active".to_owned(), json!(risk.active()));
     report.insert("risk_status".to_owned(), json!(risk.status));
     report.insert("risk_rate_halved".to_owned(), json!(risk.rate_halved));
+    let budget_store = BudgetStore::default_location();
+    let today = xhsctl_core::policy::unix_day_from_ms(now_ms());
+    let used_today = budget_store
+        .load()
+        .ok()
+        .flatten()
+        .filter(|state| state.day == today)
+        .map_or(0, |state| state.used);
+    report.insert(
+        "budget_file".to_owned(),
+        json!(budget_store.path().display().to_string()),
+    );
+    report.insert("budget_used_today".to_owned(), json!(used_today));
+    report.insert(
+        "budget_remaining_today".to_owned(),
+        json!(xhsctl_core::policy::DEFAULT_DAILY_BUDGET.saturating_sub(used_today)),
+    );
+    let audit_count = if db_path.exists() {
+        Db::open(&db_path).ok().and_then(|db| db.audit_count().ok())
+    } else {
+        None
+    };
+    report.insert("audit_count".to_owned(), json!(audit_count));
     Ok((Value::Object(report), json!({})))
 }
 
@@ -843,6 +988,21 @@ async fn cmd_search(
 ) -> Result<(Value, Value), CtlError> {
     let mut api = load_api()?;
     if users {
+        if let Some(limit) = limit {
+            let limit = limit.clamp(1, MAX_ITEMS_LIMIT);
+            let collected = api
+                .search_some_user(query, limit)
+                .await
+                .map_err(|err| api_err(&err))?;
+            if !collected.success {
+                return Err(CtlError::new(ErrorKind::Failure, collected.msg));
+            }
+            let count = collected.items.len();
+            return Ok((
+                json!({"items": collected.items}),
+                json!({"count": count, "limit": limit, "truncated": collected.truncated}),
+            ));
+        }
         let result = api
             .search_user(query, page)
             .await
@@ -876,6 +1036,7 @@ async fn cmd_search(
         search_id: None,
     };
     if let Some(limit) = limit {
+        let limit = limit.clamp(1, MAX_ITEMS_LIMIT);
         let collected = api
             .search_some_note(&params, limit)
             .await
@@ -884,7 +1045,10 @@ async fn cmd_search(
             return Err(CtlError::new(ErrorKind::Failure, collected.msg));
         }
         let count = collected.items.len();
-        return Ok((json!({"items": collected.items}), json!({"count": count})));
+        return Ok((
+            json!({"items": collected.items}),
+            json!({"count": count, "limit": limit, "truncated": collected.truncated}),
+        ));
     }
     let result = api
         .search_note(&params)
@@ -908,13 +1072,19 @@ async fn cmd_search(
     ))
 }
 
-async fn cmd_note(url: &str, comments: bool) -> Result<(Value, Value), CtlError> {
+async fn cmd_note(
+    url: &str,
+    comments: bool,
+    limit: Option<usize>,
+) -> Result<(Value, Value), CtlError> {
     let (note_id, xsec_token) = parse_note_url(url);
     if note_id.is_empty() {
         return Err(CtlError::new(ErrorKind::Usage, "无法从链接解析 note_id"));
     }
     let mut api = load_api()?;
     if comments {
+        let max_items = limit.unwrap_or(100).clamp(1, MAX_ITEMS_LIMIT);
+        api.aggregate_limits.max_items = max_items;
         let collected = api
             .get_note_all_comment(&note_id, &xsec_token)
             .await
@@ -923,7 +1093,10 @@ async fn cmd_note(url: &str, comments: bool) -> Result<(Value, Value), CtlError>
             return Err(CtlError::new(ErrorKind::Failure, collected.msg));
         }
         let count = collected.items.len();
-        return Ok((json!({"items": collected.items}), json!({"count": count})));
+        return Ok((
+            json!({"items": collected.items}),
+            json!({"count": count, "limit": max_items, "truncated": collected.truncated}),
+        ));
     }
     let result = api
         .get_note_info(&note_id, &xsec_token, "pc_search")
@@ -955,14 +1128,16 @@ async fn cmd_user(url: &str, notes: bool) -> Result<(Value, Value), CtlError> {
         let count = collected.items.len();
         return Ok((
             json!({"info": info.data(), "items": collected.items}),
-            json!({"count": count}),
+            json!({"count": count, "truncated": collected.truncated}),
         ));
     }
     Ok((info.data().clone(), json!({})))
 }
 
 async fn cmd_feed(category: &str, limit: usize) -> Result<(Value, Value), CtlError> {
+    let limit = limit.clamp(1, MAX_ITEMS_LIMIT);
     let mut api = load_api()?;
+    api.aggregate_limits.max_items = limit;
     let collected = api
         .get_homefeed_recommend_by_num(category, limit)
         .await
@@ -971,7 +1146,10 @@ async fn cmd_feed(category: &str, limit: usize) -> Result<(Value, Value), CtlErr
         return Err(CtlError::new(ErrorKind::Failure, collected.msg));
     }
     let count = collected.items.len();
-    Ok((json!({"items": collected.items}), json!({"count": count})))
+    Ok((
+        json!({"items": collected.items}),
+        json!({"count": count, "limit": limit, "truncated": collected.truncated}),
+    ))
 }
 
 fn db_err(message: String) -> CtlError {
@@ -1116,9 +1294,10 @@ fn cmd_export(out: &str) -> Result<(Value, Value), CtlError> {
 
 async fn cmd_research(keyword: &str, limit: usize) -> Result<(Value, Value), CtlError> {
     let params = SearchNoteParams::new(keyword);
+    let limit = limit.clamp(1, MAX_ITEMS_LIMIT);
     let mut api = load_api()?;
     let collected = api
-        .search_some_note(&params, limit.max(1))
+        .search_some_note(&params, limit)
         .await
         .map_err(|err| api_err(&err))?;
     if !collected.success {
@@ -1128,7 +1307,7 @@ async fn cmd_research(keyword: &str, limit: usize) -> Result<(Value, Value), Ctl
     let count = collected.items.len();
     Ok((
         json!({"keyword": keyword, "analysis": analysis, "items": collected.items}),
-        json!({"count": count}),
+        json!({"count": count, "limit": limit, "truncated": collected.truncated}),
     ))
 }
 
@@ -1160,9 +1339,18 @@ async fn cmd_download(url: &str, out: &str) -> Result<(Value, Value), CtlError> 
     }
     let mut media = images.clone();
     media.extend(videos.iter().cloned());
-    let saved = download_media_to_dir(&media, Path::new(out))
-        .await
-        .map_err(|err| CtlError::new(ErrorKind::Failure, err))?;
+    // 下载复用 API 客户端的限流状态（含风控恢复后的减半）与预算持久化
+    let mut limiter = api.rate_limiter.clone();
+    let budget = api.budget_store.clone();
+    let saved = download_media_to_dir_with(
+        &media,
+        Path::new(out),
+        &DownloadLimits::default(),
+        &mut limiter,
+        budget.as_ref(),
+    )
+    .await
+    .map_err(|err| CtlError::new(ErrorKind::Failure, err))?;
     let saved_paths: Vec<String> = saved.iter().map(|p| p.display().to_string()).collect();
     Ok((
         json!({
@@ -1275,6 +1463,21 @@ fn cmd_mcp_install(client: &str) -> Result<(Value, Value), CtlError> {
         results.push(record);
     }
     let count = results.len();
+    let state = if results
+        .iter()
+        .all(|record| record.get("installed").and_then(Value::as_bool) == Some(true))
+    {
+        "success"
+    } else {
+        "failed"
+    };
+    write_audit(
+        "mcp_install",
+        client,
+        &json!({"clients": results}).to_string(),
+        state,
+        "MCP 配置写入（写前备份 *.xhsctl.bak）",
+    )?;
     Ok((json!({"clients": results}), json!({"count": count})))
 }
 
@@ -1288,10 +1491,15 @@ fn cmd_skill_install(dir: Option<&str>) -> Result<(Value, Value), CtlError> {
     let path = target_dir.join("SKILL.md");
     std::fs::write(&path, SKILL_MD)
         .map_err(|err| CtlError::new(ErrorKind::Failure, format!("写 SKILL.md 失败: {err}")))?;
-    Ok((
-        json!({"installed": true, "path": path.display().to_string()}),
-        json!({}),
-    ))
+    let path_text = path.display().to_string();
+    write_audit(
+        "skill_install",
+        &path_text,
+        "{}",
+        "success",
+        "SKILL.md written",
+    )?;
+    Ok((json!({"installed": true, "path": path_text}), json!({})))
 }
 
 fn creator_login_err(err: &CreatorLoginError) -> CtlError {
@@ -1309,6 +1517,13 @@ async fn cmd_creator(action: CreatorAction) -> Result<(Value, Value), CtlError> 
             CreatorSessionStore::default_location()
                 .clear()
                 .map_err(store_err)?;
+            write_audit(
+                "creator_logout",
+                "creator",
+                "{}",
+                "success",
+                "creator session cleared",
+            )?;
             Ok((json!({"cleared": true, "platform": "creator"}), json!({})))
         }
         CreatorAction::Me => {
@@ -1476,7 +1691,7 @@ fn load_creator_api() -> Result<CreatorApi, CtlError> {
         )
         .with_hint("运行 xhsctl creator login 扫码登录"));
     };
-    check_risk_guard()?;
+    let risk = check_risk_guard()?;
     let mut profile = CreatorProfile::new(&saved.cookies)
         .map_err(|err| CtlError::new(ErrorKind::Failure, err.to_string()))?;
     profile.dsl.clone_from(&saved.dsl);
@@ -1484,9 +1699,16 @@ fn load_creator_api() -> Result<CreatorApi, CtlError> {
     profile.local_storage.clone_from(&saved.local_storage);
     profile.session_storage.clone_from(&saved.session_storage);
     let cookie_store = HostCookieStore::from_state(&saved.host_cookies, &saved.host_cookie_order);
-    CreatorApi::new(profile)
-        .map(|api| api.with_cookie_store(cookie_store))
-        .map_err(|err| api_err(&err))
+    let mut api = CreatorApi::new(profile)
+        .map(|api| {
+            api.with_cookie_store(cookie_store)
+                .with_budget_store(BudgetStore::default_location())
+        })
+        .map_err(|err| api_err(&err))?;
+    if risk.rate_halved {
+        api.rate_limiter.halve();
+    }
+    Ok(api)
 }
 
 #[expect(
@@ -1591,7 +1813,29 @@ async fn cmd_creator_publish(
             json!({}),
         ));
     }
-    let mut api = load_creator_api()?;
+    let audit_args = json!({
+        "title": title,
+        "topics": topics,
+        "images": images.len(),
+        "video": video.is_some(),
+        "privacy_type": privacy,
+    })
+    .to_string();
+    // 写操作审计：先落 attempt（审计失败则不发送），再按结果落 success / failed
+    write_audit("creator_publish", title, &audit_args, "attempt", "starting")?;
+    let mut api = match load_creator_api() {
+        Ok(api) => api,
+        Err(err) => {
+            let _ = write_audit(
+                "creator_publish",
+                title,
+                &audit_args,
+                "blocked",
+                err.message(),
+            );
+            return Err(err);
+        }
+    };
     let is_video = video_bytes.is_some();
     let input = PostNoteInput {
         title: title.to_owned(),
@@ -1604,25 +1848,16 @@ async fn cmd_creator_publish(
         media_type: if is_video { "video" } else { "image" }.to_owned(),
         video: video_bytes,
     };
-    let result = api.post_note(&input).await.map_err(|err| api_err(&err))?;
-    let audit_args = json!({
-        "title": title,
-        "topics": topics,
-        "images": images.len(),
-        "video": video.is_some(),
-        "privacy_type": privacy,
-    })
-    .to_string();
-    if let Ok(db) = Db::open_default() {
-        let _ = db.log_audit(
-            now_ms(),
-            "creator_publish",
-            title,
-            &audit_args,
-            result.success,
-            &result.msg,
-        );
-    }
+    let result = match api.post_note(&input).await {
+        Ok(result) => result,
+        Err(err) => {
+            let detail = err.to_string();
+            let _ = write_audit("creator_publish", title, &audit_args, "failed", &detail);
+            return Err(api_err(&err));
+        }
+    };
+    let state = if result.success { "success" } else { "failed" };
+    write_audit("creator_publish", title, &audit_args, state, &result.msg)?;
     ensure_success(&result)?;
     Ok((
         json!({
@@ -1672,22 +1907,49 @@ async fn cmd_im(action: ImAction) -> Result<(Value, Value), CtlError> {
                 "发送私信是写操作：加上 --yes 才会发送（单次执行并写入审计）",
             ));
         }
-        let mut live = LiveApi { pc: load_api()? };
-        let result = live
-            .send_short_link_message(&receiver, Some(&content), 1)
-            .await
-            .map_err(|err| api_err(&err))?;
         let audit_args =
             json!({"receiver": receiver, "content_len": content.chars().count()}).to_string();
-        if let Ok(db) = Db::open_default() {
-            let _ = db.log_audit(
-                now_ms(),
-                "im_send",
-                &receiver,
-                &audit_args,
-                true,
-                "short_link",
-            );
+        write_audit("im_send", &receiver, &audit_args, "attempt", "short_link")?;
+        let mut live = match load_api() {
+            Ok(api) => LiveApi { pc: api },
+            Err(err) => {
+                let _ = write_audit("im_send", &receiver, &audit_args, "blocked", err.message());
+                return Err(err);
+            }
+        };
+        let result = match live
+            .send_short_link_message(&receiver, Some(&content), 1)
+            .await
+        {
+            Ok(result) => result,
+            Err(err) => {
+                let detail = err.to_string();
+                let _ = write_audit("im_send", &receiver, &audit_args, "failed", &detail);
+                return Err(api_err(&err));
+            }
+        };
+        let ok = response_ok(&result);
+        let detail = result
+            .get("msg")
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+            .unwrap_or(if ok {
+                "short_link"
+            } else {
+                "short_link failed"
+            });
+        write_audit(
+            "im_send",
+            &receiver,
+            &audit_args,
+            if ok { "success" } else { "failed" },
+            detail,
+        )?;
+        if !ok {
+            return Err(CtlError::new(
+                ErrorKind::Failure,
+                format!("私信发送返回失败: {result}"),
+            ));
         }
         return Ok((result, json!({})));
     }

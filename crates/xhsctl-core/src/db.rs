@@ -43,6 +43,27 @@ pub struct TrackedNote {
     pub updated_at: i64,
 }
 
+/// 一条审计记录。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditEntry {
+    /// 自增 ID。
+    pub id: i64,
+    /// 时间（毫秒）。
+    pub ts: i64,
+    /// 动作名（如 `creator_publish` / `im_send` / `risk_clear`）。
+    pub action: String,
+    /// 目标（标题 / 接收方 / 路径等）。
+    pub target: String,
+    /// 参数摘要（JSON 文本）。
+    pub args: String,
+    /// 状态：`attempt` / `blocked` / `success` / `failed`。
+    pub state: String,
+    /// 是否成功（`state == "success"`）。
+    pub ok: bool,
+    /// 结果详情（接口 msg / 错误信息）。
+    pub detail: String,
+}
+
 /// 指标库。
 pub struct Db {
     conn: Connection,
@@ -106,10 +127,37 @@ impl Db {
                 target TEXT NOT NULL DEFAULT '',
                 args TEXT NOT NULL DEFAULT '',
                 ok INTEGER NOT NULL,
-                detail TEXT NOT NULL DEFAULT ''
+                detail TEXT NOT NULL DEFAULT '',
+                state TEXT NOT NULL DEFAULT ''
             );",
         )
         .map_err(|err| format!("初始化数据库失败: {err}"))?;
+        // 旧库迁移：audit_log 缺少 state 列时补上。
+        let mut statement = conn
+            .prepare("PRAGMA table_info(audit_log)")
+            .map_err(|err| format!("检查 audit_log 结构失败: {err}"))?;
+        let mut has_state = false;
+        {
+            let mut rows = statement
+                .query([])
+                .map_err(|err| format!("检查 audit_log 结构失败: {err}"))?;
+            while let Some(row) = rows
+                .next()
+                .map_err(|err| format!("检查 audit_log 结构失败: {err}"))?
+            {
+                let name: String = row.get(1).unwrap_or_default();
+                if name == "state" {
+                    has_state = true;
+                }
+            }
+        }
+        if !has_state {
+            conn.execute(
+                "ALTER TABLE audit_log ADD COLUMN state TEXT NOT NULL DEFAULT ''",
+                [],
+            )
+            .map_err(|err| format!("升级 audit_log 结构失败: {err}"))?;
+        }
         Ok(())
     }
 
@@ -256,7 +304,7 @@ impl Db {
         }
     }
 
-    /// 写一条审计记录。
+    /// 写一条审计记录（`state` 按 `ok` 推导为 `success` / `failed`）。
     ///
     /// # Errors
     /// SQL 失败。
@@ -269,11 +317,29 @@ impl Db {
         ok: bool,
         detail: &str,
     ) -> Result<(), String> {
+        let state = if ok { "success" } else { "failed" };
+        self.log_audit_state(ts, action, target, args, state, detail)
+    }
+
+    /// 写一条带状态的审计记录（`attempt` / `blocked` / `success` / `failed`）。
+    ///
+    /// # Errors
+    /// SQL 失败。
+    pub fn log_audit_state(
+        &self,
+        ts: i64,
+        action: &str,
+        target: &str,
+        args: &str,
+        state: &str,
+        detail: &str,
+    ) -> Result<(), String> {
+        let ok = state == "success";
         self.conn
             .execute(
-                "INSERT INTO audit_log (ts, action, target, args, ok, detail)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![ts, action, target, args, i64::from(ok), detail],
+                "INSERT INTO audit_log (ts, action, target, args, ok, detail, state)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![ts, action, target, args, i64::from(ok), detail, state],
             )
             .map_err(|err| format!("写入 audit_log 失败: {err}"))?;
         Ok(())
@@ -287,6 +353,58 @@ impl Db {
         self.conn
             .query_row("SELECT COUNT(*) FROM audit_log", [], |row| row.get(0))
             .map_err(|err| format!("统计 audit_log 失败: {err}"))
+    }
+
+    /// 查询审计记录（按 ID 倒序，最新在前）。
+    ///
+    /// # Errors
+    /// SQL 失败。
+    pub fn audit_query(
+        &self,
+        since_ts: Option<i64>,
+        action: Option<&str>,
+        ok: Option<bool>,
+        limit: usize,
+    ) -> Result<Vec<AuditEntry>, String> {
+        use rusqlite::types::Value as SqlValue;
+        let mut sql = String::from(
+            "SELECT id, ts, action, target, args, state, ok, detail FROM audit_log WHERE 1=1",
+        );
+        let mut values: Vec<SqlValue> = Vec::new();
+        if let Some(since) = since_ts {
+            sql.push_str(" AND ts >= ?");
+            values.push(SqlValue::Integer(since));
+        }
+        if let Some(action) = action {
+            sql.push_str(" AND action = ?");
+            values.push(SqlValue::Text(action.to_owned()));
+        }
+        if let Some(ok) = ok {
+            sql.push_str(" AND ok = ?");
+            values.push(SqlValue::Integer(i64::from(ok)));
+        }
+        sql.push_str(" ORDER BY id DESC LIMIT ?");
+        values.push(SqlValue::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
+        let mut statement = self
+            .conn
+            .prepare(&sql)
+            .map_err(|err| format!("查询 audit_log 失败: {err}"))?;
+        let rows = statement
+            .query_map(rusqlite::params_from_iter(values), |row| {
+                Ok(AuditEntry {
+                    id: row.get(0)?,
+                    ts: row.get(1)?,
+                    action: row.get(2)?,
+                    target: row.get(3)?,
+                    args: row.get(4)?,
+                    state: row.get(5)?,
+                    ok: row.get::<_, i64>(6)? != 0,
+                    detail: row.get(7)?,
+                })
+            })
+            .map_err(|err| format!("查询 audit_log 失败: {err}"))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|err| format!("读取 audit_log 失败: {err}"))
     }
 }
 
@@ -343,13 +461,59 @@ mod tests {
     }
 
     #[test]
-    fn audit_log_writes() {
+    fn audit_log_writes_and_queries() {
         let db = Db::open_in_memory().expect("内存库");
         assert_eq!(db.audit_count().expect("count"), 0);
         db.log_audit(1, "track", "n1", "{}", true, "ok")
             .expect("audit");
         db.log_audit(2, "publish", "n2", "{}", false, "blocked")
             .expect("audit");
-        assert_eq!(db.audit_count().expect("count"), 2);
+        db.log_audit_state(3, "creator_publish", "t3", "{}", "attempt", "starting")
+            .expect("attempt");
+        db.log_audit_state(4, "creator_publish", "t3", "{}", "success", "ok")
+            .expect("success");
+        assert_eq!(db.audit_count().expect("count"), 4);
+
+        let all = db.audit_query(None, None, None, 10).expect("query");
+        assert_eq!(all.len(), 4);
+        assert_eq!(all[0].id, 4, "最新在前");
+        assert_eq!(all[0].state, "success");
+        assert!(all[0].ok);
+
+        let attempts = db
+            .audit_query(None, Some("creator_publish"), None, 10)
+            .expect("by action");
+        assert_eq!(attempts.len(), 2);
+        let failed = db.audit_query(None, None, Some(false), 10).expect("failed");
+        assert_eq!(failed.len(), 2, "blocked 与 attempt 的 ok 都为 false");
+        let recent = db.audit_query(Some(3), None, None, 10).expect("since");
+        assert_eq!(recent.len(), 2);
+        let limited = db.audit_query(None, None, None, 1).expect("limit");
+        assert_eq!(limited.len(), 1);
+        assert_eq!(limited[0].id, 4);
+    }
+
+    #[test]
+    fn audit_log_migrates_old_schema() {
+        let conn = Connection::open_in_memory().expect("内存连接");
+        conn.execute_batch(
+            "CREATE TABLE audit_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts INTEGER NOT NULL,
+                action TEXT NOT NULL,
+                target TEXT NOT NULL DEFAULT '',
+                args TEXT NOT NULL DEFAULT '',
+                ok INTEGER NOT NULL,
+                detail TEXT NOT NULL DEFAULT ''
+            );",
+        )
+        .expect("旧表");
+        Db::init(&conn).expect("迁移");
+        conn.execute(
+            "INSERT INTO audit_log (ts, action, target, args, ok, detail, state)
+             VALUES (1, 'publish', 't', '{}', 1, 'ok', 'success')",
+            [],
+        )
+        .expect("写入新列");
     }
 }

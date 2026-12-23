@@ -438,3 +438,37 @@ fn risk_commands_and_guard() {
     assert_eq!(json["data"]["active"], false);
     assert_eq!(json["data"]["rate_halved"], true);
 }
+
+#[test]
+fn audit_list_shows_local_write_records() {
+    let home = temp_home();
+    let (code, _, _) = run(&["--format", "json", "logout"], &home);
+    assert_eq!(code, 0);
+    let (code, json, _) = run(&["--format", "json", "audit", "list"], &home);
+    assert_eq!(code, 0);
+    let items = json["data"]["items"].as_array().expect("items");
+    assert!(
+        items.iter().any(|item| item["action"] == "session_logout"
+            && item["state"] == "success"
+            && item["ok"] == true),
+        "审计应包含 logout 记录: {items:?}"
+    );
+    assert_eq!(json["meta"]["count"], items.len());
+}
+
+#[test]
+fn mcp_http_non_loopback_requires_token() {
+    let home = temp_home();
+    let output = Command::new(env!("CARGO_BIN_EXE_xhsctl"))
+        .args(["mcp", "--http", "0.0.0.0:0"])
+        .env("XHSCTL_HOME", &home)
+        .output()
+        .expect("运行 xhsctl");
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "非回环地址无 token → 用法错误"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--token"), "{stderr}");
+}

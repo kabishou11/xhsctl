@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 
 use serde_json::{Map, Value, json};
 
-use crate::api::pc::{ApiError, PcApi, RequestBody};
+use crate::api::pc::{ApiError, PcApi, RequestBody, random_unit, risk_verify_error};
 use crate::api::pc_auth::PcAuth;
 use crate::http::client::{REQUEST_TIMEOUT, WireRequest, WireResponse};
 use crate::http::cookies::cookie_header;
@@ -18,6 +18,7 @@ use crate::http::{
     ACCEPT_ENCODING, ACCEPT_LANGUAGE_BUSINESS, PC_REFERER, ordered_wire_headers, tables,
 };
 use crate::params::{Body, SignedRequestInput, generate_request_params};
+use crate::policy::{FailureAction, RateLimitConfig, StatusClass, classify_status, next_action};
 use crate::profile::Endpoints;
 use crate::session::now_ms;
 use crate::sign::xs::WebSsk;
@@ -115,6 +116,20 @@ impl LiveApi {
         self
     }
 
+    /// 覆盖限流配置（测试可用高突发避免等待）。
+    #[must_use]
+    pub fn with_rate_limit(mut self, config: RateLimitConfig) -> Self {
+        self.pc = self.pc.with_rate_limit(config);
+        self
+    }
+
+    /// 启用日预算跨进程持久化。
+    #[must_use]
+    pub fn with_budget_store(mut self, store: crate::store::BudgetStore) -> Self {
+        self.pc = self.pc.with_budget_store(store);
+        self
+    }
+
     /// 鉴权对象的只读视图。
     #[must_use]
     pub fn auth(&self) -> &PcAuth {
@@ -134,11 +149,7 @@ impl LiveApi {
         self.pc.auth.update_cookies(&text, target);
     }
 
-    /// 直播域签名请求（无 trace 头、`xy-common-params`、直播头顺序表）。
-    #[expect(
-        clippy::too_many_lines,
-        reason = "直播域签名装配与上游 _request 步骤一一对应"
-    )]
+    /// 直播域请求：状态分类 +（仅 GET）429/5xx 退避重试 + 461/471 风控识别。
     async fn live_request(
         &mut self,
         api: &str,
@@ -146,6 +157,56 @@ impl LiveApi {
         body: Option<&Value>,
         extra_headers: &[(&str, &str)],
     ) -> Result<Value, ApiError> {
+        let allow_retry = method.eq_ignore_ascii_case("GET");
+        let mut retries_done = 0u32;
+        let response = loop {
+            let response = self
+                .live_request_once(api, method, body, extra_headers)
+                .await?;
+            match classify_status(response.status) {
+                StatusClass::Ok => break response,
+                StatusClass::RiskVerify => {
+                    return Err(risk_verify_error(response.status, &response));
+                }
+                _ => {
+                    let action = if allow_retry {
+                        next_action(
+                            &self.pc.retry_policy,
+                            response.status,
+                            retries_done,
+                            random_unit(),
+                        )
+                    } else {
+                        FailureAction::Fail
+                    };
+                    match action {
+                        FailureAction::Retry { delay_ms, .. } => {
+                            retries_done += 1;
+                            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                        }
+                        FailureAction::HaltRiskVerify => {
+                            return Err(risk_verify_error(response.status, &response));
+                        }
+                        FailureAction::Fail => break response,
+                    }
+                }
+            }
+        };
+        serde_json::from_slice(&response.body).map_err(|err| ApiError::BadResponse(err.to_string()))
+    }
+
+    /// 直播域单次签名请求（无 trace 头、`xy-common-params`、直播头顺序表）。
+    #[expect(
+        clippy::too_many_lines,
+        reason = "直播域签名装配与上游 _request 步骤一一对应"
+    )]
+    async fn live_request_once(
+        &mut self,
+        api: &str,
+        method: &str,
+        body: Option<&Value>,
+        extra_headers: &[(&str, &str)],
+    ) -> Result<WireResponse, ApiError> {
         self.pc.auth.validate(false)?;
         let body_text = body.map(Value::to_string).unwrap_or_default();
         let body_enum = if body_text.is_empty() {
@@ -231,11 +292,7 @@ impl LiveApi {
             true,
             &["xy-common-params", "x-ratelimit-meta"],
         )?;
-        self.pc
-            .rate_limiter
-            .acquire()
-            .await
-            .map_err(|err| ApiError::RateLimited(err.to_string()))?;
+        self.pc.acquire_token().await?;
         let request = WireRequest {
             method: method.to_ascii_uppercase(),
             url: target.clone(),
@@ -254,7 +311,7 @@ impl LiveApi {
             .await
             .map_err(|err| ApiError::Transport(err.to_string()))?;
         self.merge_live_cookies(&target, &response);
-        serde_json::from_slice(&response.body).map_err(|err| ApiError::BadResponse(err.to_string()))
+        Ok(response)
     }
 
     /// 消息域请求（edith 域，复用 PC 业务装配；返回原样 JSON）。
@@ -608,9 +665,12 @@ impl LiveApi {
 
     /// `send_comment`：POST `/api/sns/v1/live/web/interaction/send_comment`。
     ///
+    /// 写操作（直播弹幕）：按合规约定仅库内保留，CLI / MCP 不暴露。
+    ///
     /// # Errors
     /// `room_id` / `host_id` 为空或 `comment` 为 `None`。
-    pub async fn send_comment(
+    #[allow(dead_code, reason = "写门：仅库内保留，CLI / MCP 不暴露")]
+    pub(crate) async fn send_comment(
         &mut self,
         room_id: &str,
         comment: Option<&str>,
@@ -953,9 +1013,12 @@ impl LiveApi {
 
     /// `send_captured_short_link_message`。
     ///
+    /// 写操作：按合规约定仅库内保留，CLI / MCP 不暴露。
+    ///
     /// # Errors
     /// `message` 不是非空字符串。
-    pub async fn send_captured_short_link_message(
+    #[allow(dead_code, reason = "写门：仅库内保留，CLI / MCP 不暴露")]
+    pub(crate) async fn send_captured_short_link_message(
         &mut self,
         message: &str,
     ) -> Result<Value, ApiError> {
@@ -1007,8 +1070,11 @@ impl LiveApi {
 
     /// `mark_messages_read`（写操作；`chat_list` 每项需含五键并按键序输出）。
     ///
+    /// 写操作：CLI / MCP 不暴露（仅协议测试用）。
+    ///
     /// # Errors
     /// `chat_list` 任意项缺必需键。
+    #[doc(hidden)]
     pub async fn mark_messages_read(
         &mut self,
         chat_list: &[Value],

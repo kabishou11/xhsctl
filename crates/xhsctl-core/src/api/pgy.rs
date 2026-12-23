@@ -557,9 +557,12 @@ impl PgyClient {
 
     /// §3.7 `send_invite`：POST `/api/solar/invite/initiate_invite`（签名不覆盖 body）。
     ///
+    /// 写操作（发起蒲公英合作邀请）：按合规约定仅库内保留，CLI / MCP 不暴露。
+    ///
     /// # Errors
     /// `user/info` 缺字段或见 [`ApiError`]。
-    pub async fn send_invite(
+    #[allow(dead_code, reason = "写门：仅库内保留，CLI / MCP 不暴露")]
+    pub(crate) async fn send_invite(
         &mut self,
         user_id: &str,
         product_name: &str,

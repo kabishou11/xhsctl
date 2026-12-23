@@ -404,6 +404,106 @@ impl RiskStore {
     }
 }
 
+/// 每日请求预算的使用状态（`~/.xhsctl/budget.json`）。
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BudgetState {
+    /// UTC 日序号（`unix_ms / 86_400_000`）。
+    #[serde(default)]
+    pub day: i64,
+    /// 当日已用请求数。
+    #[serde(default)]
+    pub used: u32,
+}
+
+/// 预算状态文件读写（`<app_dir>/budget.json`）。
+///
+/// 让日预算 800 次在多个 CLI / MCP 进程之间共享：每次取令牌后写回，
+/// 启动时用 [`BudgetStore::restore_into`] 把已用次数灌进限流器。
+#[derive(Debug, Clone)]
+pub struct BudgetStore {
+    path: PathBuf,
+}
+
+impl BudgetStore {
+    /// 默认位置：`<app_dir>/budget.json`。
+    #[must_use]
+    pub fn default_location() -> Self {
+        Self {
+            path: app_dir().join("budget.json"),
+        }
+    }
+
+    /// 指定路径（测试用）。
+    #[must_use]
+    pub fn new(path: PathBuf) -> Self {
+        Self { path }
+    }
+
+    /// 文件路径。
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// 读取状态；文件不存在返回 `Ok(None)`。
+    ///
+    /// # Errors
+    /// IO 或 JSON 解析失败。
+    pub fn load(&self) -> Result<Option<BudgetState>, String> {
+        match std::fs::read_to_string(&self.path) {
+            Ok(text) => serde_json::from_str(&text)
+                .map(Some)
+                .map_err(|err| format!("预算状态文件解析失败: {err}")),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(format!("读取预算状态文件失败: {err}")),
+        }
+    }
+
+    /// 写入状态（创建目录；Unix 下文件权限 0600）。
+    ///
+    /// # Errors
+    /// IO 失败。
+    pub fn save(&self, state: &BudgetState) -> Result<(), String> {
+        if let Some(parent) = self.path.parent() {
+            std::fs::create_dir_all(parent).map_err(|err| format!("创建目录失败: {err}"))?;
+        }
+        let text = serde_json::to_string_pretty(state)
+            .map_err(|err| format!("预算状态序列化失败: {err}"))?;
+        std::fs::write(&self.path, text).map_err(|err| format!("写入预算状态文件失败: {err}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o600));
+        }
+        Ok(())
+    }
+
+    /// 删除状态文件（不存在视为成功）。
+    ///
+    /// # Errors
+    /// IO 失败。
+    pub fn clear(&self) -> Result<(), String> {
+        match std::fs::remove_file(&self.path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(format!("删除预算状态文件失败: {err}")),
+        }
+    }
+
+    /// 把已持久化的 `(day, used)` 灌进限流器（文件缺失或损坏时静默跳过）。
+    pub fn restore_into(&self, limiter: &mut crate::policy::RateLimiter) {
+        if let Ok(Some(state)) = self.load() {
+            limiter.restore_usage(state.day, state.used);
+        }
+    }
+
+    /// 把限流器的当前 `(day, used)` 写回文件（best-effort）。
+    pub fn persist(&self, limiter: &crate::policy::RateLimiter) {
+        let (day, used) = limiter.usage();
+        let _ = self.save(&BudgetState { day, used });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -532,6 +632,48 @@ mod tests {
         let again = store.load().expect("load").expect("some");
         assert!(!again.active());
         assert!(again.rate_halved);
+        store.clear().expect("clear");
+        assert!(store.load().expect("empty").is_none());
+    }
+
+    #[test]
+    fn budget_state_roundtrip_and_restore() {
+        let dir = std::env::temp_dir().join(format!("xhsctl-test-{}", uuid::Uuid::new_v4()));
+        let store = BudgetStore::new(dir.join("budget.json"));
+        assert!(store.load().expect("空").is_none());
+
+        let mut limiter =
+            crate::policy::RateLimiter::new(crate::policy::RateLimitConfig::default());
+        store
+            .save(&BudgetState {
+                day: 20_000,
+                used: 17,
+            })
+            .expect("save");
+        store.restore_into(&mut limiter);
+        assert_eq!(limiter.usage(), (20_000, 17));
+        assert_eq!(limiter.remaining_today(), 783);
+
+        limiter.restore_usage(20_001, 42);
+        store.persist(&limiter);
+        let loaded = store.load().expect("load").expect("some");
+        assert_eq!(
+            loaded,
+            BudgetState {
+                day: 20_001,
+                used: 42
+            }
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(store.path())
+                .expect("meta")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "预算文件权限应为 0600");
+        }
         store.clear().expect("clear");
         assert!(store.load().expect("empty").is_none());
     }

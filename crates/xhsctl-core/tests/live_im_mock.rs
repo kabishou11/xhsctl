@@ -9,7 +9,17 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use xhsctl_core::api::im::BROWSER_UA;
 use xhsctl_core::api::{LiveApi, PcAuth, PcAuthInput};
+use xhsctl_core::policy::RateLimitConfig;
 use xhsctl_core::profile::Endpoints;
+
+fn fast_rate_limit() -> RateLimitConfig {
+    RateLimitConfig {
+        requests_per_second: 1000.0,
+        burst: 1000,
+        daily_budget: 100_000,
+        jitter_fraction: 0.0,
+    }
+}
 
 #[derive(Clone)]
 struct Seen {
@@ -181,6 +191,7 @@ async fn live_domain_requests_follow_header_contracts() {
 
     let mut api = LiveApi::new(test_auth())
         .expect("客户端")
+        .with_rate_limit(fast_rate_limit())
         .with_endpoints(endpoints(&api_base));
 
     let categories = api.list_categories().await.expect("list_categories");
@@ -307,6 +318,7 @@ async fn message_domain_and_celestial_token() {
 
     let mut api = LiveApi::new(test_auth())
         .expect("客户端")
+        .with_rate_limit(fast_rate_limit())
         .with_endpoints(endpoints(&api_base));
 
     let chats = api.get_chats(100, true, 0, "pc").await.expect("get_chats");

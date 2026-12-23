@@ -14,10 +14,14 @@ use indexmap::IndexMap;
 use serde_json::{Value, json};
 
 use crate::api::ApiError;
-use crate::api::pc::ApiResult;
+use crate::api::pc::{ApiResult, random_unit, risk_verify_error};
 use crate::http::client::{REQUEST_TIMEOUT, WireClient, WireRequest, WireResponse};
 use crate::http::cookies::{HostCookieStore, cookie_header, parse_cookie_kv};
 use crate::http::{ACCEPT_ENCODING, ACCEPT_XHR, CREATOR_ORIGIN, ordered_wire_headers, tables};
+use crate::policy::{
+    FailureAction, RateLimitConfig, RateLimiter, RetryPolicy, StatusClass, classify_status,
+    next_action,
+};
 use crate::profile::{CreatorReleaseProfile, Endpoints};
 use crate::session::b1_runtime::CreatorB1RuntimeState;
 use crate::session::context::creator_next_sign_context;
@@ -26,6 +30,7 @@ use crate::sign::b1::generate_b1;
 use crate::sign::ids::{generate_x_b3_traceid, generate_xray_traceid};
 use crate::sign::mns::{DsSig, Keystreams};
 use crate::sign::xs::{Body, SignFullInput, SignProfile, sign_full};
+use crate::store::BudgetStore;
 
 /// 笔记管理页 referer。
 pub const CREATOR_NOTE_MANAGER_REFERER: &str = "https://creator.xiaohongshu.com/new/note-manager";
@@ -510,6 +515,12 @@ pub struct CreatorApi {
     pub endpoints: Endpoints,
     /// 主机级 Cookie 存储（`acw_tc` 按 host 隔离）。
     pub cookie_store: HostCookieStore,
+    /// 限流器（默认 1 rps / 突发 3 / 日预算 800，与 PC 域同规则）。
+    pub rate_limiter: RateLimiter,
+    /// 重试策略（429/5xx 退避最多 3 次；461/471 不重试）。
+    pub retry_policy: RetryPolicy,
+    /// 日预算持久化（`None` 表示不落盘）。
+    pub budget_store: Option<BudgetStore>,
 }
 
 impl CreatorApi {
@@ -525,6 +536,9 @@ impl CreatorApi {
             http,
             endpoints: Endpoints::default(),
             cookie_store: HostCookieStore::new(),
+            rate_limiter: RateLimiter::new(RateLimitConfig::default()),
+            retry_policy: RetryPolicy::default(),
+            budget_store: None,
         })
     }
 
@@ -533,6 +547,33 @@ impl CreatorApi {
     pub fn with_cookie_store(mut self, store: HostCookieStore) -> Self {
         self.cookie_store = store;
         self
+    }
+
+    /// 覆盖限流配置（测试可用高突发避免等待）。
+    #[must_use]
+    pub fn with_rate_limit(mut self, config: RateLimitConfig) -> Self {
+        self.rate_limiter = RateLimiter::new(config);
+        self
+    }
+
+    /// 启用日预算跨进程持久化（启动时恢复已用次数，每次扣令牌后写回）。
+    #[must_use]
+    pub fn with_budget_store(mut self, store: BudgetStore) -> Self {
+        store.restore_into(&mut self.rate_limiter);
+        self.budget_store = Some(store);
+        self
+    }
+
+    /// 获取一个限流令牌并把 `(day, used)` 写回预算文件。
+    async fn acquire_token(&mut self) -> Result<(), ApiError> {
+        self.rate_limiter
+            .acquire()
+            .await
+            .map_err(|err| ApiError::RateLimited(err.to_string()))?;
+        if let Some(store) = &self.budget_store {
+            store.persist(&self.rate_limiter);
+        }
+        Ok(())
     }
 
     /// 合并响应 Cookie：host 专属进桶，其余进档案并联动会话状态。
@@ -552,9 +593,70 @@ impl CreatorApi {
         Self::new(profile)
     }
 
-    /// `_request_params` 的 Creator 子集：装配并发送（返回响应与线上头）。
+    /// `_request_params` 的 Creator 子集：装配、限流、状态分类与退避重试。
+    ///
+    /// - 429 / 5xx：按 `retry_policy` 指数退避重试（每次重新签名，最多 3 次）；
+    /// - 461 / 471：立即返回 [`ApiError::RiskVerify`]（交人工，不重试）；
+    /// - 写接口（`/web_api/sns/v2/note`）不自动重试，避免重复发布。
     #[expect(clippy::too_many_arguments, reason = "与上游装配步骤一一对应")]
     async fn request_full(
+        &mut self,
+        api: &str,
+        body_text: &str,
+        method: &str,
+        opts: &CreatorRequestOptions<'_>,
+        order: &'static [&'static str],
+        extra_headers: &[(&str, &str)],
+        target_origin: Option<&str>,
+    ) -> Result<(WireResponse, Vec<(String, String)>), ApiError> {
+        let allow_retry = api != "/web_api/sns/v2/note";
+        let mut retries_done = 0u32;
+        loop {
+            let (response, headers) = self
+                .request_full_once(
+                    api,
+                    body_text,
+                    method,
+                    opts,
+                    order,
+                    extra_headers,
+                    target_origin,
+                )
+                .await?;
+            match classify_status(response.status) {
+                StatusClass::Ok => return Ok((response, headers)),
+                StatusClass::RiskVerify => {
+                    return Err(risk_verify_error(response.status, &response));
+                }
+                _ => {
+                    let action = if allow_retry {
+                        next_action(
+                            &self.retry_policy,
+                            response.status,
+                            retries_done,
+                            random_unit(),
+                        )
+                    } else {
+                        FailureAction::Fail
+                    };
+                    match action {
+                        FailureAction::Retry { delay_ms, .. } => {
+                            retries_done += 1;
+                            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                        }
+                        FailureAction::HaltRiskVerify => {
+                            return Err(risk_verify_error(response.status, &response));
+                        }
+                        FailureAction::Fail => return Ok((response, headers)),
+                    }
+                }
+            }
+        }
+    }
+
+    /// 单次装配并发送（返回响应与线上头）。
+    #[expect(clippy::too_many_arguments, reason = "与上游装配步骤一一对应")]
+    async fn request_full_once(
         &mut self,
         api: &str,
         body_text: &str,
@@ -602,6 +704,7 @@ impl CreatorApi {
             },
             timeout: Some(REQUEST_TIMEOUT),
         };
+        self.acquire_token().await?;
         let response = self
             .http
             .execute(&request)
@@ -1378,7 +1481,8 @@ impl CreatorApi {
 
     /// §4.6 `upload_media`：申请许可 → 计算 `q-signature` → PUT 到上传域（不带 Cookie）。
     ///
-    /// 当前仅支持图片（视频封面/元数据抽取待补）。
+    /// 图片走宽高解析；视频要求响应头带 `X-Ros-Video-Id`。PUT 同样受限流、
+    /// 429/5xx 退避重试与 461/471 风控识别约束。
     ///
     /// # Errors
     /// 许可失败、图片解码失败或上传返回 4xx/5xx。
@@ -1469,11 +1573,36 @@ impl CreatorApi {
             body: Some(bytes.to_vec()),
             timeout: Some(REQUEST_TIMEOUT),
         };
-        let response = self
-            .http
-            .execute(&request)
-            .await
-            .map_err(|err| ApiError::Transport(err.to_string()))?;
+        let mut retries_done = 0u32;
+        let response = loop {
+            self.acquire_token().await?;
+            let response = self
+                .http
+                .execute(&request)
+                .await
+                .map_err(|err| ApiError::Transport(err.to_string()))?;
+            match classify_status(response.status) {
+                StatusClass::Ok => break response,
+                StatusClass::RiskVerify => {
+                    return Err(risk_verify_error(response.status, &response));
+                }
+                _ => match next_action(
+                    &self.retry_policy,
+                    response.status,
+                    retries_done,
+                    random_unit(),
+                ) {
+                    FailureAction::Retry { delay_ms, .. } => {
+                        retries_done += 1;
+                        tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                    }
+                    FailureAction::HaltRiskVerify => {
+                        return Err(risk_verify_error(response.status, &response));
+                    }
+                    FailureAction::Fail => break response,
+                },
+            }
+        };
         if response.status >= 400 {
             return Err(ApiError::Api(format!(
                 "upload failed (HTTP {})",
@@ -1793,11 +1922,15 @@ impl CreatorApi {
             body: Some(body.into_bytes()),
             timeout: Some(REQUEST_TIMEOUT),
         };
+        self.acquire_token().await?;
         let response = self
             .http
             .execute(&request)
             .await
             .map_err(|err| ApiError::Transport(err.to_string()))?;
+        if classify_status(response.status) == StatusClass::RiskVerify {
+            return Err(risk_verify_error(response.status, &response));
+        }
         self.absorb_response(&target, &response);
         let json: Value = serde_json::from_slice(&response.body)
             .map_err(|err| ApiError::BadResponse(err.to_string()))?;

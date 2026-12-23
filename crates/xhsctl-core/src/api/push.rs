@@ -312,7 +312,7 @@ impl PushClient {
     ///
     /// # Errors
     /// 未连接或传输失败。
-    pub async fn send_text(&mut self, text: &str) -> Result<(), ImError> {
+    pub(crate) async fn send_text(&mut self, text: &str) -> Result<(), ImError> {
         let ws = self.ws.as_mut().ok_or(ImError::NotConnected)?;
         ws.send(wreq::ws::message::Message::text(text.to_owned()))
             .await
@@ -323,7 +323,8 @@ impl PushClient {
     ///
     /// # Errors
     /// 未连接或传输失败。
-    pub async fn send_transport_heartbeat(&mut self) -> Result<(), ImError> {
+    #[allow(dead_code, reason = "写门：仅库内保留，CLI / MCP 不暴露")]
+    pub(crate) async fn send_transport_heartbeat(&mut self) -> Result<(), ImError> {
         self.send_text(&transport_heartbeat_frame()).await
     }
 
@@ -331,7 +332,8 @@ impl PushClient {
     ///
     /// # Errors
     /// 未连接或传输失败。
-    pub async fn send_state_sync(&mut self) -> Result<(), ImError> {
+    #[allow(dead_code, reason = "写门：仅库内保留，CLI / MCP 不暴露")]
+    pub(crate) async fn send_state_sync(&mut self) -> Result<(), ImError> {
         self.send_text(&state_sync_frame()).await
     }
 
@@ -339,7 +341,8 @@ impl PushClient {
     ///
     /// # Errors
     /// `profile` 缺四键、未连接或传输失败。
-    pub async fn send_heartbeat(
+    #[allow(dead_code, reason = "写门：仅库内保留，CLI / MCP 不暴露")]
+    pub(crate) async fn send_heartbeat(
         &mut self,
         room_id: &str,
         profile: &Map<String, Value>,
@@ -352,7 +355,8 @@ impl PushClient {
     ///
     /// # Errors
     /// 未连接、帧构造失败或传输失败。
-    pub async fn send_im(&mut self, payload: &[u8], command: &str) -> Result<(), ImError> {
+    #[allow(dead_code, reason = "写门：仅库内保留，CLI / MCP 不暴露")]
+    pub(crate) async fn send_im(&mut self, payload: &[u8], command: &str) -> Result<(), ImError> {
         let frame = im_frame(payload, command)?;
         self.send_text(&frame).await
     }
@@ -361,15 +365,19 @@ impl PushClient {
     ///
     /// # Errors
     /// `command` 非法、未连接或传输失败。
-    pub async fn send_room(&mut self, payload: &[u8], command: &str) -> Result<(), ImError> {
+    #[allow(dead_code, reason = "写门：仅库内保留，CLI / MCP 不暴露")]
+    pub(crate) async fn send_room(&mut self, payload: &[u8], command: &str) -> Result<(), ImError> {
         let frame = room_frame(payload, command)?;
         self.send_text(&frame).await
     }
 
     /// 发送私信（§3.5.8）：返回 `{"mid", "frame"}`。
     ///
+    /// 写操作：CLI / MCP 不暴露（仅协议测试用）。
+    ///
     /// # Errors
     /// `receiver` 为空、`auth.user_id` 为空、未连接或传输失败。
+    #[doc(hidden)]
     pub async fn send_private_message(
         &mut self,
         receiver: &str,
@@ -414,7 +422,8 @@ impl PushClient {
         clippy::too_many_arguments,
         reason = "与上游 send_room_text 参数一一对应"
     )]
-    pub async fn send_room_text(
+    #[allow(dead_code, reason = "写门：仅库内保留，CLI / MCP 不暴露")]
+    pub(crate) async fn send_room_text(
         &mut self,
         room_id: &str,
         room_type: &str,
@@ -436,8 +445,11 @@ impl PushClient {
 
     /// 回放抓包 IM 整帧（原样发送，不重新序列化）。
     ///
+    /// 写操作：CLI / MCP 不暴露（仅协议测试用）。
+    ///
     /// # Errors
     /// 帧结构校验失败、未连接或传输失败。
+    #[doc(hidden)]
     pub async fn send_captured_im_frame(&mut self, frame: &str) -> Result<Value, ImError> {
         validate_captured_frame(frame, "im")?;
         self.send_text(frame).await?;
@@ -448,7 +460,8 @@ impl PushClient {
     ///
     /// # Errors
     /// 帧结构/载荷校验失败、未连接或传输失败。
-    pub async fn send_captured_room_frame(&mut self, frame: &str) -> Result<Value, ImError> {
+    #[allow(dead_code, reason = "写门：仅库内保留，CLI / MCP 不暴露")]
+    pub(crate) async fn send_captured_room_frame(&mut self, frame: &str) -> Result<Value, ImError> {
         validate_captured_frame(frame, "room")?;
         self.send_text(frame).await?;
         Ok(json!({"frame": frame}))

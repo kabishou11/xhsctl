@@ -1,14 +1,42 @@
 //! 媒体下载：把去水印后的图片/视频 URL 以浏览器式请求（UA + referer）保存到本地。
+//!
+//! 下载同样受合规约束：每个 CDN 请求消耗一个限流令牌并计入每日预算；
+//! 单次下载有张数与总体积上限，避免误点爆款笔记触发大量请求。
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::http::ACCEPT_ENCODING;
 use crate::http::client::{WireClient, WireRequest};
+use crate::policy::{RateLimitConfig, RateLimiter};
 use crate::profile::PcReleaseProfile;
+use crate::store::BudgetStore;
 
 /// 媒体请求超时。
 const MEDIA_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// 单次下载的默认张数上限。
+pub const DEFAULT_MAX_DOWNLOAD_FILES: usize = 60;
+/// 单次下载的默认总体积上限（300 MiB）。
+pub const DEFAULT_MAX_DOWNLOAD_BYTES: usize = 300 * 1024 * 1024;
+
+/// 下载上限配置。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DownloadLimits {
+    /// 单次最多下载的媒体文件数。
+    pub max_files: usize,
+    /// 单次最多下载的总字节数。
+    pub max_total_bytes: usize,
+}
+
+impl Default for DownloadLimits {
+    fn default() -> Self {
+        Self {
+            max_files: DEFAULT_MAX_DOWNLOAD_FILES,
+            max_total_bytes: DEFAULT_MAX_DOWNLOAD_BYTES,
+        }
+    }
+}
 
 /// 由 URL 推导安全的本地文件名（去 query、去 `!` 后缀、保留扩展名，缺省 `.jpg`）。
 #[must_use]
@@ -80,17 +108,66 @@ pub async fn fetch_media(url: &str) -> Result<Vec<u8>, String> {
 
 /// 下载一组媒体 URL 到目录（自动建目录），返回落盘路径列表。
 ///
+/// 使用默认限流（首次调用时从 `~/.xhsctl/budget.json` 恢复已用次数）、
+/// 默认张数/体积上限，并把 CDN 请求计入日预算。
+///
 /// # Errors
-/// 建目录、网络或写文件失败。
+/// 建目录、网络、超限或写文件失败。
 pub async fn download_media_to_dir(
     urls: &[String],
     out_dir: &Path,
 ) -> Result<Vec<PathBuf>, String> {
+    let mut limiter = RateLimiter::new(RateLimitConfig::default());
+    let store = BudgetStore::default_location();
+    store.restore_into(&mut limiter);
+    download_media_to_dir_with(
+        urls,
+        out_dir,
+        &DownloadLimits::default(),
+        &mut limiter,
+        Some(&store),
+    )
+    .await
+}
+
+/// 下载一组媒体 URL，显式指定限流器、预算存储与上限（CLI 复用 API 客户端的限流状态）。
+///
+/// # Errors
+/// 建目录、超限、限流/预算耗尽、网络或写文件失败。
+pub async fn download_media_to_dir_with(
+    urls: &[String],
+    out_dir: &Path,
+    limits: &DownloadLimits,
+    limiter: &mut RateLimiter,
+    budget: Option<&BudgetStore>,
+) -> Result<Vec<PathBuf>, String> {
+    if urls.len() > limits.max_files {
+        return Err(format!(
+            "超出单次下载张数上限（{} 个，最多 {} 个）",
+            urls.len(),
+            limits.max_files
+        ));
+    }
     std::fs::create_dir_all(out_dir).map_err(|err| format!("创建下载目录失败: {err}"))?;
     let http = WireClient::new("chrome146").map_err(|err| err.to_string())?;
     let mut saved = Vec::new();
+    let mut total_bytes = 0usize;
     for url in urls {
+        limiter
+            .acquire()
+            .await
+            .map_err(|err| format!("下载前限流检查失败: {err}"))?;
+        if let Some(store) = budget {
+            store.persist(limiter);
+        }
         let bytes = fetch_media_with(&http, url).await?;
+        total_bytes = total_bytes.saturating_add(bytes.len());
+        if total_bytes > limits.max_total_bytes {
+            return Err(format!(
+                "超出单次下载体积上限（已下载 {total_bytes} 字节，上限 {} 字节）",
+                limits.max_total_bytes
+            ));
+        }
         let mut name = filename_for(url);
         let mut path = out_dir.join(&name);
         let mut counter = 1;

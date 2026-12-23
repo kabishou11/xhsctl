@@ -6,7 +6,17 @@ use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use xhsctl_core::api::{CreatorApi, CreatorProfile, PostNoteInput};
+use xhsctl_core::policy::RateLimitConfig;
 use xhsctl_core::profile::Endpoints;
+
+fn fast_rate_limit() -> RateLimitConfig {
+    RateLimitConfig {
+        requests_per_second: 1000.0,
+        burst: 1000,
+        daily_budget: 100_000,
+        jitter_fraction: 0.0,
+    }
+}
 
 const DS_PROGRAM: &str =
     "function _dsf(u, input){ var out=[]; for (var i=0;i<16;i++) out.push(0); return out; }";
@@ -221,7 +231,9 @@ async fn creator_publish_image_flow() {
     let log = Arc::new(Mutex::new(Vec::new()));
     tokio::spawn(serve(listener, Arc::clone(&log)));
 
-    let mut api = CreatorApi::new(ready_profile()).expect("客户端");
+    let mut api = CreatorApi::new(ready_profile())
+        .expect("客户端")
+        .with_rate_limit(fast_rate_limit());
     api.endpoints = endpoints(&api_base);
 
     let permit = api.get_file_ids("image").await.expect("上传许可");
@@ -345,7 +357,9 @@ async fn creator_publish_image_flow() {
 
 #[tokio::test]
 async fn post_note_requires_images() {
-    let mut api = CreatorApi::new(ready_profile()).expect("客户端");
+    let mut api = CreatorApi::new(ready_profile())
+        .expect("客户端")
+        .with_rate_limit(fast_rate_limit());
     let error = api
         .post_note(&PostNoteInput::default())
         .await
@@ -511,7 +525,9 @@ async fn creator_publish_video_flow() {
     let log = Arc::new(Mutex::new(Vec::new()));
     tokio::spawn(serve(listener, Arc::clone(&log)));
 
-    let mut api = CreatorApi::new(ready_profile()).expect("客户端");
+    let mut api = CreatorApi::new(ready_profile())
+        .expect("客户端")
+        .with_rate_limit(fast_rate_limit());
     api.endpoints = endpoints(&api_base);
 
     let video = tiny_h264_mp4(64, 48);

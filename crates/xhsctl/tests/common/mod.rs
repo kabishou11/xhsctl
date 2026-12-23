@@ -1,0 +1,168 @@
+//! CLI / MCP 端到端测试共用的本地 mock HTTP 服务端（纯 std，无异步依赖）。
+#![allow(dead_code, reason = "不同测试二进制只用到其中一部分辅助项")]
+
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+/// 本地 mock 服务端：返回小红书接口形状的最小 JSON，并记录命中路径。
+pub struct MockServer {
+    /// `http://127.0.0.1:<port>`
+    pub base: String,
+    hits: Arc<Mutex<Vec<String>>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl MockServer {
+    /// 启动 mock 服务端（后台线程，非阻塞 accept）。
+    pub fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("绑定 mock 端口");
+        listener.set_nonblocking(true).expect("设置非阻塞");
+        let address = listener.local_addr().expect("mock 地址");
+        let hits = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let hits_clone = Arc::clone(&hits);
+        let stop_clone = Arc::clone(&stop);
+        thread::spawn(move || {
+            while !stop_clone.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let hits = Arc::clone(&hits_clone);
+                        thread::spawn(move || handle(&mut stream, &hits));
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        Self {
+            base: format!("http://{address}"),
+            hits,
+            stop,
+        }
+    }
+
+    /// `XHSCTL_TEST_ENDPOINTS` 环境变量值（所有站点指向 mock）。
+    #[must_use]
+    pub fn endpoints_json(&self) -> String {
+        let base = &self.base;
+        format!(
+            r#"{{"api":"{base}","search":"{base}","security":"{base}","web":"{base}","login":"{base}","captcha":"{base}","sem":"{base}","creator_api":"{base}","live":"{base}","upload":"{base}"}}"#
+        )
+    }
+
+    /// 已收到的 `"METHOD /path?query"` 列表。
+    #[must_use]
+    pub fn requests(&self) -> Vec<String> {
+        self.hits.lock().expect("hits 锁").clone()
+    }
+}
+
+impl Drop for MockServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+}
+
+fn handle(stream: &mut TcpStream, hits: &Mutex<Vec<String>>) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let mut buffer = Vec::new();
+    let mut chunk = [0u8; 8192];
+    let header_end = loop {
+        let Ok(read) = stream.read(&mut chunk) else {
+            return;
+        };
+        if read == 0 {
+            return;
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+        if let Some(position) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
+            break position + 4;
+        }
+    };
+    let head = String::from_utf8_lossy(&buffer[..header_end - 4]).into_owned();
+    let mut lines = head.split("\r\n");
+    let request_line = lines.next().unwrap_or_default().to_owned();
+    let mut parts = request_line.split(' ');
+    let method = parts.next().unwrap_or_default().to_owned();
+    let path = parts.next().unwrap_or_default().to_owned();
+    let headers: Vec<(String, String)> = lines
+        .filter(|line| !line.is_empty())
+        .filter_map(|line| line.split_once(':'))
+        .map(|(name, value)| (name.trim().to_lowercase(), value.trim().to_owned()))
+        .collect();
+    let content_length: usize = headers
+        .iter()
+        .find(|(name, _)| name == "content-length")
+        .and_then(|(_, value)| value.parse().ok())
+        .unwrap_or(0);
+    let mut body = buffer[header_end..].to_vec();
+    while body.len() < content_length {
+        let Ok(read) = stream.read(&mut chunk) else {
+            break;
+        };
+        if read == 0 {
+            break;
+        }
+        body.extend_from_slice(&chunk[..read]);
+    }
+    hits.lock()
+        .expect("hits 锁")
+        .push(format!("{method} {path}"));
+    let body_out = scripted(&path);
+    let response = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+        body_out.len(),
+        body_out
+    );
+    let _ = stream.write_all(response.as_bytes());
+}
+
+fn scripted(path: &str) -> String {
+    let path_only = path.split('?').next().unwrap_or(path);
+    match path_only {
+        "/api/sns/web/v2/user/me" => {
+            r#"{"success":true,"msg":"","data":{"user_id":"u1","guest":false,"nickname":"测试用户"}}"#.to_owned()
+        }
+        "/api/sns/web/v2/search/notes" => r#"{"success":true,"msg":"","data":{"items":[{"id":"note-1","xsec_token":"tok-1","note_card":{"display_title":"咖啡探店指南","user":{"user_id":"u1","nickname":"测试用户"},"interact_info":{"liked_count":"1.2万","collected_count":"300","comment_count":"45","share_count":"10"}}},{"id":"note-2","xsec_token":"tok-2","note_card":{"display_title":"咖啡器具清单","user":{"user_id":"u2","nickname":"作者B"},"interact_info":{"liked_count":"200","collected_count":"50","comment_count":"5","share_count":"1"}}}],"has_more":false}}"#.to_owned(),
+        "/api/sns/web/v1/feed" => r#"{"success":true,"msg":"","data":{"items":[{"id":"note-1","xsec_token":"tok-1","note_card":{"display_title":"咖啡探店指南","desc":"正文内容","type":"normal","user":{"user_id":"u1","nickname":"测试用户"},"interact_info":{"liked_count":"1.2万","collected_count":"300","comment_count":"45","share_count":"10"},"tag_list":[{"name":"咖啡"}],"image_list":[{"url_default":"https://sns-webpic-qc.xhscdn.com/a/b/notes_pre_post/n1!nd"}]}}]}}"#.to_owned(),
+        "/api/sns/web/v2/comment/page" => r#"{"success":true,"msg":"","data":{"comments":[{"id":"c1","note_id":"note-1","content":"咖啡豆推荐","like_count":"5","sub_comment_has_more":false,"sub_comment_count":0,"user_info":{"user_id":"u2","nickname":"读者"},"sub_comments":[]}],"has_more":false,"cursor":""}}"#.to_owned(),
+        "/api/sns/web/v2/comment/sub/page" => {
+            r#"{"success":true,"msg":"","data":{"comments":[],"has_more":false,"cursor":""}}"#.to_owned()
+        }
+        "/api/sns/web/v1/user/otherinfo" => {
+            r#"{"success":true,"msg":"","data":{"user":{"user_id":"u1","nickname":"测试用户","fans":100},"user_id":"u1"}}"#.to_owned()
+        }
+        "/api/sns/web/v1/user_posted" => r#"{"success":true,"msg":"","data":{"notes":[{"id":"note-1","xsec_token":"tok-1","note_card":{"display_title":"咖啡探店指南","user":{"user_id":"u1","nickname":"测试用户"},"interact_info":{"liked_count":"1.2万","collected_count":"300","comment_count":"45","share_count":"10"}}},{"id":"note-2","xsec_token":"tok-2","note_card":{"display_title":"咖啡器具清单","user":{"user_id":"u1","nickname":"测试用户"},"interact_info":{"liked_count":"200","collected_count":"50","comment_count":"5","share_count":"1"}}}],"cursor":"","has_more":false}}"#.to_owned(),
+        "/api/sns/web/unread_count" => {
+            r#"{"success":true,"msg":"","data":{"count":3,"mentions":1}}"#.to_owned()
+        }
+        "/api/sns/web/v1/you/mentions" => {
+            r#"{"success":true,"msg":"","data":{"message_list":[{"id":"m1","title":"有人@你"}],"cursor":"","has_more":false}}"#.to_owned()
+        }
+        "/api/sns/web/v1/you/likes" | "/api/sns/web/v1/you/connections" => {
+            r#"{"success":true,"msg":"","data":{"message_list":[],"cursor":"","has_more":false}}"#.to_owned()
+        }
+        _ => r#"{"success":true,"msg":"ok","data":{}}"#.to_owned(),
+    }
+}
+
+/// 写入一个可用的 PC 会话文件（dsl 预置以避免懒取 DS 请求）。
+pub fn write_mock_session(home: &str) {
+    let session = serde_json::json!({
+        "cookies": "a1=abc123; web_session=sess-1; webId=wid; loadts=1760000000000; webBuild=6.57.6",
+        "user_id": "u1",
+        "login_source": "qrcode",
+        "dsl": "1792000000123;1792000000123"
+    });
+    std::fs::write(
+        std::path::Path::new(home).join("session.json"),
+        session.to_string(),
+    )
+    .expect("写入 mock 会话");
+}

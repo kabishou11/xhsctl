@@ -1299,6 +1299,39 @@ pub(crate) fn ensure_success(result: &ApiResult) -> Result<(), CtlError> {
     }
 }
 
+/// 测试 / 自托管代理用端点覆盖：`XHSCTL_TEST_ENDPOINTS` 为 JSON 对象（字段同 `Endpoints`）。
+///
+/// 仅在显式设置该环境变量时生效；未设置时一律使用线上默认域名。
+fn test_endpoints_override() -> Option<xhsctl_core::profile::Endpoints> {
+    let raw = std::env::var("XHSCTL_TEST_ENDPOINTS").ok()?;
+    if raw.trim().is_empty() {
+        return None;
+    }
+    let value: Value = serde_json::from_str(&raw).ok()?;
+    let object = value.as_object()?;
+    let mut endpoints = xhsctl_core::profile::Endpoints::default();
+    let apply = |field: &str, target: &mut String| {
+        if let Some(text) = object.get(field).and_then(Value::as_str)
+            && !text.is_empty()
+        {
+            text.clone_into(target);
+        }
+    };
+    apply("web", &mut endpoints.web);
+    apply("api", &mut endpoints.api);
+    apply("search", &mut endpoints.search);
+    apply("login", &mut endpoints.login);
+    apply("security", &mut endpoints.security);
+    apply("captcha", &mut endpoints.captcha);
+    apply("sem", &mut endpoints.sem);
+    apply("creator_api", &mut endpoints.creator_api);
+    apply("live", &mut endpoints.live);
+    apply("pgy", &mut endpoints.pgy);
+    apply("upload", &mut endpoints.upload);
+    apply("push", &mut endpoints.push);
+    Some(endpoints)
+}
+
 pub(crate) fn load_api() -> Result<PcApi, CtlError> {
     let store = SessionStore::default_location();
     let Some(saved) = store.load().map_err(store_err)? else {
@@ -1318,6 +1351,9 @@ pub(crate) fn load_api() -> Result<PcApi, CtlError> {
         .with_budget_store(BudgetStore::default_location())
         .with_sign_format(selected_sign_format())
         .with_session_path(session_path);
+    if let Some(endpoints) = test_endpoints_override() {
+        api.endpoints = endpoints;
+    }
     if risk.rate_halved {
         api.rate_limiter.halve();
     }
@@ -3800,6 +3836,9 @@ pub(crate) fn load_creator_api() -> Result<CreatorApi, CtlError> {
                 .with_session_path(session_path)
         })
         .map_err(|err| api_err(&err))?;
+    if let Some(endpoints) = test_endpoints_override() {
+        api.endpoints = endpoints;
+    }
     if risk.rate_halved {
         api.rate_limiter.halve();
     }

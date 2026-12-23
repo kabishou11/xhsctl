@@ -5,6 +5,8 @@ use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 
+mod common;
+
 struct McpClient {
     child: std::process::Child,
     stdin: std::process::ChildStdin,
@@ -13,14 +15,21 @@ struct McpClient {
 
 impl McpClient {
     fn start(home: &str) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_xhsctl"))
+        Self::start_with_env(home, &[])
+    }
+
+    fn start_with_env(home: &str, extra_env: &[(&str, &str)]) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_xhsctl"));
+        command
             .arg("mcp")
             .env("XHSCTL_HOME", home)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("启动 xhsctl mcp");
+            .stderr(Stdio::piped());
+        for (key, value) in extra_env {
+            command.env(key, value);
+        }
+        let mut child = command.spawn().expect("启动 xhsctl mcp");
         let stdin = child.stdin.take().expect("stdin");
         let stdout = BufReader::new(child.stdout.take().expect("stdout"));
         Self {
@@ -219,4 +228,127 @@ fn stdio_handshake_and_tools() {
     assert_eq!(payload["dry_run"], true);
     assert_eq!(payload["checklist_ok"], true, "{payload}");
     assert_eq!(payload["checks"].as_array().expect("checks").len(), 7);
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "端到端验证 MCP 会话 + mock 端点 + 投影字段 + 共享限流"
+)]
+fn mock_endpoints_tool_flow() {
+    let home = temp_home();
+    common::write_mock_session(&home);
+    let server = common::MockServer::start();
+    let endpoints = server.endpoints_json();
+    let mut client = McpClient::start_with_env(&home, &[("XHSCTL_TEST_ENDPOINTS", &endpoints)]);
+
+    client.send(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "mock-test", "version": "0.1"}
+        }
+    }));
+    let init = client.read();
+    assert_eq!(init["result"]["serverInfo"]["name"], "xhsctl");
+    client.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+
+    // xhs_get_me
+    client.send(&json!({
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": {"name": "xhs_get_me", "arguments": {}}
+    }));
+    let me = client.read();
+    assert_eq!(me["result"]["isError"], false, "{me}");
+    let text = me["result"]["content"][0]["text"].as_str().expect("text");
+    let payload: Value = serde_json::from_str(text).expect("JSON");
+    assert_eq!(payload["user_id"], "u1");
+
+    // xhs_search_notes：limit 前置 + fields 点路径投影
+    client.send(&json!({
+        "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+        "params": {
+            "name": "xhs_search_notes",
+            "arguments": {
+                "query": "咖啡",
+                "limit": 2,
+                "fields": ["id", "note_card.display_title"]
+            }
+        }
+    }));
+    let search = client.read();
+    assert_eq!(search["result"]["isError"], false, "{search}");
+    let text = search["result"]["content"][0]["text"]
+        .as_str()
+        .expect("text");
+    let payload: Value = serde_json::from_str(text).expect("JSON");
+    assert_eq!(payload["items"].as_array().expect("items").len(), 2);
+    assert_eq!(payload["items"][0]["id"], "note-1");
+    assert_eq!(
+        payload["items"][0]["note_card.display_title"],
+        "咖啡探店指南"
+    );
+    assert!(
+        payload["items"][0].get("xsec_token").is_none(),
+        "投影后只保留指定字段"
+    );
+
+    // xhs_comment_analysis
+    client.send(&json!({
+        "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+        "params": {
+            "name": "xhs_comment_analysis",
+            "arguments": {"note_id": "note-1", "xsec_token": "tok-1", "limit": 10}
+        }
+    }));
+    let analysis = client.read();
+    assert_eq!(analysis["result"]["isError"], false, "{analysis}");
+    let text = analysis["result"]["content"][0]["text"]
+        .as_str()
+        .expect("text");
+    let payload: Value = serde_json::from_str(text).expect("JSON");
+    assert_eq!(payload["analysis"]["top_comments"], 1);
+
+    // xhs_get_notifications_detail（mentions）
+    client.send(&json!({
+        "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+        "params": {
+            "name": "xhs_get_notifications_detail",
+            "arguments": {"kind": "mentions", "limit": 5}
+        }
+    }));
+    let mentions = client.read();
+    assert_eq!(mentions["result"]["isError"], false, "{mentions}");
+    let text = mentions["result"]["content"][0]["text"]
+        .as_str()
+        .expect("text");
+    let payload: Value = serde_json::from_str(text).expect("JSON");
+    assert_eq!(payload["kind"], "mentions");
+    assert_eq!(payload["items"].as_array().expect("items").len(), 1);
+
+    // 请求确实打到 mock 端点
+    let requests = server.requests();
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("/api/sns/web/v2/user/me"))
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("/api/sns/web/v2/search/notes"))
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("/api/sns/web/v1/feed"))
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("/api/sns/web/v2/comment/page"))
+    );
 }

@@ -4,6 +4,8 @@ use std::process::Command;
 
 use serde_json::Value;
 
+mod common;
+
 fn run(args: &[&str], home: &str) -> (i32, Value, String) {
     let output = Command::new(env!("CARGO_BIN_EXE_xhsctl"))
         .args(args)
@@ -983,4 +985,123 @@ fn creator_retry_requires_yes_and_history_record() {
     );
     assert_eq!(code, 5, "不存在的发布历史 → not-found");
     assert_eq!(json["error"]["kind"], "not-found");
+}
+
+#[test]
+fn mock_endpoints_end_to_end_flow() {
+    let home = temp_home();
+    common::write_mock_session(&home);
+    let server = common::MockServer::start();
+    let endpoints = server.endpoints_json();
+    let env = [("XHSCTL_TEST_ENDPOINTS", endpoints.as_str())];
+
+    // 1) user/me
+    let (code, json, _) = run_env(&["--format", "json", "me"], &home, &env);
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["user_id"], "u1");
+
+    // 2) 搜索（limit 前置）
+    let (code, json, _) = run_env(
+        &["--format", "json", "search", "咖啡", "--limit", "2"],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["meta"]["count"], 2);
+    assert_eq!(json["data"]["items"][0]["id"], "note-1");
+
+    // 3) 笔记详情
+    let note_url = "https://www.xiaohongshu.com/explore/note-1?xsec_token=tok-1";
+    let (code, json, _) = run_env(&["--format", "json", "note", note_url], &home, &env);
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["items"][0]["id"], "note-1");
+
+    // 4) 评论只读聚合
+    let (code, json, _) = run_env(&["--format", "json", "comments", note_url], &home, &env);
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["analysis"]["top_comments"], 1);
+    assert_eq!(json["data"]["analysis"]["author_reply_rate"], 0.0);
+    assert_eq!(
+        json["data"]["analysis"]["pending_replies"]
+            .as_array()
+            .expect("pending")
+            .len(),
+        1
+    );
+
+    // 5) track / track --all / report
+    let (code, json, _) = run_env(&["--format", "json", "track", note_url], &home, &env);
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["metrics"]["liked"], 12000);
+    let (code, json, _) = run_env(&["--format", "json", "track", "--all"], &home, &env);
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["ok_count"], 1);
+    let (code, json, _) = run_env(&["--format", "json", "report", "--days", "7"], &home, &env);
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["notes"][0]["note_id"], "note-1");
+
+    // 6) 用户信息 + 笔记列表（limit 截断）
+    let user_url = "https://www.xiaohongshu.com/user/profile/u1";
+    let (code, json, _) = run_env(
+        &[
+            "--format", "json", "user", user_url, "--notes", "--limit", "1",
+        ],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["kind"], "notes");
+    assert_eq!(json["data"]["items"].as_array().expect("items").len(), 1);
+    assert_eq!(json["meta"]["truncated"], true);
+
+    // 7) 通知只读
+    let (code, json, _) = run_env(&["--format", "json", "notify", "unread"], &home, &env);
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["count"], 3);
+    let (code, json, _) = run_env(&["--format", "json", "notify", "mentions"], &home, &env);
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["meta"]["count"], 1);
+
+    // 8) research --save → 选题库
+    let (code, json, _) = run_env(
+        &[
+            "--format", "json", "research", "咖啡", "--limit", "2", "--save",
+        ],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["analysis"]["count"], 2);
+    assert!(json["data"]["saved_topic_id"].is_i64());
+    let (code, json, _) = run_env(&["--format", "json", "topic", "list"], &home, &env);
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["items"][0]["keyword"], "咖啡");
+
+    // 确认请求确实打到了 mock 的各个端点
+    let requests = server.requests();
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("/api/sns/web/v2/user/me"))
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("/api/sns/web/v2/search/notes"))
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("/api/sns/web/v1/feed"))
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("/api/sns/web/v2/comment/page"))
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("/api/sns/web/v1/user_posted"))
+    );
 }

@@ -95,7 +95,7 @@ fn selected_sign_format() -> SignFormat {
 enum McpAction {
     /// 把 xhsctl mcp 写入各 Agent 的 MCP 配置（先备份原文件）
     Install {
-        /// 目标客户端：auto | claude-code | claude-desktop | cursor | gemini
+        /// 目标客户端：auto | claude-code | claude-desktop | cursor | gemini | codex
         #[arg(long, default_value = "auto")]
         client: String,
     },
@@ -5204,11 +5204,13 @@ fn mcp_config_targets(client: &str) -> Vec<(&'static str, std::path::PathBuf)> {
     let claude_desktop = home.join("Library/Application Support/Claude/claude_desktop_config.json");
     let cursor = home.join(".cursor/mcp.json");
     let gemini = home.join(".gemini/settings.json");
+    let codex = home.join(".codex/config.toml");
     match client {
         "claude-code" => vec![("claude-code", claude_code)],
         "claude-desktop" => vec![("claude-desktop", claude_desktop)],
         "cursor" => vec![("cursor", cursor)],
         "gemini" => vec![("gemini", gemini)],
+        "codex" => vec![("codex", codex)],
         "auto" => {
             let mut targets = Vec::new();
             if claude_code.exists() || home.join(".claude").exists() {
@@ -5223,13 +5225,70 @@ fn mcp_config_targets(client: &str) -> Vec<(&'static str, std::path::PathBuf)> {
             if home.join(".gemini").exists() {
                 targets.push(("gemini", gemini));
             }
+            if home.join(".codex").exists() {
+                targets.push(("codex", codex));
+            }
             targets
         }
         _ => Vec::new(),
     }
 }
 
+/// 写入 Codex CLI 的 TOML 配置：`[mcp_servers.xhsctl] command/args`（写前备份）。
+fn install_mcp_toml_entry(path: &Path, entry: &Value) -> Result<(), String> {
+    let existed = path.exists();
+    let mut doc = if existed {
+        let text = std::fs::read_to_string(path)
+            .map_err(|err| format!("读取 {} 失败: {err}", path.display()))?;
+        text.parse::<toml_edit::DocumentMut>()
+            .map_err(|err| format!("解析 {} 失败: {err}", path.display()))?
+    } else {
+        toml_edit::DocumentMut::new()
+    };
+    if existed {
+        let backup = path.with_extension("xhsctl.bak");
+        std::fs::copy(path, &backup)
+            .map_err(|err| format!("备份 {} 失败: {err}", backup.display()))?;
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| format!("创建目录失败: {err}"))?;
+    }
+    let command = entry["command"]
+        .as_str()
+        .ok_or_else(|| "MCP 配置缺少 command".to_owned())?;
+    let args: Vec<String> = entry["args"]
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .filter_map(Value::as_str)
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let servers = doc
+        .as_table_mut()
+        .entry("mcp_servers")
+        .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()));
+    let Some(servers_table) = servers.as_table_mut() else {
+        return Err(format!("{} 的 mcp_servers 不是表", path.display()));
+    };
+    let mut server = toml_edit::Table::new();
+    server.insert("command", toml_edit::value(command));
+    let mut args_array = toml_edit::Array::new();
+    for arg in args {
+        args_array.push(arg);
+    }
+    server.insert("args", toml_edit::value(args_array));
+    servers_table.insert("xhsctl", toml_edit::Item::Table(server));
+    std::fs::write(path, doc.to_string())
+        .map_err(|err| format!("写入 {} 失败: {err}", path.display()))?;
+    Ok(())
+}
+
 fn install_mcp_entry(path: &Path, entry: &Value) -> Result<(), String> {
+    if path.extension().is_some_and(|ext| ext == "toml") {
+        return install_mcp_toml_entry(path, entry);
+    }
     let existed = path.exists();
     let mut root: Value = if existed {
         let text = std::fs::read_to_string(path)
@@ -5271,7 +5330,7 @@ fn cmd_mcp_install(client: &str) -> Result<(Value, Value), CtlError> {
             ErrorKind::Usage,
             format!("未知客户端或未检测到可安装的客户端: {client}"),
         )
-        .with_hint("可用：auto | claude-code | claude-desktop | cursor | gemini"));
+        .with_hint("可用：auto | claude-code | claude-desktop | cursor | gemini | codex"));
     }
     let entry = json!({"command": xhsctl_bin(), "args": ["mcp"], "env": {}});
     let mut results = Vec::new();

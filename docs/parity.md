@@ -63,7 +63,7 @@
 | 二次检查 / 审计 | 测试通过 | 写操作四态（attempt/blocked/success/failed）、审计失败 stderr 告警 + 非零退出；`audit list` 可读；`logout`/`creator logout`/`risk clear`/`mcp install`/`skill install`/`db restore`/`login --cookie` 均落审计 |
 | MCP：41 个只读工具（stdio + Streamable HTTP） | 测试通过 | 原 13 个 + `xhs_doctor`、`xhs_risk_status`、`xhs_search_filter`、`xhs_get_trending`、`xhs_get_user_likes`、`xhs_get_user_collects`、`xhs_get_notifications_detail`、`xhs_get_inbox`、`xhs_comment_analysis`、`xhs_get_creator_me`、`xhs_get_creator_notes`、`xhs_get_creator_topics`、`xhs_list_tracked`、`xhs_report`、`xhs_audit_list`、`xhs_list_topics`、`xhs_topic_calendar`、`xhs_list_benchmarks`、`xhs_list_assets`、`xhs_list_publish_history`、`xhs_analyze_user`、`xhs_pgy_users`、`xhs_pgy_user_detail`、`xhs_qf_users`、`xhs_live_room`、`xhs_im_chats`、`xhs_im_history`、`xhs_publish_preview`；带 `limit`（前置 + truncated）、`fields`（点路径）、`summary` 与 `readOnlyHint` |
 | MCP HTTP 安全 | 测试通过 | 默认示例只绑回环；非回环地址必须 `--token`，请求需 `Authorization: Bearer <token>` 或 `x-xhsctl-token` |
-| MCP 安装器 / Skill 安装 | 测试通过 | `mcp install --client auto|claude-code|claude-desktop|cursor|gemini`（写前备份 `.xhsctl.bak`）、`skill install` 到 `~/.agents/skills/xhsctl/` |
+| MCP 安装器 / Skill 安装 | 测试通过 | `mcp install --client auto|claude-code|claude-desktop|cursor|gemini|codex`（Codex 写 TOML `[mcp_servers.xhsctl]`，保留其他配置）（写前备份 `.xhsctl.bak`）、`skill install` 到 `~/.agents/skills/xhsctl/` |
 | 发布工程（README/SKILL/Dockerfile/install.sh/CI/release） | 已实现 | release.yml 的 musl 交叉构建需在真实 tag 上验证 |
 
 ## 4. 合规边界（不做）

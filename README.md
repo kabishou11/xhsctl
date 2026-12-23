@@ -95,7 +95,7 @@ xhsctl risk status && xhsctl risk verify && xhsctl risk clear
 xhsctl mcp                                   # stdio
 xhsctl mcp --http 127.0.0.1:8765             # Streamable HTTP（仅回环可省略 --token）
 xhsctl mcp --http 0.0.0.0:8765 --token "$(openssl rand -hex 24)"   # 非回环必须带 --token
-xhsctl mcp install --client auto             # 写入本机已安装 Agent 的配置（先备份）
+xhsctl mcp install --client auto             # 写入本机已安装 Agent 的配置（先备份；支持 claude-code/desktop/cursor/gemini/codex）
 xhsctl skill install                         # 安装 SKILL.md 到 ~/.agents/skills/xhsctl/
 ```
 

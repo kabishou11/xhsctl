@@ -262,6 +262,57 @@ fn mcp_install_writes_config_with_backup() {
 }
 
 #[test]
+fn mcp_install_codex_toml_config_merges_and_backs_up() {
+    let home = temp_home();
+    let env = [("HOME", home.as_str())];
+    let codex_dir = std::path::Path::new(&home).join(".codex");
+    std::fs::create_dir_all(&codex_dir).expect("创建 .codex");
+    let config_path = codex_dir.join("config.toml");
+    std::fs::write(
+        &config_path,
+        "model = \"gpt-5\"\n\n[mcp_servers.other]\ncommand = \"other\"\n",
+    )
+    .expect("写入已有 TOML");
+
+    let (code, json, _) = run_env(
+        &["--format", "json", "mcp", "install", "--client", "codex"],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["clients"][0]["installed"], true, "{json}");
+    assert_eq!(json["data"]["clients"][0]["client"], "codex");
+    let text = std::fs::read_to_string(&config_path).expect("读取 TOML");
+    assert!(text.contains("model = \"gpt-5\""), "{text}");
+    assert!(text.contains("[mcp_servers.other]"), "{text}");
+    assert!(text.contains("[mcp_servers.xhsctl]"), "{text}");
+    assert!(text.contains("args = [\"mcp\"]"), "{text}");
+
+    // 再次安装：先备份，且不破坏其他配置
+    let (code, json, _) = run_env(
+        &["--format", "json", "mcp", "install", "--client", "codex"],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 0, "{json}");
+    let backup = codex_dir.join("config.xhsctl.bak");
+    assert!(backup.exists(), "第二次安装应留下备份");
+    let backup_text = std::fs::read_to_string(backup).expect("读取备份");
+    assert!(backup_text.contains("model = \"gpt-5\""), "{backup_text}");
+    assert!(
+        backup_text.contains("[mcp_servers.xhsctl]"),
+        "{backup_text}"
+    );
+    let text = std::fs::read_to_string(&config_path).expect("读取 TOML 2");
+    assert!(text.contains("[mcp_servers.xhsctl]"), "{text}");
+    assert_eq!(
+        text.matches("[mcp_servers.xhsctl]").count(),
+        1,
+        "不应重复写入多个 xhsctl 表"
+    );
+}
+
+#[test]
 fn mcp_http_announces_url() {
     use std::io::{BufRead, BufReader};
     let home = temp_home();

@@ -39,6 +39,23 @@ xhsctl export --out notes.csv
 # 下载去水印图片/视频
 xhsctl download "https://www.xiaohongshu.com/explore/<note_id>?xsec_token=..." --out ./media
 
+# 创作者平台（Creator）
+xhsctl creator login                         # 扫码登录创作者平台
+xhsctl creator me                            # 创作者账号信息
+xhsctl creator notes --limit 20              # 已发布作品
+xhsctl creator topics "露营"                 # 话题搜索
+xhsctl creator publish --title "标题" --desc "正文" --topics "露营,装备" --images a.png,b.png
+xhsctl creator publish --title "标题" --images a.png --yes   # 确认后单次发布（写审计）
+
+# 直播与私信（只读优先；发送类需要 --yes）
+xhsctl live categories
+xhsctl live square --category ""
+xhsctl live room <room_id>
+xhsctl im chats --limit 50
+xhsctl im history <user_id> --limit 30
+xhsctl im unread
+xhsctl im send <user_id> --content "你好" --yes   # 写操作：单次 + 人工确认
+
 # MCP
 xhsctl mcp                                   # stdio
 xhsctl mcp --http 127.0.0.1:8765             # Streamable HTTP

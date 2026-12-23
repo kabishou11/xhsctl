@@ -1,6 +1,6 @@
 # 02f Creator（创作者平台）签名
 
-> 参考实现：`Spider_XHS` @ `7b5a8f3`，目录前缀 `R = /Users/kabishou11/媒体运营/_ref/Spider_XHS/`。
+> 参考实现：`Spider_XHS` @ `7b5a8f3`，目录前缀 `R = _ref/Spider_XHS/`。
 > 行号以该提交为准。「已确认」= 直接读代码/数据得出；「⚠️ 未确认」= 需执行代码、访问服务端或参考实现没有交代。
 > 本文没有执行参考仓库的任何代码。涉及的第三方库 `crypto-js@4.2.0`（MIT）语义，是用 curl 下载其**公开发布**的源码只读核对的，文件在 `/tmp/xhs_spec_check/cj_*.js`。
 

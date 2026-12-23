@@ -1,6 +1,6 @@
 # 00 · 总览：仓库地图、平台常量、调用约定、依赖与入口
 
-> 参考仓库：`/Users/kabishou11/媒体运营/_ref/Spider_XHS`，git 提交 `7b5a8f35516276fb18ec21e50dab5e081d689ca1`（提交说明 `docs: add AdsPower sponsor ad (#199)`）。
+> 参考仓库：`_ref/Spider_XHS`，git 提交 `7b5a8f35516276fb18ec21e50dab5e081d689ca1`（提交说明 `docs: add AdsPower sponsor ad (#199)`）。
 > 本文所有 `路径:行号` 均相对该仓库根目录。只读审阅，未执行任何上游代码。
 > 标注约定：**[已确认]** = 直接读自源码/数据文件；**⚠️ 未确认** = 推断或需运行才能证实。
 

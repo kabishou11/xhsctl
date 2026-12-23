@@ -1,0 +1,39 @@
+# 上游功能对照表
+
+> 状态只有四种：**已实现**（代码在，尚无专门测试）、**测试通过**（有自动化测试覆盖）、
+> **暂缓**（未到对应里程碑）、**不做**（合规边界排除）。
+> 当前进度：M1 地基（协议核心层）。逐方法的细表随 M2–M7 展开，本文件先按能力组追踪。
+
+## 1. 协议核心层（M1）
+
+| 能力组 | 上游对应 | 状态 | 说明 |
+|---|---|---|---|
+| 签名：MNS 三档 | `mns.js` / `xhs_core/js` | 测试通过 | KAT 194 项逐字节一致 |
+| 签名：`x-s` 信封（含 webSsk x5/x6/x7） | `sign.js` | 测试通过 | 同上 |
+| 签名：`x-s-common`（含 x12） | `xs_common.js` | 测试通过 | 同上 |
+| 签名：`b1` 采集器 | `b1.js` | 测试通过 | KAT + 模板全链对拍 |
+| 标识：`a1` / `webId` / traceid / `search_id` / `xy-direction` | `params.py` | 测试通过 | KAT |
+| 握手：SSK（X25519 + AES-256-GCM） | `ssk.py` | 测试通过 | KAT + 冷链 mock 握手 |
+| 签名：`profileData`（DES-ECB） | `profile.js` | 测试通过 | KAT |
+| 签名：`x-rap-param` | xhshow（MIT） | 测试通过 | KAT 29 项（双源） |
+| 线上形态：28 张头顺序表 | `params.py` | 测试通过 | 契约校验 + 本地回显服务端断言 |
+| 线上形态：有序 Cookie 存储（host 隔离） | `xhs_core/cookies.py` | 测试通过 | 穿插/登记序/host 只发 `acw_tc` |
+| 传输层：Chrome 模拟 + 有序头发送 | `BrowserHttpClient` | 测试通过 | wreq；HTTP/1.1 回显集成测试 |
+| 会话状态机：材料表 / tier 决策树 / 状态机 | `xhs_pc/state.py` | 测试通过 | 含 Creator 两档与路由 |
+| 会话状态机：b1 运行时模板 | `state.py` `B1RuntimeState` | 测试通过 | PC + Creator |
+| 会话状态机：`next_sign_context` | `state.py` | 测试通过 | PC + Creator |
+| 参数装配：`generate_request_params` | `params.py` | 测试通过 | 校验/签名/头模板 |
+| 设备档案：`PcDeviceProfile` | `state.py` | 测试通过 | 构造 / 回写 / 命名 b1 缓存 |
+| 登录：PC 冷启动链（9 步） | `generate_init_cookies` | 测试通过 | 端到端 mock 服务端 |
+| 登录：PC webprofile（`_fetch_gid`） | `_fetch_gid` | 暂缓 | M1 剩余 |
+| 登录：PC 二维码 / 手机号 | `qrcode_login` / `phone_login` | 暂缓 | M1 剩余 |
+| JS 引擎：`websectiga` | `websectiga_cli.js` | 暂缓 | M1 剩余（rquickjs） |
+| 限流 / 重试 / 错误退出码 | —（上游缺失） | 暂缓 | M1 剩余 |
+| 登录：Creator 冷启动 / 派生 | `xhs_creator_login_apis.py` | 暂缓 | M5 |
+| 业务：PC 读接口 | `apis/xhs_pc_apis.py` | 暂缓 | M2 |
+| 业务：PC 写接口 | 同域 | 暂缓 | 按合规边界单次 + 人工确认 |
+| Creator 接口 / 发布 | `apis/xhs_creator_*.py` | 暂缓 | M5 |
+| 私信 / 直播 | `apis/xhs_live.py` 等 | 暂缓 | M6；弹幕、批量合作邀请列为高风险 |
+| 蒲公英 / 千帆 | `xhs_pugongying_util.py` 等 | 暂缓 | M7 |
+| 数据下载（去水印） | `xhs_utils/download_util.py` | 暂缓 | M3（修掉上游并发/去重缺陷） |
+| 无人值守循环 / 自动回复 / 模拟互动 / 多账号矩阵 / 代理池 / 验证码自动绕过 | 上游部分脚本提供 | 不做 | 平台合规边界（见 [compliance.md](compliance.md)） |

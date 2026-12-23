@@ -1,6 +1,6 @@
 # 02e `websectiga` 与 DS 签名程序（`_dsl` / `_dsf`）
 
-> 参考实现：`Spider_XHS` @ `7b5a8f3`，目录前缀 `R = /Users/kabishou11/媒体运营/_ref/Spider_XHS/`。
+> 参考实现：`Spider_XHS` @ `7b5a8f3`，目录前缀 `R = _ref/Spider_XHS/`。
 > 行号以该提交为准。「已确认」= 直接读代码得出；「⚠️ 未确认」= 需执行代码、访问服务端或参考实现没有交代。
 > 本文没有执行参考仓库的任何代码。
 

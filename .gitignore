@@ -20,6 +20,10 @@ spikes/**/captures/
 spikes/sign/pydeps/
 spikes/sign/venv*/
 
+# Python 字节码
+__pycache__/
+*.pyc
+
 # macOS
 .DS_Store
 

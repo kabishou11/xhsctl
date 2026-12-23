@@ -11,7 +11,10 @@ import os
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "pydeps"))
-sys.path.insert(0, "/Users/kabishou11/媒体运营/_ref/xhshow/src")
+sys.path.insert(0, os.environ.get(
+    "XHSCTL_XHSHOW_SRC",
+    os.path.join(HERE, "..", "..", "..", "_ref", "xhshow", "src"),
+))
 
 from xhshow.core import xrap  # noqa: E402
 from xhshow.utils.hash import xxh32  # noqa: E402

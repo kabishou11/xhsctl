@@ -29,7 +29,7 @@ xhsctl doctor                                  # 本地自检（不联网）
 xhsctl config show                             # 默认限流/重试参数与本地文件路径
 
 # 选题与对标调研
-xhsctl research "露营装备" --limit 20 --save   # 4 项互动分布 + 词频，--save 写入选题库
+xhsctl research "露营装备" --limit 20 --save --md brief.md   # 4 项互动分布 + 词频；--save 入库，--md 导出简报
 xhsctl --sign-format xyw user "<user_url>" --notes            # 可选：数据接口改用 XYW_ 签名（默认 XYS_）
 xhsctl discover trending                       # 热搜词；channels / onebox / filter / board / dqa / suggest "关键词"
 xhsctl search "露营装备" --sort 2 --note-time 2 --limit 40   # 6 维筛选

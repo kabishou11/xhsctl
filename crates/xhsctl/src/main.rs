@@ -910,6 +910,9 @@ enum Command {
         /// 把本次调研结论写入本地选题库（topics）
         #[arg(long)]
         save: bool,
+        /// 额外输出 Markdown 调研简报（结论/互动分布/高频词/代表笔记）
+        #[arg(long)]
+        md: Option<String>,
     },
     /// 选题库 / 内容日历（本地 SQLite）
     Topic {
@@ -1433,7 +1436,8 @@ async fn run(cli: Cli) -> Result<(Value, Value), CtlError> {
             keyword,
             limit,
             save,
-        } => cmd_research(&keyword, limit, save).await,
+            md,
+        } => cmd_research(&keyword, limit, save, md.as_deref()).await,
         Command::Topic { action } => cmd_topic(&action),
         Command::Benchmark { action } => cmd_benchmark(&action),
         Command::Discover { action } => cmd_discover(action).await,
@@ -3444,7 +3448,131 @@ fn research_summary(analysis: &Value) -> String {
     )
 }
 
-async fn cmd_research(keyword: &str, limit: usize, save: bool) -> Result<(Value, Value), CtlError> {
+fn md_cell(text: &str) -> String {
+    text.replace('|', "\\|")
+        .replace(['\n', '\r'], " ")
+        .trim()
+        .to_owned()
+}
+
+struct ResearchRow {
+    liked: i64,
+    collected: i64,
+    comment: i64,
+    title: String,
+    link: String,
+}
+
+fn render_research_markdown(
+    keyword: &str,
+    limit: usize,
+    truncated: bool,
+    analysis: &Value,
+    items: &[Value],
+) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "# 选题调研：{keyword}\n");
+    let _ = writeln!(out, "- 生成时间: {}", now_ms());
+    let _ = writeln!(
+        out,
+        "- 样本数: {}（limit {limit}{}）",
+        analysis["count"].as_u64().unwrap_or(0),
+        if truncated { "，已截断" } else { "" }
+    );
+    let _ = writeln!(out, "- 结论: {}\n", research_summary(analysis));
+    let _ = writeln!(out, "## 互动分布\n");
+    let _ = writeln!(out, "| 指标 | 中位 | P25 | P75 | 最大 |");
+    let _ = writeln!(out, "|---|---|---|---|---|");
+    for (label, key) in [
+        ("点赞", "liked"),
+        ("收藏", "collected"),
+        ("评论", "comment"),
+        ("分享", "share"),
+    ] {
+        let stats = &analysis[key];
+        let _ = writeln!(
+            out,
+            "| {label} | {} | {} | {} | {} |",
+            stats["median"], stats["p25"], stats["p75"], stats["max"]
+        );
+    }
+    out.push('\n');
+    let _ = writeln!(out, "## 标题高频词\n");
+    if let Some(words) = analysis["top_words"].as_array() {
+        if words.is_empty() {
+            let _ = writeln!(out, "（无）");
+        } else {
+            let list: Vec<String> = words
+                .iter()
+                .filter_map(|word| {
+                    Some(format!(
+                        "{}（{}）",
+                        word["word"].as_str()?,
+                        word["count"].as_u64()?
+                    ))
+                })
+                .collect();
+            let _ = writeln!(out, "{}", list.join("、"));
+        }
+    }
+    out.push('\n');
+    let _ = writeln!(out, "## 代表笔记（按点赞降序）\n");
+    let _ = writeln!(out, "| 点赞 | 收藏 | 评论 | 标题 | 链接 |");
+    let _ = writeln!(out, "|---|---|---|---|---|");
+    let mut rows: Vec<ResearchRow> = items
+        .iter()
+        .map(|item| {
+            let summary = extract_note_summary(&json!({"items": [item]}));
+            let note_id = note_item_id(item);
+            let token = note_item_xsec_token(item);
+            let link = if note_id.is_empty() {
+                String::new()
+            } else if token.is_empty() {
+                format!("https://www.xiaohongshu.com/explore/{note_id}")
+            } else {
+                format!("https://www.xiaohongshu.com/explore/{note_id}?xsec_token={token}&xsec_source=pc_search")
+            };
+            let (liked, collected, comment, title) = summary.map_or_else(
+                || {
+                    (
+                        0,
+                        0,
+                        0,
+                        note_item_title(item),
+                    )
+                },
+                |s| (s.liked, s.collected, s.comment, s.title),
+            );
+            ResearchRow {
+                liked,
+                collected,
+                comment,
+                title,
+                link,
+            }
+        })
+        .collect();
+    rows.sort_by_key(|row| std::cmp::Reverse(row.liked));
+    for row in rows.iter().take(10) {
+        let _ = writeln!(
+            out,
+            "| {} | {} | {} | {} | {} |",
+            row.liked,
+            row.collected,
+            row.comment,
+            md_cell(&row.title),
+            md_cell(&row.link)
+        );
+    }
+    out
+}
+
+async fn cmd_research(
+    keyword: &str,
+    limit: usize,
+    save: bool,
+    md_out: Option<&str>,
+) -> Result<(Value, Value), CtlError> {
     let params = SearchNoteParams::new(keyword);
     let limit = limit.clamp(1, MAX_ITEMS_LIMIT);
     let mut api = load_api()?;
@@ -3478,6 +3606,15 @@ async fn cmd_research(keyword: &str, limit: usize, save: bool) -> Result<(Value,
             .map_err(db_err)?;
         saved_topic_id = Some(id);
     }
+    let mut md_written: Option<String> = None;
+    if let Some(path) = md_out {
+        let markdown =
+            render_research_markdown(keyword, limit, collected.truncated, &analysis, &items);
+        std::fs::write(path, markdown).map_err(|err| {
+            CtlError::new(ErrorKind::Failure, format!("写 Markdown 简报失败: {err}"))
+        })?;
+        md_written = Some(path.to_owned());
+    }
     let count = items.len();
     Ok((
         json!({
@@ -3485,6 +3622,7 @@ async fn cmd_research(keyword: &str, limit: usize, save: bool) -> Result<(Value,
             "analysis": analysis,
             "items": items,
             "saved_topic_id": saved_topic_id,
+            "md_out": md_written,
         }),
         json!({"count": count, "limit": limit, "truncated": collected.truncated}),
     ))

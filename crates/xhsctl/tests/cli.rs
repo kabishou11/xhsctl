@@ -1419,10 +1419,19 @@ fn mock_endpoints_end_to_end_flow() {
     assert!(xlsx_text.contains("咖啡探店指南"), "xlsx 应含标题");
     assert!(xlsx_text.contains("note_id"), "xlsx 应含表头");
 
-    // 8) research --save → 选题库
+    // 8) research --save → 选题库；--md → Markdown 调研简报
+    let research_md = format!("{home}/research-brief.md");
     let (code, json, _) = run_env(
         &[
-            "--format", "json", "research", "咖啡", "--limit", "2", "--save",
+            "--format",
+            "json",
+            "research",
+            "咖啡",
+            "--limit",
+            "2",
+            "--save",
+            "--md",
+            &research_md,
         ],
         &home,
         &env,
@@ -1430,6 +1439,12 @@ fn mock_endpoints_end_to_end_flow() {
     assert_eq!(code, 0, "{json}");
     assert_eq!(json["data"]["analysis"]["count"], 2);
     assert!(json["data"]["saved_topic_id"].is_i64());
+    assert_eq!(json["data"]["md_out"], research_md);
+    let brief = std::fs::read_to_string(&research_md).expect("调研简报");
+    assert!(brief.starts_with("# 选题调研：咖啡"), "{brief}");
+    assert!(brief.contains("## 互动分布"), "{brief}");
+    assert!(brief.contains("| 点赞 |"), "{brief}");
+    assert!(brief.contains("咖啡探店指南"), "{brief}");
     let (code, json, _) = run_env(&["--format", "json", "topic", "list"], &home, &env);
     assert_eq!(code, 0, "{json}");
     assert_eq!(json["data"]["items"][0]["keyword"], "咖啡");

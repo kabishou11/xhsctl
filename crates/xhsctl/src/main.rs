@@ -32,8 +32,8 @@ use xhsctl_core::model::{
 use xhsctl_core::publish_check::{ImageInfo, PublishCheckInput, VideoInfo, check_publish};
 use xhsctl_core::session::now_ms;
 use xhsctl_core::store::{
-    BudgetStore, CreatorSessionStore, RiskState, RiskStore, SavedCreatorSession, SavedSession,
-    SessionStore,
+    BudgetStore, CreatorSessionStore, IndexEntry, IndexStore, RiskState, RiskStore,
+    SavedCreatorSession, SavedSession, SessionStore,
 };
 use xhsctl_core::vm::WebsectigaVm;
 
@@ -724,9 +724,19 @@ enum Command {
     },
     /// 评论只读聚合：高频词、作者回复率、待回复清单
     Comments {
-        /// 笔记链接（含 xsec_token）
+        /// 笔记链接 / note_id / 短序号（最近列表第 N 条）
         url: String,
         /// 最多拉取一级评论条数（默认 100，上限 500）
+        #[arg(long)]
+        limit: Option<usize>,
+    },
+    /// 查看某条评论的二级回复（支持短序号 / URL / note_id）
+    SubComments {
+        /// 笔记链接 / note_id / 短序号（最近列表第 N 条）
+        note: String,
+        /// 一级评论 ID
+        comment_id: String,
+        /// 最多返回条数（默认 100，上限 500）
         #[arg(long)]
         limit: Option<usize>,
     },
@@ -737,7 +747,7 @@ enum Command {
     },
     /// 笔记详情（--comments 拉评论，可配合 --limit）
     Note {
-        /// 笔记链接（含 xsec_token）
+        /// 笔记链接（含 xsec_token）、裸 note_id 或短序号（最近列表第 N 条）
         url: String,
         /// 拉取评论（一级 + 二级）
         #[arg(long)]
@@ -1050,6 +1060,7 @@ fn compact_item(item: &Value) -> String {
     format!("{id}\t{title}")
 }
 
+#[expect(clippy::too_many_lines, reason = "CLI 命令分发中心，按命令逐项列出")]
 async fn run(cli: Cli) -> Result<(Value, Value), CtlError> {
     match cli.command {
         Command::Login {
@@ -1101,6 +1112,11 @@ async fn run(cli: Cli) -> Result<(Value, Value), CtlError> {
             .await
         }
         Command::Comments { url, limit } => cmd_comments(&url, limit).await,
+        Command::SubComments {
+            note,
+            comment_id,
+            limit,
+        } => cmd_sub_comments(&note, &comment_id, limit).await,
         Command::Notify { action } => cmd_notify(action).await,
         Command::Note {
             url,
@@ -1892,6 +1908,7 @@ struct SearchRequest {
     users: bool,
 }
 
+#[expect(clippy::too_many_lines, reason = "搜索命令含用户/笔记分支与索引保存")]
 async fn cmd_search(req: SearchRequest) -> Result<(Value, Value), CtlError> {
     let SearchRequest {
         query,
@@ -1963,9 +1980,11 @@ async fn cmd_search(req: SearchRequest) -> Result<(Value, Value), CtlError> {
         if !collected.success {
             return Err(CtlError::new(ErrorKind::Failure, collected.msg));
         }
-        let count = collected.items.len();
+        let items = collected.items;
+        save_recent_index(&items, "pc_search");
+        let count = items.len();
         return Ok((
-            json!({"items": collected.items}),
+            json!({"items": items}),
             json!({"count": count, "limit": limit, "truncated": collected.truncated}),
         ));
     }
@@ -1984,6 +2003,9 @@ async fn cmd_search(req: SearchRequest) -> Result<(Value, Value), CtlError> {
         .get("has_more")
         .cloned()
         .unwrap_or(json!(false));
+    if let Some(array) = items.as_array() {
+        save_recent_index(array, "pc_search");
+    }
     let count = items.as_array().map_or(0, Vec::len);
     Ok((
         json!({"items": items}),
@@ -1996,13 +2018,7 @@ async fn cmd_note(
     comments: bool,
     limit: Option<usize>,
 ) -> Result<(Value, Value), CtlError> {
-    let (note_id, mut xsec_token) = parse_note_url(url);
-    if note_id.is_empty() {
-        return Err(CtlError::new(ErrorKind::Usage, "无法从链接解析 note_id"));
-    }
-    if xsec_token.is_empty() {
-        xsec_token = cached_xsec_token(&note_id).unwrap_or_default();
-    }
+    let (note_id, xsec_token, xsec_source) = resolve_note_ref(url, None)?;
     let mut api = load_api()?;
     if comments {
         let max_items = limit.unwrap_or(100).clamp(1, MAX_ITEMS_LIMIT);
@@ -2021,7 +2037,7 @@ async fn cmd_note(
         ));
     }
     let result = api
-        .get_note_info(&note_id, &xsec_token, "pc_search")
+        .get_note_info(&note_id, &xsec_token, &xsec_source)
         .await
         .map_err(|err| api_err(&err))?;
     ensure_success(&result)?;
@@ -2042,7 +2058,34 @@ async fn cmd_user(
             "--notes / --likes / --collects 只能选一个",
         ));
     }
-    let (user_id, _xsec_token) = parse_note_url(url);
+    let profile_url = if url == "me" || url == "@me" {
+        let Some(saved) = SessionStore::default_location().load().map_err(store_err)? else {
+            return Err(
+                CtlError::new(ErrorKind::NotLoggedIn, "尚未登录：本地没有会话")
+                    .with_hint("运行 xhsctl login 扫码登录"),
+            );
+        };
+        if saved.user_id.is_empty() {
+            return Err(CtlError::new(
+                ErrorKind::Failure,
+                "会话缺少 user_id，请重新登录",
+            ));
+        }
+        format!("https://www.xiaohongshu.com/user/profile/{}", saved.user_id)
+    } else {
+        let (parsed, _) = parse_note_url(url);
+        if !parsed.is_empty() {
+            url.to_owned()
+        } else if !url.contains('/') && !url.contains('?') && !url.contains(':') {
+            format!("https://www.xiaohongshu.com/user/profile/{}", url.trim())
+        } else {
+            return Err(CtlError::new(
+                ErrorKind::Usage,
+                "无法从链接解析 user_id（可传主页链接、user_id 或 me）",
+            ));
+        }
+    };
+    let (user_id, _xsec_token) = parse_note_url(&profile_url);
     if user_id.is_empty() {
         return Err(CtlError::new(ErrorKind::Usage, "无法从链接解析 user_id"));
     }
@@ -2054,26 +2097,29 @@ async fn cmd_user(
     ensure_success(&info)?;
     let max_items = limit.unwrap_or(100).clamp(1, MAX_ITEMS_LIMIT);
     api.aggregate_limits.max_items = max_items;
-    let (kind, collected) = if notes {
+    let (kind, collected, index_source) = if notes {
         (
             "notes",
-            api.get_user_all_notes(url)
+            api.get_user_all_notes(&profile_url)
                 .await
                 .map_err(|err| api_err(&err))?,
+            "pc_search",
         )
     } else if likes {
         (
             "likes",
-            api.get_user_all_like_note_info(url)
+            api.get_user_all_like_note_info(&profile_url)
                 .await
                 .map_err(|err| api_err(&err))?,
+            "pc_user",
         )
     } else if collects {
         (
             "collects",
-            api.get_user_all_collect_note_info(url)
+            api.get_user_all_collect_note_info(&profile_url)
                 .await
                 .map_err(|err| api_err(&err))?,
+            "pc_search",
         )
     } else {
         return Ok((info.data().clone(), json!({})));
@@ -2081,6 +2127,7 @@ async fn cmd_user(
     if !collected.success {
         return Err(CtlError::new(ErrorKind::Failure, collected.msg));
     }
+    save_recent_index(&collected.items, index_source);
     let count = collected.items.len();
     Ok((
         json!({"kind": kind, "info": info.data(), "items": collected.items}),
@@ -2099,6 +2146,7 @@ async fn cmd_feed(category: &str, limit: usize) -> Result<(Value, Value), CtlErr
     if !collected.success {
         return Err(CtlError::new(ErrorKind::Failure, collected.msg));
     }
+    save_recent_index(&collected.items, "pc_feed");
     let count = collected.items.len();
     Ok((
         json!({"items": collected.items}),
@@ -2124,13 +2172,128 @@ fn metrics_json(ts: i64, summary: &xhsctl_core::model::NoteSummary) -> Value {
     })
 }
 
-/// 本地已追踪笔记保存的 `xsec_token`（URL 未携带时兜底）。
+/// 本地已追踪笔记或最近列表索引保存的 `xsec_token`（URL 未携带时兜底）。
 pub(crate) fn cached_xsec_token(note_id: &str) -> Option<String> {
-    let db = Db::open_default().ok()?;
-    db.xsec_token_for(note_id)
-        .ok()
-        .flatten()
+    if let Ok(db) = Db::open_default()
+        && let Ok(Some(token)) = db.xsec_token_for(note_id)
+        && !token.is_empty()
+    {
+        return Some(token);
+    }
+    index_lookup_note(note_id)
+        .map(|entry| entry.xsec_token)
         .filter(|token| !token.is_empty())
+}
+
+fn index_lookup_note(note_id: &str) -> Option<IndexEntry> {
+    IndexStore::default_location()
+        .load()
+        .ok()?
+        .into_iter()
+        .find(|entry| entry.note_id == note_id)
+}
+
+/// 把最近一次列表结果写入短序号索引（`~/.xhsctl/index.json`）；空列表清空旧索引。
+fn save_recent_index(items: &[Value], xsec_source: &str) {
+    let entries: Vec<IndexEntry> = items
+        .iter()
+        .filter_map(|item| {
+            let note_id = note_item_id(item);
+            if note_id.is_empty() {
+                return None;
+            }
+            let (user_id, user_name) = note_item_user(item);
+            let token = note_item_xsec_token(item);
+            Some(IndexEntry {
+                note_id,
+                xsec_source: if token.is_empty() {
+                    String::new()
+                } else {
+                    xsec_source.to_owned()
+                },
+                xsec_token: token,
+                title: note_item_title(item),
+                user_id,
+                user_name,
+            })
+        })
+        .collect();
+    let store = IndexStore::default_location();
+    if entries.is_empty() {
+        let _ = store.clear();
+    } else {
+        let _ = store.save(&entries);
+    }
+}
+
+/// 解析笔记引用：短序号（最近列表第 N 条，1-based）/ 链接 / 裸 note_id。
+///
+/// 返回 `(note_id, xsec_token, xsec_source)`；token 缺省时依次回退最近列表索引与已追踪笔记。
+fn resolve_note_ref(
+    input: &str,
+    explicit_token: Option<&str>,
+) -> Result<(String, String, String), CtlError> {
+    let input = input.trim();
+    if input.is_empty() {
+        return Err(CtlError::new(ErrorKind::Usage, "笔记引用不能为空"));
+    }
+    if input.chars().all(|ch| ch.is_ascii_digit()) {
+        let index = input.parse::<usize>().unwrap_or(0);
+        let entries = IndexStore::default_location().load().map_err(store_err)?;
+        let Some(entry) = index.checked_sub(1).and_then(|pos| entries.get(pos)) else {
+            return Err(CtlError::new(
+                ErrorKind::Usage,
+                format!("短序号 {input} 不存在"),
+            )
+            .with_hint(
+                "短序号对应最近一次列表结果的第 N 条（从 1 开始）：先运行 search / feed / user --notes / research",
+            ));
+        };
+        let token = explicit_token
+            .filter(|token| !token.is_empty())
+            .map_or_else(|| entry.xsec_token.clone(), ToOwned::to_owned);
+        let token = if token.is_empty() {
+            cached_xsec_token(&entry.note_id).unwrap_or_default()
+        } else {
+            token
+        };
+        let source = if entry.xsec_source.is_empty() {
+            "pc_search".to_owned()
+        } else {
+            entry.xsec_source.clone()
+        };
+        return Ok((entry.note_id.clone(), token, source));
+    }
+    let (parsed_id, url_token) = parse_note_url(input);
+    let note_id = if !parsed_id.is_empty() {
+        parsed_id
+    } else if !input.contains('/') && !input.contains('?') && !input.contains(':') {
+        input.to_owned()
+    } else {
+        return Err(CtlError::new(
+            ErrorKind::Usage,
+            "无法从链接解析 note_id（可传分享链接、note_id 或短序号）",
+        ));
+    };
+    let explicit = explicit_token
+        .filter(|token| !token.is_empty())
+        .map(ToOwned::to_owned);
+    let mut source = "pc_search".to_owned();
+    let token = if let Some(token) = explicit {
+        token
+    } else if !url_token.is_empty() {
+        url_token
+    } else if let Some(token) = cached_xsec_token(&note_id) {
+        if let Some(entry) = index_lookup_note(&note_id)
+            && !entry.xsec_source.is_empty()
+        {
+            source = entry.xsec_source;
+        }
+        token
+    } else {
+        String::new()
+    };
+    Ok((note_id, token, source))
 }
 
 async fn cmd_track(
@@ -2148,16 +2311,10 @@ async fn cmd_track(
             "需要提供笔记链接，或用 --all 刷新全部已追踪笔记",
         ));
     };
-    let (note_id, mut xsec_token) = parse_note_url(url);
-    if note_id.is_empty() {
-        return Err(CtlError::new(ErrorKind::Usage, "无法从链接解析 note_id"));
-    }
-    if xsec_token.is_empty() {
-        xsec_token = cached_xsec_token(&note_id).unwrap_or_default();
-    }
+    let (note_id, xsec_token, xsec_source) = resolve_note_ref(url, None)?;
     let mut api = load_api()?;
     let result = api
-        .get_note_info(&note_id, &xsec_token, "pc_search")
+        .get_note_info(&note_id, &xsec_token, &xsec_source)
         .await
         .map_err(|err| api_err(&err))?;
     if !result.success {
@@ -2585,6 +2742,7 @@ async fn cmd_research(keyword: &str, limit: usize, save: bool) -> Result<(Value,
         return Err(CtlError::new(ErrorKind::Failure, collected.msg));
     }
     let items = dedupe_note_items(&collected.items);
+    save_recent_index(&items, "pc_search");
     let analysis = analyze_notes(&items);
     let mut saved_topic_id: Option<i64> = None;
     if save {
@@ -3302,16 +3460,10 @@ async fn collect_items(
 }
 
 async fn cmd_download(url: &str, out: &str) -> Result<(Value, Value), CtlError> {
-    let (note_id, mut xsec_token) = parse_note_url(url);
-    if note_id.is_empty() {
-        return Err(CtlError::new(ErrorKind::Usage, "无法从链接解析 note_id"));
-    }
-    if xsec_token.is_empty() {
-        xsec_token = cached_xsec_token(&note_id).unwrap_or_default();
-    }
+    let (note_id, xsec_token, xsec_source) = resolve_note_ref(url, None)?;
     let mut api = load_api()?;
     let result = api
-        .get_note_info(&note_id, &xsec_token, "pc_search")
+        .get_note_info(&note_id, &xsec_token, &xsec_source)
         .await
         .map_err(|err| api_err(&err))?;
     ensure_success(&result)?;
@@ -4676,6 +4828,7 @@ async fn cmd_live_listen(
 pub(crate) async fn comments_analysis_data(
     note_id: &str,
     xsec_token: &str,
+    xsec_source: &str,
     limit: Option<usize>,
 ) -> Result<(Value, Value), CtlError> {
     if note_id.is_empty() {
@@ -4690,7 +4843,7 @@ pub(crate) async fn comments_analysis_data(
     };
     let mut api = load_api()?;
     let detail = api
-        .get_note_info(note_id, xsec_token, "pc_search")
+        .get_note_info(note_id, xsec_token, xsec_source)
         .await
         .map_err(|err| api_err(&err))?;
     ensure_success(&detail)?;
@@ -4719,11 +4872,72 @@ pub(crate) async fn comments_analysis_data(
 }
 
 async fn cmd_comments(url: &str, limit: Option<usize>) -> Result<(Value, Value), CtlError> {
-    let (note_id, xsec_token) = parse_note_url(url);
-    if note_id.is_empty() {
-        return Err(CtlError::new(ErrorKind::Usage, "无法从链接解析 note_id"));
+    let (note_id, xsec_token, xsec_source) = resolve_note_ref(url, None)?;
+    comments_analysis_data(&note_id, &xsec_token, &xsec_source, limit).await
+}
+
+async fn cmd_sub_comments(
+    note: &str,
+    comment_id: &str,
+    limit: Option<usize>,
+) -> Result<(Value, Value), CtlError> {
+    if comment_id.trim().is_empty() {
+        return Err(CtlError::new(ErrorKind::Usage, "comment_id 不能为空"));
     }
-    comments_analysis_data(&note_id, &xsec_token, limit).await
+    let (note_id, xsec_token, _source) = resolve_note_ref(note, None)?;
+    let max_items = limit.unwrap_or(100).clamp(1, MAX_ITEMS_LIMIT);
+    let mut api = load_api()?;
+    let mut cursor = String::new();
+    let mut items: Vec<Value> = Vec::new();
+    let mut truncated = false;
+    let mut pages = 0usize;
+    let max_pages = 20usize;
+    loop {
+        if pages >= max_pages {
+            truncated = true;
+            break;
+        }
+        let result = api
+            .get_note_inner_comment(&note_id, comment_id, &cursor, &xsec_token)
+            .await
+            .map_err(|err| api_err(&err))?;
+        ensure_success(&result)?;
+        pages += 1;
+        let Some(data) = result.json.get("data") else {
+            break;
+        };
+        let batch = data
+            .get("comments")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        items.extend(batch);
+        let has_more = data["has_more"].as_bool().unwrap_or(false);
+        if items.len() >= max_items {
+            if items.len() > max_items || has_more {
+                truncated = true;
+            }
+            items.truncate(max_items);
+            break;
+        }
+        if !has_more {
+            break;
+        }
+        let next = match data.get("cursor") {
+            Some(Value::String(text)) => text.clone(),
+            Some(Value::Null) | None => String::new(),
+            Some(other) => other.to_string(),
+        };
+        if next.is_empty() {
+            break;
+        }
+        cursor = next;
+    }
+    let count = items.len();
+    Ok((
+        json!({"note_id": note_id, "comment_id": comment_id, "items": items}),
+        json!({"count": count, "limit": max_items, "truncated": truncated}),
+    ))
 }
 
 pub(crate) async fn cmd_notify_list(

@@ -279,6 +279,104 @@ impl CreatorSessionStore {
     }
 }
 
+/// 最近一次列表命令的结果条目（短序号导航用）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IndexEntry {
+    /// 笔记 ID。
+    pub note_id: String,
+    /// xsec_token。
+    #[serde(default)]
+    pub xsec_token: String,
+    /// xsec_source（如 `pc_search` / `pc_feed`）。
+    #[serde(default)]
+    pub xsec_source: String,
+    /// 标题。
+    #[serde(default)]
+    pub title: String,
+    /// 作者 ID。
+    #[serde(default)]
+    pub user_id: String,
+    /// 作者昵称。
+    #[serde(default)]
+    pub user_name: String,
+}
+
+/// 最近列表索引文件读写（`<app_dir>/index.json`，0600；空列表视为清空）。
+#[derive(Debug, Clone)]
+pub struct IndexStore {
+    path: PathBuf,
+}
+
+impl IndexStore {
+    /// 默认位置：`<app_dir>/index.json`。
+    #[must_use]
+    pub fn default_location() -> Self {
+        Self {
+            path: app_dir().join("index.json"),
+        }
+    }
+
+    /// 指定路径（测试用）。
+    #[must_use]
+    pub fn new(path: PathBuf) -> Self {
+        Self { path }
+    }
+
+    /// 文件路径。
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// 读取索引；文件不存在返回空列表。
+    ///
+    /// # Errors
+    /// IO 或 JSON 解析失败。
+    pub fn load(&self) -> Result<Vec<IndexEntry>, String> {
+        match std::fs::read_to_string(&self.path) {
+            Ok(text) => {
+                serde_json::from_str(&text).map_err(|err| format!("列表索引文件解析失败: {err}"))
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(err) => Err(format!("读取列表索引文件失败: {err}")),
+        }
+    }
+
+    /// 写入索引；空列表时删除索引文件（避免旧结果被误用）。
+    ///
+    /// # Errors
+    /// IO 失败。
+    pub fn save(&self, entries: &[IndexEntry]) -> Result<(), String> {
+        if entries.is_empty() {
+            return self.clear();
+        }
+        if let Some(parent) = self.path.parent() {
+            std::fs::create_dir_all(parent).map_err(|err| format!("创建目录失败: {err}"))?;
+        }
+        let text = serde_json::to_string_pretty(entries)
+            .map_err(|err| format!("列表索引序列化失败: {err}"))?;
+        std::fs::write(&self.path, text).map_err(|err| format!("写入列表索引失败: {err}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o600));
+        }
+        Ok(())
+    }
+
+    /// 删除索引文件（不存在视为成功）。
+    ///
+    /// # Errors
+    /// IO 失败。
+    pub fn clear(&self) -> Result<(), String> {
+        match std::fs::remove_file(&self.path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(format!("删除列表索引文件失败: {err}")),
+        }
+    }
+}
+
 /// 风控事件状态（`~/.xhsctl/risk.json`）。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RiskState {
@@ -603,6 +701,44 @@ mod tests {
         assert_eq!(loaded.ds_program, session.ds_program);
         store.clear().expect("清理");
         assert!(store.load().expect("再读").is_none());
+    }
+
+    #[test]
+    fn index_store_roundtrip_and_clear_on_empty() {
+        let dir = std::env::temp_dir().join(format!("xhsctl-index-test-{}", uuid::Uuid::new_v4()));
+        let store = IndexStore::new(dir.join("index.json"));
+        assert_eq!(store.load().expect("空"), Vec::<IndexEntry>::new());
+        let entries = vec![
+            IndexEntry {
+                note_id: "n1".to_owned(),
+                xsec_token: "tok1".to_owned(),
+                xsec_source: "pc_search".to_owned(),
+                title: "标题1".to_owned(),
+                user_id: "u1".to_owned(),
+                user_name: "作者".to_owned(),
+            },
+            IndexEntry {
+                note_id: "n2".to_owned(),
+                ..IndexEntry::default()
+            },
+        ];
+        store.save(&entries).expect("save");
+        let loaded = store.load().expect("load");
+        assert_eq!(loaded, entries);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(store.path())
+                .expect("meta")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "索引文件权限应为 0600");
+        }
+        // 空列表清空文件
+        store.save(&[]).expect("save empty");
+        assert!(!store.path().exists());
+        assert_eq!(store.load().expect("empty"), Vec::<IndexEntry>::new());
     }
 
     #[test]

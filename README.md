@@ -33,7 +33,11 @@ xhsctl research "露营装备" --limit 20 --save   # 4 项互动分布 + 词频�
 xhsctl --sign-format xyw user "<user_url>" --notes            # 可选：数据接口改用 XYW_ 签名（默认 XYS_）
 xhsctl discover trending                       # 热搜词；channels / onebox / filter / board / dqa
 xhsctl search "露营装备" --sort 2 --note-time 2 --limit 40   # 6 维筛选
+xhsctl note 1                                   # 短序号：最近一次列表的第 1 条
+xhsctl comments 1                               # 评论聚合（同样支持短序号 / note_id / 链接）
+xhsctl sub-comments 1 <comment_id>              # 某条评论的二级回复
 xhsctl user "https://www.xiaohongshu.com/user/profile/<user_id>" --likes --limit 50
+xhsctl user me --notes --limit 20               # 自己的主页（me 解析为当前会话 user_id）
 xhsctl pgy users --limit 20                    # 蒲公英只读（categories/users/user/fans/fans-history/notes/self-info）
 xhsctl qf users --choice -1 --limit 20         # 千帆只读（categories/users/user/cooperation/shop/item/fans）
 xhsctl topic add "露营装备" --conclusion "中位点赞 300" --plan-date 2026-12-31
@@ -111,7 +115,8 @@ xhsctl skill install                         # 安装 SKILL.md 到 ~/.agents/ski
 | `creator_session.json` | Creator 会话（含 dsl / ds_program） | 0600 |
 | `risk.json` | 风控暂停/恢复状态（461/471 触发） | 0600 |
 | `budget.json` | 当日已用请求数（跨进程预算） | 0600 |
-| `xhsctl.db` | 追踪笔记、互动时间序列、审计、选题库、对标、素材库、发布历史 | — |
+| `xhsctl.db` | 追踪笔记、互动时间序列、审计、选题库、对标、素材库、发布历史 | 0600 |
+| `index.json` | 最近一次列表结果索引（短序号 `note 1` / `comments 1` / `sub-comments 1 <cid>` 用） | 0600 |
 | `covers/` | 素材库视频封面缓存（JPEG） | — |
 
 `track <url>` 需要分享链接里的 `xsec_token`；`track --all` 复用库内保存的 `xsec_token`，失效时会给出重新登记提示。`note` / `comments` / `download` / `track` 与 MCP 笔记工具在 URL 缺少 `xsec_token` 时会自动回退使用本地已追踪笔记保存的 token。

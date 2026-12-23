@@ -1024,8 +1024,8 @@ fn mock_endpoints_end_to_end_flow() {
     assert_eq!(code, 0, "{json}");
     assert_eq!(json["data"]["items"][0]["id"], "note-1");
 
-    // 4) 评论只读聚合
-    let (code, json, _) = run_env(&["--format", "json", "comments", note_url], &home, &env);
+    // 4) 评论只读聚合（短序号：最近一次 search 的第 1 条）
+    let (code, json, _) = run_env(&["--format", "json", "comments", "1"], &home, &env);
     assert_eq!(code, 0, "{json}");
     assert_eq!(json["data"]["analysis"]["top_comments"], 1);
     assert_eq!(json["data"]["analysis"]["author_reply_rate"], 0.0);
@@ -1036,6 +1036,26 @@ fn mock_endpoints_end_to_end_flow() {
             .len(),
         1
     );
+    // 短序号 note 与 sub-comments
+    let (code, json, _) = run_env(&["--format", "json", "note", "1"], &home, &env);
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["items"][0]["id"], "note-1");
+    let (code, json, _) = run_env(
+        &[
+            "--format",
+            "json",
+            "sub-comments",
+            "1",
+            "c1",
+            "--limit",
+            "10",
+        ],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["meta"]["count"], 1);
+    assert_eq!(json["data"]["items"][0]["id"], "c1-1");
 
     // 5) track / track --all / report
     let (code, json, _) = run_env(&["--format", "json", "track", note_url], &home, &env);
@@ -1061,12 +1081,10 @@ fn mock_endpoints_end_to_end_flow() {
     assert_eq!(code, 0, "{json}");
     assert_eq!(json["data"]["items"][0]["id"], "note-1");
 
-    // 6) 用户信息 + 笔记列表（limit 截断）
+    // 6) 用户信息 + 笔记列表（limit 截断）；user me 走会话 user_id
     let user_url = "https://www.xiaohongshu.com/user/profile/u1";
     let (code, json, _) = run_env(
-        &[
-            "--format", "json", "user", user_url, "--notes", "--limit", "1",
-        ],
+        &["--format", "json", "user", "me", "--notes", "--limit", "1"],
         &home,
         &env,
     );
@@ -1074,6 +1092,7 @@ fn mock_endpoints_end_to_end_flow() {
     assert_eq!(json["data"]["kind"], "notes");
     assert_eq!(json["data"]["items"].as_array().expect("items").len(), 1);
     assert_eq!(json["meta"]["truncated"], true);
+    let _ = user_url;
 
     // 7) 通知只读
     let (code, json, _) = run_env(&["--format", "json", "notify", "unread"], &home, &env);

@@ -146,7 +146,7 @@ fn scripted(path: &str, fail_note_submit: bool) -> String {
         "/api/sns/web/v1/feed" => r#"{"success":true,"msg":"","data":{"items":[{"id":"note-1","xsec_token":"tok-1","note_card":{"display_title":"咖啡探店指南","desc":"正文内容","type":"normal","user":{"user_id":"u1","nickname":"测试用户"},"interact_info":{"liked_count":"1.2万","collected_count":"300","comment_count":"45","share_count":"10"},"tag_list":[{"name":"咖啡"}],"image_list":[{"url_default":"https://sns-webpic-qc.xhscdn.com/a/b/notes_pre_post/n1!nd"}]}}]}}"#.to_owned(),
         "/api/sns/web/v2/comment/page" => r#"{"success":true,"msg":"","data":{"comments":[{"id":"c1","note_id":"note-1","content":"咖啡豆推荐","like_count":"5","sub_comment_has_more":false,"sub_comment_count":0,"user_info":{"user_id":"u2","nickname":"读者"},"sub_comments":[]}],"has_more":false,"cursor":""}}"#.to_owned(),
         "/api/sns/web/v2/comment/sub/page" => {
-            r#"{"success":true,"msg":"","data":{"comments":[],"has_more":false,"cursor":""}}"#.to_owned()
+            r#"{"success":true,"msg":"","data":{"comments":[{"id":"c1-1","content":"作者回复","user_info":{"user_id":"u1","nickname":"测试用户"}}],"has_more":false,"cursor":""}}"#.to_owned()
         }
         "/api/sns/web/v1/user/otherinfo" => {
             r#"{"success":true,"msg":"","data":{"user":{"user_id":"u1","nickname":"测试用户","fans":100},"user_id":"u1"}}"#.to_owned()

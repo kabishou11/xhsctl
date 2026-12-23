@@ -25,8 +25,9 @@
 | 参数装配：`generate_request_params` | `params.py` | 测试通过 | 校验/签名/头模板 |
 | 设备档案：`PcDeviceProfile` | `state.py` | 测试通过 | 构造 / 回写 / 命名 b1 缓存 |
 | 登录：PC 冷启动链（9 步） | `generate_init_cookies` | 测试通过 | 端到端 mock 服务端 |
-| 登录：PC webprofile（`_fetch_gid`） | `_fetch_gid` | 暂缓 | M1 剩余 |
-| 登录：PC 二维码 / 手机号 | `qrcode_login` / `phone_login` | 暂缓 | M1 剩余 |
+| 登录：PC webprofile（`_fetch_gid` / profileData） | `_fetch_gid` | 测试通过 | mock 端到端（gid、指纹就绪） |
+| 登录：PC 二维码 create / poll / status | `qrcode_login` | 测试通过 | mock 端到端（get-login-mode、X25519 握手） |
+| 登录：PC 手机号（send_code / check_code / login/code） | `phone_login` | 测试通过 | mock 端到端 |
 | JS 引擎：`websectiga` | `websectiga_cli.js` | 暂缓 | M1 剩余（rquickjs） |
 | 限流 / 重试 / 错误退出码 | —（上游缺失） | 暂缓 | M1 剩余 |
 | 登录：Creator 冷启动 / 派生 | `xhs_creator_login_apis.py` | 暂缓 | M5 |

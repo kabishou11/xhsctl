@@ -6,6 +6,8 @@
 //! [`HostCookieStore`]。`websectiga` 需要执行服务端下发的程序，通过
 //! [`WebsectigaRuntime`] 注入（rquickjs 实现随 M1 的 JS 引擎项落地）。
 
+use indexmap::IndexMap;
+
 use crate::http::client::{DS_TIMEOUT, WireClient, WireRequest, WireResponse};
 use crate::http::cookies::{HostCookieStore, cookie_header};
 use crate::http::{
@@ -48,6 +50,15 @@ pub enum PcLoginError {
     /// activate 没有下发加密 SSK。
     #[error("login/activate did not issue encrypted SSK")]
     MissingEncryptedSsk,
+    /// webprofile 没有下发 gid。
+    #[error("webprofile succeeded without issuing gid ({0})")]
+    MissingGid(String),
+    /// 登录链响应缺少正式 `web_session`。
+    #[error("二维码登录响应缺少正式 web_session")]
+    MissingFormalSession,
+    /// 手机号登录响应缺少必需字段。
+    #[error("{0}")]
+    MissingField(String),
     /// 响应不是 JSON 或结构不符。
     #[error("响应解析失败: {0}")]
     BadResponse(String),
@@ -68,6 +79,45 @@ pub enum PcLoginError {
     Session(#[from] crate::session::SessionError),
 }
 
+/// 二维码创建结果（§5.1）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QrCode {
+    /// 二维码标识。
+    pub qr_id: String,
+    /// 二维码校验码。
+    pub code: String,
+    /// 二维码内容（展示给用户扫描）。
+    pub qr_url: String,
+}
+
+/// 二维码轮询状态（§5.2）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QrCheck {
+    /// `codeStatus` 原始值。
+    pub status: i64,
+    /// 是否已完成确认（`codeStatus == 2`）。
+    pub done: bool,
+    /// 状态文案。
+    pub msg: String,
+}
+
+/// `user/me` 响应（§5.5）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct UserInfo {
+    /// 响应 `success`。
+    pub success: bool,
+    /// 响应 `data`。
+    pub data: serde_json::Value,
+}
+
+impl UserInfo {
+    /// 正式登录验收：`success` 为真且 `guest` 必须是布尔 `false`（§5.5）。
+    #[must_use]
+    pub fn verified(&self) -> bool {
+        self.success && self.data.get("guest") == Some(&serde_json::Value::Bool(false))
+    }
+}
+
 /// 请求头顺序表的种类（§2.5 `kind`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HeaderKind {
@@ -76,16 +126,20 @@ enum HeaderKind {
     Security,
     Sem,
     Post,
+    Get,
+    GetLoginMode,
 }
 
 impl HeaderKind {
-    fn table(self) -> &'static [&'static str] {
+    fn table(self) -> Vec<&'static str> {
         match self {
-            Self::Navigation => tables::PC_NAVIGATION,
-            Self::Honeypot => tables::PC_HONEYPOT,
-            Self::Security => tables::PC_SECURITY,
-            Self::Sem => tables::PC_SEM,
-            Self::Post => tables::PC_SIGNED_POST,
+            Self::Navigation => tables::PC_NAVIGATION.to_vec(),
+            Self::Honeypot => tables::PC_HONEYPOT.to_vec(),
+            Self::Security => tables::PC_SECURITY.to_vec(),
+            Self::Sem => tables::PC_SEM.to_vec(),
+            Self::Post => tables::PC_SIGNED_POST.to_vec(),
+            Self::Get => tables::PC_SIGNED_GET.to_vec(),
+            Self::GetLoginMode => tables::pc_signed_get_login_mode(),
         }
     }
 }
@@ -103,6 +157,11 @@ pub struct PcLoginClient {
     endpoints: crate::profile::Endpoints,
     /// SSK 握手的服务器公钥（默认线上常量；回放 / 测试可注入）。
     ssk_server_public: [u8; 32],
+    /// webprofile 的 `profileData`（首次生成后缓存）。
+    profile_data: String,
+    /// 登录端自己的 localStorage（上游 `XHSLoginApi.local_storage`，**不**进签名状态；
+    /// 二维码链路解出的正式 SSK 只写这里）。
+    pub local_storage: IndexMap<String, String>,
 }
 
 impl PcLoginClient {
@@ -120,6 +179,8 @@ impl PcLoginClient {
             webprofile_reported: false,
             endpoints: crate::profile::Endpoints::default(),
             ssk_server_public: crate::sign::ssk::SERVER_PUBLIC_KEY,
+            profile_data: String::new(),
+            local_storage: IndexMap::new(),
         })
     }
 
@@ -224,7 +285,7 @@ impl PcLoginClient {
         ];
         let ordered = ordered_wire_headers(
             &headers,
-            HeaderKind::Navigation.table(),
+            &HeaderKind::Navigation.table(),
             cookies,
             crate::http::ACCEPT_ENCODING,
             true,
@@ -232,7 +293,7 @@ impl PcLoginClient {
         )
         .map_err(|err| PcLoginError::Transport(err.to_string()))?;
         let response = self
-            .execute(url, ordered, None, HeaderKind::Navigation)
+            .execute(url, ordered, None, "GET", HeaderKind::Navigation)
             .await?;
         self.merge_response_cookies(url, &response, &[]);
         Ok(())
@@ -398,6 +459,426 @@ impl PcLoginClient {
         Ok(())
     }
 
+    /// webprofile 上报（§4 `ensure_webprofile`）：换 `gid` 并置指纹就绪。
+    ///
+    /// # Errors
+    /// 响应未下发 `gid` 返回 [`PcLoginError::MissingGid`]。
+    pub async fn ensure_webprofile(&mut self) -> Result<String, PcLoginError> {
+        if self.webprofile_reported
+            && let Some(gid) = self
+                .profile
+                .cookie_map
+                .get("gid")
+                .filter(|value| !value.is_empty())
+        {
+            return Ok(gid.clone());
+        }
+        match self.fetch_gid().await {
+            Ok(Some(gid)) => {
+                self.profile
+                    .cookie_map
+                    .insert("gid".to_owned(), gid.clone());
+                self.profile.session.mark_profile_reported();
+                self.webprofile_reported = true;
+                Ok(gid)
+            }
+            Ok(None) => Err(PcLoginError::MissingGid("响应未携带 gid".to_owned())),
+            Err(err) => Err(PcLoginError::MissingGid(err.to_string())),
+        }
+    }
+
+    /// `_fetch_gid`：上报 profileData；成功且合并后 Cookie 里有 `gid` 才返回。
+    async fn fetch_gid(&mut self) -> Result<Option<String>, PcLoginError> {
+        if self.profile_data.is_empty() {
+            self.profile_data = self.build_profile_data()?;
+        }
+        let sdk_version = self.profile.release.web_profile_sdk_version.clone();
+        let body = format!(
+            r#"{{"platform":"Windows","sdkVersion":"{sdk_version}","svn":"2","profileData":"{}"}}"#,
+            self.profile_data
+        );
+        let api = "/api/sec/v1/shield/webprofile";
+        let response = self
+            .signed_request(
+                api,
+                Body::Object(&body),
+                "POST",
+                Some("0301"),
+                Some("webprofile"),
+                Some(true),
+                false,
+                HeaderKind::Security,
+            )
+            .await?;
+        let json = Self::parse_json(&response)?;
+        let ok = json["success"].as_bool() == Some(true) || json["code"].as_i64() == Some(0);
+        if !ok {
+            return Ok(None);
+        }
+        Ok(self
+            .profile
+            .cookie_map
+            .get("gid")
+            .filter(|value| !value.is_empty())
+            .cloned())
+    }
+
+    /// 生成 `profileData`（§4 第 2 步 / `profile_data_options`）。
+    fn build_profile_data(&self) -> Result<String, PcLoginError> {
+        use crate::sign::b1::js_number;
+        use crate::sign::profile::{
+            ProfileOptions, ProfileTemplate, build_profile_fields, encode_profile_data,
+        };
+
+        let template = ProfileTemplate::embedded_pc();
+        let timestamp_ms = now_ms();
+        #[expect(clippy::cast_precision_loss, reason = "毫秒时间戳 < 2^53，转换无损")]
+        let loadts_f = self.profile.session.loadts as f64;
+        let time_origin = js_number(loadts_f + template.time_origin_offset_ms);
+        let document_cookie = self.profile.document_cookie();
+        let options = ProfileOptions {
+            timestamp_ms: Some(timestamp_ms),
+            ets: Some(self.profile.session.ets),
+            i12_seed: None,
+            telemetry_fi: None,
+            document_cookie: Some(&document_cookie),
+            time_origin: Some(&time_origin),
+            fields_overrides: Vec::new(),
+            exact_fields: None,
+        };
+        let fields = build_profile_fields(&template, &options)
+            .map_err(|err| PcLoginError::BadResponse(format!("profileData 装配失败: {err}")))?;
+        Ok(encode_profile_data(&fields))
+    }
+
+    /// 步骤 5.1：创建二维码（POST `login/qrcode/create`，`qrcode_create` 档，显式不带 b1）。
+    ///
+    /// # Errors
+    /// 业务失败或响应缺字段返回 [`PcLoginError::Api`]。
+    pub async fn generate_qrcode(&mut self) -> Result<QrCode, PcLoginError> {
+        let api = "/api/sns/web/v1/login/qrcode/create";
+        let response = self
+            .signed_request(
+                api,
+                Body::Object(r#"{"qr_type":1}"#),
+                "POST",
+                Some("0301"),
+                Some("qrcode_create"),
+                Some(false),
+                true,
+                HeaderKind::Post,
+            )
+            .await?;
+        let json = Self::parse_json(&response)?;
+        if json["success"].as_bool() != Some(true) {
+            return Err(PcLoginError::Api(
+                json["msg"].as_str().unwrap_or("未知错误").to_owned(),
+            ));
+        }
+        let data = &json["data"];
+        let (Some(qr_id), Some(code), Some(url)) = (
+            data["qr_id"].as_str(),
+            data["code"].as_str(),
+            data["url"].as_str(),
+        ) else {
+            return Err(PcLoginError::Api(
+                json["msg"]
+                    .as_str()
+                    .unwrap_or("二维码响应缺少必要字段")
+                    .to_owned(),
+            ));
+        };
+        Ok(QrCode {
+            qr_id: qr_id.to_owned(),
+            code: code.to_owned(),
+            qr_url: url.to_owned(),
+        })
+    }
+
+    /// 步骤 5.2：轮询二维码状态（POST `api/qrcode/userinfo`，`qrcode_poll` 档）。
+    ///
+    /// # Errors
+    /// 响应缺 `codeStatus` 时返回 [`PcLoginError::Api`]。
+    pub async fn check_qrcode_status(
+        &mut self,
+        qr_id: &str,
+        code: &str,
+    ) -> Result<QrCheck, PcLoginError> {
+        let api = "/api/qrcode/userinfo";
+        let body = format!(r#"{{"qrId":"{qr_id}","code":"{code}"}}"#);
+        let response = self
+            .signed_request(
+                api,
+                Body::Object(&body),
+                "POST",
+                Some("0301"),
+                Some("qrcode_poll"),
+                None,
+                true,
+                HeaderKind::Post,
+            )
+            .await?;
+        let json = Self::parse_json(&response)?;
+        let Some(status) = json["data"]["codeStatus"].as_i64() else {
+            return Err(PcLoginError::Api(
+                json["msg"]
+                    .as_str()
+                    .unwrap_or("二维码状态响应缺少 codeStatus")
+                    .to_owned(),
+            ));
+        };
+        let (done, msg) = match status {
+            0 => (false, "请扫描二维码".to_owned()),
+            1 => (false, "请确认登录".to_owned()),
+            2 => (true, "验证成功".to_owned()),
+            3 => (false, "二维码已过期".to_owned()),
+            other => (false, format!("未知状态: {other}")),
+        };
+        Ok(QrCheck { status, done, msg })
+    }
+
+    /// 步骤 5.3：二维码确认后的最终登录（GET `login/qrcode/status`，`get-login-mode` 表，
+    /// `x-login-mode: ""`，查询串第三个参数为新的 X25519 公钥）。
+    ///
+    /// # Errors
+    /// 状态无效、缺正式会话等返回 [`PcLoginError`]。
+    pub async fn login_by_qrcode_status(
+        &mut self,
+        qr_id: &str,
+        code: &str,
+    ) -> Result<(), PcLoginError> {
+        use crate::sign::ssk;
+        // 1) 新 X25519 密钥对
+        let mut private_key = [0u8; 32];
+        getrandom::fill(&mut private_key)
+            .map_err(|err| PcLoginError::Transport(err.to_string()))?;
+        let public_b64 = ssk::public_key_base64(&private_key);
+        // 2) 查询参数按插入序（urlencode 默认引号语义）
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("qr_id", qr_id)
+            .append_pair("code", code)
+            .append_pair("client_public_key_base64", &public_b64)
+            .finish();
+        let api = format!("/api/sns/web/v1/login/qrcode/status?{query}");
+        let url = format!("{}{api}", self.endpoints.api);
+        // 3) 访客会话快照
+        let visitor_session = self
+            .profile
+            .cookie_map
+            .get("web_session")
+            .cloned()
+            .unwrap_or_default();
+        // 4-5) 签名 GET + 合并响应（append_shared 四项移到末尾）
+        let response = self
+            .signed_request_absolute(
+                &url,
+                "",
+                "GET",
+                Some("0301"),
+                Some("qrcode_poll"),
+                None,
+                true,
+                HeaderKind::GetLoginMode,
+            )
+            .await?;
+        self.move_shared_to_end(&[
+            "web_session",
+            "id_token",
+            "x-rednote-datactry",
+            "x-rednote-holderctry",
+        ]);
+        let json = Self::parse_json(&response)?;
+        // 6) 校验最终状态
+        if json["success"].as_bool() != Some(true)
+            || json["data"]["code_status"].as_i64() != Some(2)
+        {
+            return Err(PcLoginError::Api(
+                json["msg"]
+                    .as_str()
+                    .unwrap_or("二维码最终登录状态无效")
+                    .to_owned(),
+            ));
+        }
+        // 7) 正式会话
+        let login_info = json["data"]["login_info"].clone();
+        let session = login_info["session"].as_str().unwrap_or_default();
+        if session.is_empty() {
+            let current = self
+                .profile
+                .cookie_map
+                .get("web_session")
+                .cloned()
+                .unwrap_or_default();
+            if current.is_empty() || current == visitor_session {
+                return Err(PcLoginError::MissingFormalSession);
+            }
+        } else {
+            self.profile.cookie_map.shift_remove("web_session");
+            self.profile
+                .cookie_map
+                .insert("web_session".to_owned(), session.to_owned());
+        }
+        // 8) 正式 SSK：只写登录端 local_storage（上游不写 profile，签名态仍用访客 SSK）
+        let encrypted_ssk = login_info["ssk"].as_str().unwrap_or_default();
+        if !encrypted_ssk.is_empty()
+            && let Ok(ssk_value) =
+                ssk::decrypt_ssk_base64(&private_key, encrypted_ssk, &self.ssk_server_public)
+        {
+            self.local_storage.insert(
+                "webSsk".to_owned(),
+                format!("{{\"xhs-pc-web\": \"{ssk_value}\"}}"),
+            );
+        }
+        Ok(())
+    }
+
+    /// 步骤 5.5：`user/me` 验收（GET `/api/sns/web/v2/user/me`，默认策略：`0301` 稳态档 + 缓存 b1）。
+    ///
+    /// # Errors
+    /// 响应不是 JSON 返回 [`PcLoginError::BadResponse`]。
+    pub async fn get_user_info(&mut self) -> Result<UserInfo, PcLoginError> {
+        let api = "/api/sns/web/v2/user/me";
+        let response = self
+            .signed_request(
+                api,
+                Body::None,
+                "GET",
+                None,
+                None,
+                None,
+                true,
+                HeaderKind::Get,
+            )
+            .await?;
+        let json = Self::parse_json(&response)?;
+        Ok(UserInfo {
+            success: json["success"].as_bool().unwrap_or(false),
+            data: json.get("data").cloned().unwrap_or(serde_json::Value::Null),
+        })
+    }
+
+    /// 步骤 6.1：发送手机验证码（GET `login/send_code`，默认策略）。
+    ///
+    /// # Errors
+    /// 响应不是 JSON 返回 [`PcLoginError::BadResponse`]。
+    pub async fn send_phone_code(
+        &mut self,
+        phone: &str,
+        zone: &str,
+    ) -> Result<serde_json::Value, PcLoginError> {
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("phone", phone)
+            .append_pair("zone", zone)
+            .append_pair("type", "login")
+            .finish();
+        let api = format!("/api/sns/web/v2/login/send_code?{query}");
+        let url = format!("{}{api}", self.endpoints.api);
+        let response = self
+            .signed_request_absolute(&url, "", "GET", None, None, None, true, HeaderKind::Get)
+            .await?;
+        Self::parse_json(&response)
+    }
+
+    /// 步骤 6.2：校验验证码并换取正式会话（GET `login/check_code` → POST `login/code`）。
+    ///
+    /// # Errors
+    /// 业务失败返回 [`PcLoginError::Api`]，缺字段返回 [`PcLoginError::MissingField`]。
+    pub async fn login_by_phone(
+        &mut self,
+        phone: &str,
+        code: &str,
+        zone: &str,
+    ) -> Result<serde_json::Value, PcLoginError> {
+        use crate::sign::ssk;
+        // 1) 校验验证码
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("phone", phone)
+            .append_pair("zone", zone)
+            .append_pair("code", code)
+            .finish();
+        let api = format!("/api/sns/web/v1/login/check_code?{query}");
+        let url = format!("{}{api}", self.endpoints.api);
+        let check_response = self
+            .signed_request_absolute(&url, "", "GET", None, None, None, true, HeaderKind::Get)
+            .await?;
+        let check_json = Self::parse_json(&check_response)?;
+        if check_json["success"].as_bool() != Some(true) {
+            return Err(PcLoginError::Api(
+                check_json["msg"]
+                    .as_str()
+                    .unwrap_or("验证码验证失败")
+                    .to_owned(),
+            ));
+        }
+        let mobile_token = check_json["data"]["mobile_token"]
+            .as_str()
+            .unwrap_or_default();
+        if mobile_token.is_empty() {
+            return Err(PcLoginError::MissingField(
+                check_json["msg"]
+                    .as_str()
+                    .unwrap_or("验证码响应缺少 mobile_token")
+                    .to_owned(),
+            ));
+        }
+        // 2) 换取会话
+        let mut private_key = [0u8; 32];
+        getrandom::fill(&mut private_key)
+            .map_err(|err| PcLoginError::Transport(err.to_string()))?;
+        let public_b64 = ssk::public_key_base64(&private_key);
+        let body = format!(
+            r#"{{"mobile_token":"{mobile_token}","zone":"{zone}","phone":"{phone}","client_public_key_base64":"{public_b64}"}}"#
+        );
+        let api = "/api/sns/web/v2/login/code";
+        let response = self
+            .signed_request(
+                api,
+                Body::Object(&body),
+                "POST",
+                None,
+                None,
+                None,
+                true,
+                HeaderKind::Post,
+            )
+            .await?;
+        self.move_shared_to_end(&[
+            "web_session",
+            "id_token",
+            "x-rednote-datactry",
+            "x-rednote-holderctry",
+        ]);
+        let json = Self::parse_json(&response)?;
+        if json["success"].as_bool() != Some(true) {
+            return Err(PcLoginError::Api(
+                json["msg"].as_str().unwrap_or("登录失败").to_owned(),
+            ));
+        }
+        let session = json["data"]["session"].as_str().unwrap_or_default();
+        if session.is_empty() {
+            return Err(PcLoginError::MissingField(
+                json["msg"]
+                    .as_str()
+                    .unwrap_or("登录响应缺少 session")
+                    .to_owned(),
+            ));
+        }
+        self.profile.cookie_map.shift_remove("web_session");
+        self.profile
+            .cookie_map
+            .insert("web_session".to_owned(), session.to_owned());
+        Ok(json)
+    }
+
+    /// 把共享 Cookie 里的指定名字移到末尾（`append_shared` 语义）。
+    fn move_shared_to_end(&mut self, names: &[&str]) {
+        for name in names {
+            if let Some((key, value)) = self.profile.cookie_map.shift_remove_entry(*name) {
+                self.profile.cookie_map.insert(key, value);
+            }
+        }
+    }
+
     /// 签名请求（`_signed_request_params` 的等价物，相对 api 路径）。
     #[allow(clippy::too_many_arguments)]
     async fn signed_request(
@@ -511,7 +992,11 @@ impl PcLoginClient {
             signed.headers
         };
         // 6) 按表排序并发送（无 content-type 时从表里去掉）
-        let mut table: Vec<&'static str> = kind.table().to_vec();
+        let mut headers = headers;
+        if matches!(kind, HeaderKind::GetLoginMode) {
+            headers.push(("x-login-mode".to_owned(), String::new()));
+        }
+        let mut table: Vec<&'static str> = kind.table();
         if !headers.iter().any(|(name, _)| name == "content-type") {
             table.retain(|name| *name != "content-type");
         }
@@ -534,7 +1019,7 @@ impl PcLoginClient {
         } else {
             Some(signed.body.clone().into_bytes())
         };
-        let response = self.execute(url, ordered, wire_body, kind).await?;
+        let response = self.execute(url, ordered, wire_body, method, kind).await?;
         if matches!(kind, HeaderKind::Sem) {
             self.absorb_sem_cookies(url, &response);
         } else {
@@ -580,7 +1065,7 @@ impl PcLoginClient {
         let cookies = self.wire_cookies(url);
         let ordered = ordered_wire_headers(
             &headers,
-            kind.table(),
+            &kind.table(),
             &cookies,
             crate::http::ACCEPT_ENCODING,
             true,
@@ -588,7 +1073,7 @@ impl PcLoginClient {
         )
         .map_err(|err| PcLoginError::Transport(err.to_string()))?;
         let response = self
-            .execute(url, ordered, Some(body.as_bytes().to_vec()), kind)
+            .execute(url, ordered, Some(body.as_bytes().to_vec()), "POST", kind)
             .await?;
         self.merge_response_cookies(url, &response, &[]);
         Ok(response)
@@ -699,10 +1184,11 @@ impl PcLoginClient {
         url: &str,
         headers: Vec<(String, String)>,
         body: Option<Vec<u8>>,
+        method: &str,
         _kind: HeaderKind,
     ) -> Result<WireResponse, PcLoginError> {
         let request = WireRequest {
-            method: "POST".to_owned(),
+            method: method.to_owned(),
             url: url.to_owned(),
             headers,
             body,

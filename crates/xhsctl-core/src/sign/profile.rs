@@ -49,6 +49,8 @@ pub struct ProfileTemplate {
     pub i12_dynamic_indexes: Vec<u32>,
     /// 遥测模板；`__TIME_ORIGIN__` 占位符会被替换。
     pub telemetry_template: Option<String>,
+    /// 遥测时间原点相对 `loadts` 的偏移（`timeOriginOffsetMs`，PC 模板为 -2618.8）。
+    pub time_origin_offset_ms: f64,
 }
 
 impl ProfileTemplate {
@@ -85,7 +87,21 @@ impl ProfileTemplate {
                 .get("telemetryTemplate")
                 .and_then(Value::as_str)
                 .map(ToOwned::to_owned),
+            time_origin_offset_ms: web_profile
+                .get("timeOriginOffsetMs")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0),
         })
+    }
+
+    /// 内嵌的 PC `webProfile` 模板（来自上游 `xhs_pc/js/reference_profile.json`
+    /// 的 `webProfile` 节点，数据文件 `data/pc_web_profile.json`）。
+    #[must_use]
+    pub fn embedded_pc() -> Self {
+        let text = include_str!("data/pc_web_profile.json");
+        let value: Value = serde_json::from_str(text)
+            .unwrap_or_else(|err| panic!("内嵌 webProfile 模板损坏: {err}"));
+        Self::from_web_profile(&value).unwrap_or_else(|| panic!("内嵌 webProfile 模板缺少 fields"))
     }
 }
 
@@ -371,6 +387,7 @@ mod tests {
             telemetry_fi: 100,
             i12_dynamic_indexes: I12_DYNAMIC_INDEXES.to_vec(),
             telemetry_template: None,
+            time_origin_offset_ms: 0.0,
         }
     }
 

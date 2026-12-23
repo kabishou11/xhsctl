@@ -110,6 +110,8 @@ fn skips_common_fields(name: &str) -> bool {
             | "xhs_pgy_user_detail"
             | "xhs_live_room"
             | "xhs_publish_preview"
+            | "xhs_get_creator_me"
+            | "xhs_comment_analysis"
     )
 }
 
@@ -305,6 +307,24 @@ fn tools() -> Vec<Tool> {
             "Creator 已发布作品（需要 creator 登录）",
             schema(
                 json!({"tab": {"type": "integer", "description": "标签页，默认 0"}}),
+                &[],
+            ),
+        ),
+        read_only_tool(
+            "xhs_get_creator_me",
+            "Creator 账号信息（user/info，需要 creator 登录）",
+            schema(json!({}), &[]),
+        ),
+        read_only_tool(
+            "xhs_comment_analysis",
+            "评论只读聚合：高频词、作者回复率、待回复清单",
+            schema(
+                json!({
+                    "url": {"type": "string"},
+                    "note_id": {"type": "string"},
+                    "xsec_token": {"type": "string"},
+                    "limit": {"type": "integer", "description": "最多拉取一级评论条数，默认 100"}
+                }),
                 &[],
             ),
         ),
@@ -646,6 +666,8 @@ async fn dispatch(name: &str, args: &JsonObject) -> Result<Value, CtlError> {
         "xhs_get_user_collects" => dispatch_user_notes_list(args, false).await,
         "xhs_get_notifications_detail" => dispatch_notifications_detail(args).await,
         "xhs_get_creator_notes" => dispatch_creator_notes(args).await,
+        "xhs_get_creator_me" => dispatch_creator_me().await,
+        "xhs_comment_analysis" => dispatch_comment_analysis(args).await,
         "xhs_get_creator_topics" => dispatch_creator_topics(args).await,
         "xhs_list_tracked" => dispatch_list_tracked(args),
         "xhs_report" => dispatch_report(args),
@@ -999,6 +1021,20 @@ async fn dispatch_creator_notes(args: &JsonObject) -> Result<Value, CtlError> {
     if was_truncated && let Some(map) = data.as_object_mut() {
         map.insert("truncated".to_owned(), json!(true));
     }
+    Ok(data)
+}
+
+async fn dispatch_creator_me() -> Result<Value, CtlError> {
+    let mut api = crate::load_creator_api()?;
+    let result = api.get_user_info().await.map_err(|err| api_err(&err))?;
+    ensure_success(&result)?;
+    Ok(result.data().clone())
+}
+
+async fn dispatch_comment_analysis(args: &JsonObject) -> Result<Value, CtlError> {
+    let (note_id, xsec_token) = note_ref(args)?;
+    let limit = get_usize(args, "limit");
+    let (data, _) = crate::comments_analysis_data(&note_id, &xsec_token, limit).await?;
     Ok(data)
 }
 

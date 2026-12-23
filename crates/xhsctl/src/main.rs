@@ -4391,14 +4391,17 @@ async fn cmd_live_listen(
     ))
 }
 
-async fn cmd_comments(url: &str, limit: Option<usize>) -> Result<(Value, Value), CtlError> {
-    let (note_id, xsec_token) = parse_note_url(url);
+pub(crate) async fn comments_analysis_data(
+    note_id: &str,
+    xsec_token: &str,
+    limit: Option<usize>,
+) -> Result<(Value, Value), CtlError> {
     if note_id.is_empty() {
         return Err(CtlError::new(ErrorKind::Usage, "无法从链接解析 note_id"));
     }
     let mut api = load_api()?;
     let detail = api
-        .get_note_info(&note_id, &xsec_token, "pc_search")
+        .get_note_info(note_id, xsec_token, "pc_search")
         .await
         .map_err(|err| api_err(&err))?;
     ensure_success(&detail)?;
@@ -4408,7 +4411,7 @@ async fn cmd_comments(url: &str, limit: Option<usize>) -> Result<(Value, Value),
     let max_items = limit.unwrap_or(100).clamp(1, MAX_ITEMS_LIMIT);
     api.aggregate_limits.max_items = max_items;
     let collected = api
-        .get_note_all_comment(&note_id, &xsec_token)
+        .get_note_all_comment(note_id, xsec_token)
         .await
         .map_err(|err| api_err(&err))?;
     if !collected.success {
@@ -4424,6 +4427,14 @@ async fn cmd_comments(url: &str, limit: Option<usize>) -> Result<(Value, Value),
         }),
         json!({"count": count, "limit": max_items, "truncated": collected.truncated}),
     ))
+}
+
+async fn cmd_comments(url: &str, limit: Option<usize>) -> Result<(Value, Value), CtlError> {
+    let (note_id, xsec_token) = parse_note_url(url);
+    if note_id.is_empty() {
+        return Err(CtlError::new(ErrorKind::Usage, "无法从链接解析 note_id"));
+    }
+    comments_analysis_data(&note_id, &xsec_token, limit).await
 }
 
 pub(crate) async fn cmd_notify_list(

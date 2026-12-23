@@ -21,7 +21,7 @@
 | `track --all` 每次全量刷新，刚采样过的笔记也会重复请求浪费预算；`collect` 归档缺人类可读文档 | `track --all --stale-hours N` 按最新样本时间过滤并返回 `skipped_fresh`；`collect` 每篇额外输出 `note.md`（标题/作者/链接/互动/话题/正文/媒体，便于入 Obsidian）；CLI 端到端覆盖 | 省预算 + 归档可读 |
 | 对标账号只能登记清单，无法直接分析其近期内容表现 | `benchmark analyze <url|user_id> --limit N` 复用 `get_user_all_notes` + `analyze_notes`，输出 profile / 互动分布 / 标题高频词 / 按点赞排序的代表笔记；MCP 同步新增 `xhs_analyze_user`（共用 `analyze_user_notes`）；只读、受限流/预算/风控约束；CLI/MCP mock 端到端覆盖 | 对标分析闭环 |
 | 调研结果只有 JSON/终端输出，无法直接作为选题简报交付 | `research --md <file>` 输出 Markdown 调研简报（结论、四项互动分布表、标题高频词、按点赞降序的代表笔记与链接）；端到端测试覆盖 | 调研结论可直接入知识库/选题会 |
-| MCP 只能看追踪/审计，看不到选题、对标、素材与发布历史，AI Agent 无法闭环规划 | 抽出 CLI/MCP 共用本地列表 helper（`topic_list_data`/`benchmark_list_data`/`asset_list_data`/`publish_history_data`），新增 4 个本地只读工具 `xhs_list_topics`/`xhs_list_benchmarks`/`xhs_list_assets`/`xhs_list_publish_history`（支持 limit/fields/summary，不联网） | MCP 工具 39 个，运营状态全可读 |
+| MCP 只能看追踪/审计，看不到选题、对标、素材与发布历史，AI Agent 无法闭环规划 | 抽出 CLI/MCP 共用本地列表 helper（`topic_list_data`/`benchmark_list_data`/`asset_list_data`/`publish_history_data`），新增 4 个本地只读工具 `xhs_list_topics`/`xhs_list_benchmarks`/`xhs_list_assets`/`xhs_list_publish_history`（支持 limit/fields/summary，不联网） | MCP 工具 40 个，运营状态全可读 |
 | 选题库与发布、复盘之间缺少闭环 | `creator publish --topic-id` / `creator retry` 成功后自动把关联选题标记 `published` 并写入 note_id/标题（options 落库，重试同样生效）；`overview` 运维块新增按计划日期排序的 `upcoming_topics`（表格同步展示）；`report --xlsx` 输出 Summary/Notes/Daily 三工作表（含速率浮点列） | 调研→选题→发布→复盘串成闭环 |
 | 运营导出缺少 Excel 格式（上游也没有） | `xhsctl-core::xlsx` 极简 XLSX 写出器（Stored ZIP + 内联字符串/整数 + 首行冻结 + 自动筛选，零新依赖）；`export --xlsx` 输出 Notes 快照 + 可选 Series 时间序列双工作表；`collect note/user/search --xlsx` 与 CSV 并行写 `notes.xlsx`；标准 `zipfile`/XML 解析验证通过；CLI 端到端覆盖 | 运营表格可直接交付 Excel |
 | `collect note`/短序号采集时条目只有 `id` 无卡片，`notes.csv` 与目录名的标题/作者为空 | `collect_items` 在拉取详情后用 `extract_note_summary` 回填缺失的标题/作者（目录名、CSV/XLSX、detail.txt 一致） | 归档信息完整 |
@@ -64,7 +64,7 @@
 
 | 项 | 说明 |
 |---|---|
-| `api/pc.rs`、`src/main.rs`、`src/mcp.rs` 偏长 | 40+ 方法/大量只读命令/39 个工具集中定义；如需拆分可按域分文件，纯重排不影响行为 |
+| `api/pc.rs`、`src/main.rs`、`src/mcp.rs` 偏长 | 40+ 方法/大量只读命令/40 个工具集中定义；如需拆分可按域分文件，纯重排不影响行为 |
 | `main.rs` 与 `mcp.rs` 的「加载 API → 调方法 → ensure_success」仍有少量重复 | 可抽公共 helper/宏收敛 |
 | `PcSignContext` 每次签名克隆 6 个版本串 | 微基准里占比极小（~10µs 总耗时），暂不优化 |
 | `live listen` 依赖会话里的 `RWP_LOGIN_TOKEN` | 无令牌时给出重新扫码登录提示；真实直播间事件尚未实测（等待账号风控恢复） |

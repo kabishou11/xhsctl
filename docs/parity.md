@@ -28,7 +28,7 @@
 | 登录：PC webprofile（`_fetch_gid` / profileData） | `_fetch_gid` | 测试通过 | mock 端到端（gid、指纹就绪） |
 | 登录：PC 二维码 create / poll / status | `qrcode_login` | 测试通过 | mock 端到端（get-login-mode、X25519 握手） |
 | 登录：PC 手机号（send_code / check_code / login/code） | `phone_login` | 测试通过 | mock 端到端 |
-| JS 引擎：`websectiga` | `websectiga_cli.js` | 暂缓 | M1 剩余（rquickjs） |
+| JS 引擎：`websectiga` | `websectiga_cli.js` | 测试通过 | 内嵌 QuickJS（rquickjs）+ 按规格重写的宿主环境；合成程序/宿主自查/超时中断测试通过，真实下发程序待 XHSCTL_LIVE 抓取比对 |
 | 限流 / 重试 / 错误退出码 | —（上游缺失） | 测试通过 | 令牌桶 1rps/突发3/日预算800、429/5xx 退避 3 次、461/471 交人工、退出码 0–8 |
 | 登录：Creator 冷启动 / 派生 | `xhs_creator_login_apis.py` | 暂缓 | M5 |
 | 业务：PC 读接口 | `apis/xhs_pc_apis.py` | 暂缓 | M2 |

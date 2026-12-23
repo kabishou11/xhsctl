@@ -16,6 +16,7 @@ base64 = "0.22"
 cipher = "0.4"
 des = "0.8"
 getrandom = "0.3"
+rquickjs = "0.15"
 indexmap = "2"
 url = "2"
 flate2 = { version = "1", default-features = false, features = ["zlib"] }

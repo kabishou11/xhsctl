@@ -172,6 +172,19 @@ fn normalize_path(api: &str) -> &str {
     path.trim_end_matches('/').trim_start_matches('/')
 }
 
+/// 启用 `--sign-format xyw` 时会改用 XYW_ 签名的数据接口白名单。
+#[must_use]
+pub fn needs_xyw(api: &str) -> bool {
+    let path = normalize_path(api);
+    matches!(
+        path,
+        "api/sns/web/v1/user_posted"
+            | "api/sns/web/v1/user/otherinfo"
+            | "api/sns/web/v1/note/like/page"
+            | "api/sns/web/v2/note/collect/page"
+    )
+}
+
 /// 需要 `x-rap-param` 的路径（§2.2）。
 #[must_use]
 pub fn needs_rap(api: &str) -> bool {
@@ -388,6 +401,16 @@ impl Default for AggregateLimits {
     }
 }
 
+/// 签名格式：默认 `Xys`（XYS_ 信封）；`Xyw` 仅对数据接口白名单生效（见 [`needs_xyw`]）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SignFormat {
+    /// 默认 XYS_ 信封。
+    #[default]
+    Xys,
+    /// XYW_（AES-128-CBC）；用于 `user_posted` / `otherinfo` 等数据接口。
+    Xyw,
+}
+
 /// CLI / MCP 对外 `--limit` 的硬上限（聚合条数硬顶）。
 pub const MAX_ITEMS_LIMIT: usize = 500;
 
@@ -407,6 +430,8 @@ pub struct PcApi {
     pub budget_store: Option<BudgetStore>,
     /// 聚合翻页上限。
     pub aggregate_limits: AggregateLimits,
+    /// 签名格式（默认 XYS_；可选 XYW_，仅白名单数据接口生效）。
+    pub sign_format: SignFormat,
 }
 
 impl PcApi {
@@ -425,6 +450,7 @@ impl PcApi {
             retry_policy: RetryPolicy::default(),
             budget_store: None,
             aggregate_limits: AggregateLimits::default(),
+            sign_format: SignFormat::Xys,
         })
     }
 
@@ -454,6 +480,13 @@ impl PcApi {
     #[must_use]
     pub fn with_aggregate_limits(mut self, limits: AggregateLimits) -> Self {
         self.aggregate_limits = limits;
+        self
+    }
+
+    /// 覆盖签名格式（`Xyw` 仅对数据接口白名单生效）。
+    #[must_use]
+    pub fn with_sign_format(mut self, format: SignFormat) -> Self {
+        self.sign_format = format;
         self
     }
 
@@ -607,7 +640,40 @@ impl PcApi {
         }
     }
 
+    /// 为白名单数据接口生成 XYW_ 签名（GET 查询串按原顺序进内容串；POST 用 JSON body）。
+    fn xyw_signature(&self, api: &str, method: &str, body_text: &str, timestamp_ms: u64) -> String {
+        let (path, query) = api
+            .split_once('?')
+            .map_or((api, ""), |(path, query)| (path, query));
+        let a1 = self.auth.a1();
+        let app_id = self.auth.profile.release.app_id.as_str();
+        if method.eq_ignore_ascii_case("GET") {
+            if query.is_empty() {
+                return crate::sign::creator::sign_xyw("GET", path, a1, app_id, None, timestamp_ms);
+            }
+            let mut map = Map::new();
+            for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
+                map.insert(key.into_owned(), Value::String(value.into_owned()));
+            }
+            let payload = Value::Object(map);
+            return crate::sign::creator::sign_xyw(
+                "GET",
+                path,
+                a1,
+                app_id,
+                Some(&payload),
+                timestamp_ms,
+            );
+        }
+        let payload: Value = serde_json::from_str(body_text).unwrap_or_else(|_| json!({}));
+        crate::sign::creator::sign_xyw("POST", path, a1, app_id, Some(&payload), timestamp_ms)
+    }
+
     /// 签名请求装配与发送（§2 第 3–11 步；重试时重新签名以获得新 `seq`/`x-t`）。
+    #[expect(
+        clippy::too_many_lines,
+        reason = "§2 的 12 步装配按顺序集中展示，便于逐条对照规格"
+    )]
     async fn request_signed(
         &mut self,
         api: &str,
@@ -689,6 +755,17 @@ impl PcApi {
         if needs_rap(api) {
             let rap = build_x_rap_param(api, &body_text, u64::try_from(context.now).unwrap_or(0));
             headers.push(("x-rap-param".to_owned(), rap));
+        }
+        // 8.5) 可选 XYW_ 签名：仅白名单数据接口替换 x-s，其余头保持不变
+        if self.sign_format == SignFormat::Xyw && needs_xyw(api) {
+            let xyw = self.xyw_signature(
+                api,
+                method,
+                &body_text,
+                u64::try_from(context.now).unwrap_or(0),
+            );
+            headers.retain(|(name, _)| name != "x-s");
+            headers.push(("x-s".to_owned(), xyw));
         }
         // 9) 目标 URL 与该主机视角的 Cookie
         let origin = target_origin.unwrap_or(self.endpoints.api.as_str());
@@ -2353,6 +2430,14 @@ mod tests {
         assert!(needs_no_cache("/api/sns/web/v2/user/me"));
         assert!(needs_no_cache("/api/sns/web/v1/config?x=1"));
         assert!(!needs_no_cache("/api/sns/web/v1/config2"));
+        assert!(needs_xyw("/api/sns/web/v1/user_posted?num=30"));
+        assert!(needs_xyw(
+            "/api/sns/web/v1/user/otherinfo?target_user_id=u1"
+        ));
+        assert!(needs_xyw("/api/sns/web/v1/note/like/page"));
+        assert!(needs_xyw("/api/sns/web/v2/note/collect/page"));
+        assert!(!needs_xyw("/api/sns/web/v2/user/me"));
+        assert!(!needs_xyw("/api/sns/web/v2/search/notes"));
     }
 
     #[test]

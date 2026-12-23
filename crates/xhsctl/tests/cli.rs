@@ -952,3 +952,14 @@ fn config_show_and_doctor_local_fields() {
         assert!(data.contains_key(key), "doctor 缺字段 {key}");
     }
 }
+
+#[test]
+fn invalid_sign_format_is_usage_error() {
+    let home = temp_home();
+    let output = Command::new(env!("CARGO_BIN_EXE_xhsctl"))
+        .args(["--sign-format", "bogus", "status"])
+        .env("XHSCTL_HOME", &home)
+        .output()
+        .expect("运行 xhsctl");
+    assert_eq!(output.status.code(), Some(2));
+}

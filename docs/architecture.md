@@ -95,8 +95,10 @@ WireClient::execute()        wreq（Chrome 模拟、默认头关闭）发出
 响应：Set-Cookie → HostCookieStore + profile 回写
 ```
 
-Creator、直播域走同一套 `RateLimiter` / `RetryPolicy` / `classify_status` / `RiskVerify`；
-直播域的 POST 与 Creator 发布提交不自动重试，避免重复写。
+Creator、直播域、蒲公英、千帆走同一套 `RateLimiter` / `RetryPolicy` / `classify_status` / `RiskVerify`；
+直播域的 POST、Creator 发布提交与蒲公英/千帆写方法不自动重试，避免重复写。
+PC 请求默认使用 XYS_ 信封；全局 `--sign-format xyw` 时，仅 `user_posted`/`otherinfo`/`like`/`collect`
+等白名单数据接口把 `x-s` 替换为 `XYW_` 签名（其余头与头序不变）。
 
 ## 4. 设计原则
 

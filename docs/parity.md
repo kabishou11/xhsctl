@@ -41,13 +41,13 @@
 | Creator 读接口 + `_dsf` | `apis/xhs_creator_apis.py` | 测试通过 | CreatorProfile/CreatorApi；`vm::run_dsf_program`（24B→16B，10s 超时） |
 | Creator 登录链（12 步 / 二维码 / 手机号 / user/info） | `apis/xhs_creator_login_apis.py` | 测试通过 | `CreatorLoginClient`；`0201→0101`、406 门禁重试不重签、websectiga 转小写、Creator profileData；CLI 支持扫码与 `--phone` |
 | Creator 发布链（许可/上传/转码/话题/地点/`post_note` 图文 + 视频） | `apis/xhs_creator_apis.py`、`xhs_creator_util.py` | 测试通过 | `upload_media` 签名与 13 项上传头、`getSignature` HMAC-SHA1、436B RAP 模板、发布 Cookie 顺序；图文/视频 body 逐字模板；视频 MP4 解析 + OpenH264 首帧封面 + 转码轮询；写操作单次不重发 |
-| Creator `XYW_` 签名 | `xhshow/core/xyw_crypto.py` | 测试通过 | AES-128-CBC/PKCS#7，GET/POST 向量逐字节一致（发布链当前走 MNS0101） |
+| `XYW_` 签名（Creator 向量 + PC 数据接口开关） | `xhshow/core/xyw_crypto.py` | 测试通过 | AES-128-CBC/PKCS#7，GET/POST 向量逐字节一致；CLI 全局 `--sign-format xyw` 仅对 `user_posted`/`user/otherinfo`/`note/like/page`/`note/collect/page` 把 `x-s` 换成 `XYW_`（其余头不变，mock 测试覆盖）；默认仍 XYS_，真实账号验证待风控恢复 |
 | IM/直播 纯协议层（protobuf/RWP 帧/RSA 私信） | `apis/xhs_live.py` §3.1–§3.5、§3.9 | 测试通过 | `api/im.rs`；信封与帧、事件解码、抓包帧校验、RSAES-PKCS1-v1_5 |
 | 直播域 / 消息域 HTTP（`LiveApi`） | `apis/xhs_live.py` §3.6–§3.8、§3.10 | 测试通过 | 直播域自管签名（无 trace、`xy-common-params`、严格头表、限流 + 461/471 + 只读 GET 重试）；消息域复用 `PcApi`；12 个捕获参数型接口具名封装 + 路径常量（写类 `pub(crate)` 写门） |
 | RWP WebSocket 推送客户端（`PushClient`） | `apis/xhs_live.py` §3.5 | 测试通过 | 握手/注册/进房/事件流；CLI `live listen` 为有界只读（不调用任何 `send_*`）；`send_*` 写门（仅协议测试保留） |
 | IM/直播 CLI | — | 已实现 | `live categories/square/room/listen`、`im chats/history/unread/following/inbox/send`；`im send` 需 `--yes` 单次 + 审计；`chats/history` 输出归一为 `items` |
-| 蒲公英（pgy） | `xhs_pugongying_apis.py` | 测试通过 | 签名头（轻量 `x-s`/`x-t`）、ensure_ascii JSON、类目/博主/详情/粉丝/笔记/self_info；461/471 识别；`send_invite` 降级 `pub(crate)` 写门；CLI `pgy` 只读 + MCP 只读工具（已实现，未接 mock 契约测试） |
-| 千帆（qf） | `xhs_qianfan_apis.py` | 测试通过 | 无签名头模板、类目/分页/详情/合作/店铺/商品/粉丝；461/471 识别；CLI `qf` 只读 + MCP 只读工具（已实现） |
+| 蒲公英（pgy） | `xhs_pugongying_apis.py` | 测试通过 | 签名头（轻量 `x-s`/`x-t`）、ensure_ascii JSON、类目/博主/详情/粉丝/笔记/self_info；令牌桶 + 日预算 + 461/471 识别 + 风控减半；`send_invite` 降级 `pub(crate)` 写门；CLI `pgy` 只读 + MCP 只读工具（固定域名，仅单测覆盖预算接线） |
+| 千帆（qf） | `xhs_qianfan_apis.py` | 测试通过 | 无签名头模板、类目/分页/详情/合作/店铺/商品/粉丝；令牌桶 + 日预算 + 461/471 识别 + 风控减半；CLI `qf` 只读 + MCP 只读工具 |
 | 数据下载（去水印） | `xhs_utils/data_util.py` | 测试通过 | `download.rs`：批量复用客户端、逐 URL 限流 + 日预算、张数/体积上限、视频 `og:video` 兜底 |
 
 ## 3. 产品化与运营层（上游普遍缺失）

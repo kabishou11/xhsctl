@@ -17,7 +17,7 @@ use xhsctl_core::analytics::{assign_ranks, note_report};
 use xhsctl_core::api::{
     ApiError, ApiResult, AuthError, CreatorApi, CreatorLoginClient, CreatorLoginError,
     CreatorProfile, CreatorUserInfo, LiveApi, MAX_ITEMS_LIMIT, PcApi, PcAuth, PcAuthInput,
-    PcLoginClient, PgyClient, PostNoteInput, PushClient, QfClient, SearchNoteParams,
+    PcLoginClient, PgyClient, PostNoteInput, PushClient, QfClient, SearchNoteParams, SignFormat,
     TrendingQueriesParams, no_water_img_url, parse_note_url,
 };
 use xhsctl_core::db::{Db, MetricPoint, NewPublish, TrackedNote};
@@ -51,8 +51,22 @@ struct Cli {
     /// 输出格式：auto | json | table
     #[arg(long, global = true, default_value = "auto")]
     format: String,
+    /// 签名格式：xys（默认）| xyw（仅对 user_posted/otherinfo/like/collect 数据接口生效）
+    #[arg(long, global = true, default_value = "xys", value_parser = ["xys", "xyw"])]
+    sign_format: String,
     #[command(subcommand)]
     command: Command,
+}
+
+/// 全局签名格式（CLI 单次进程内有效；`load_api` 读取）。
+static SIGN_FORMAT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+fn selected_sign_format() -> SignFormat {
+    if SIGN_FORMAT.get().is_some_and(|value| value == "xyw") {
+        SignFormat::Xyw
+    } else {
+        SignFormat::Xys
+    }
 }
 
 /// MCP 子命令（缺省时启动服务）。
@@ -881,6 +895,7 @@ enum Command {
 
 fn main() {
     let cli = Cli::parse();
+    let _ = SIGN_FORMAT.set(cli.sign_format.clone());
     let json_mode = match cli.format.as_str() {
         "json" => true,
         "table" => false,
@@ -1272,7 +1287,8 @@ pub(crate) fn load_api() -> Result<PcApi, CtlError> {
     }
     let mut api = PcApi::new(auth)
         .map_err(|err| api_err(&err))?
-        .with_budget_store(BudgetStore::default_location());
+        .with_budget_store(BudgetStore::default_location())
+        .with_sign_format(selected_sign_format());
     if risk.rate_halved {
         api.rate_limiter.halve();
     }
@@ -1307,6 +1323,15 @@ fn check_risk_guard() -> Result<RiskState, CtlError> {
         ));
     }
     Ok(state)
+}
+
+/// 是否处于「风控恢复后限流减半」状态。
+pub(crate) fn risk_rate_halved() -> bool {
+    RiskStore::default_location()
+        .load()
+        .ok()
+        .flatten()
+        .is_some_and(|state| state.rate_halved)
 }
 
 pub(crate) fn risk_status_data() -> Result<Value, CtlError> {
@@ -2753,7 +2778,12 @@ pub(crate) fn load_session_cookies() -> Result<String, CtlError> {
 
 async fn cmd_pgy(action: PgyAction) -> Result<(Value, Value), CtlError> {
     let cookies = load_session_cookies()?;
-    let mut client = PgyClient::from_cookie_str(&cookies).map_err(|err| api_err(&err))?;
+    let mut client = PgyClient::from_cookie_str(&cookies)
+        .map_err(|err| api_err(&err))?
+        .with_budget_store(BudgetStore::default_location());
+    if risk_rate_halved() {
+        client.rate_limiter.halve();
+    }
     match action {
         PgyAction::Categories => {
             let raw = client
@@ -2816,7 +2846,12 @@ async fn cmd_pgy(action: PgyAction) -> Result<(Value, Value), CtlError> {
 
 async fn cmd_qf(action: QfAction) -> Result<(Value, Value), CtlError> {
     let cookies = load_session_cookies()?;
-    let client = QfClient::from_cookie_str(&cookies).map_err(|err| api_err(&err))?;
+    let mut client = QfClient::from_cookie_str(&cookies)
+        .map_err(|err| api_err(&err))?
+        .with_budget_store(BudgetStore::default_location());
+    if risk_rate_halved() {
+        client.rate_limiter.halve();
+    }
     match action {
         QfAction::Categories => {
             let items = client

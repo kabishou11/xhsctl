@@ -14,10 +14,12 @@ use serde_json::{Map, Value, json};
 use crate::api::ApiError;
 use crate::http::client::{REQUEST_TIMEOUT, WireClient, WireRequest};
 use crate::http::cookies::{cookie_header, parse_cookie_kv};
+use crate::policy::{RateLimitConfig, RateLimiter};
 use crate::session::{PcDeviceProfile, PcDeviceProfileInput};
 use crate::sign::ids::generate_x_b3_traceid;
 use crate::sign::mns::{DsSig, Keystreams};
 use crate::sign::xs::{Body, SignFullInput, SignProfile, sign_full};
+use crate::store::BudgetStore;
 
 /// 蒲公英基址。
 pub const PGY_BASE: &str = "https://pgy.xiaohongshu.com";
@@ -148,6 +150,10 @@ pub struct PgyClient {
     /// 设备档案（Cookie 视图 / 签名上下文）。
     pub profile: PcDeviceProfile,
     http: WireClient,
+    /// 限流器（默认 1 rps / 突发 3 / 日预算 800）。
+    pub rate_limiter: RateLimiter,
+    /// 日预算持久化（`None` 表示不落盘）。
+    pub budget_store: Option<BudgetStore>,
 }
 
 impl PgyClient {
@@ -162,7 +168,39 @@ impl PgyClient {
         })?;
         let http =
             WireClient::new("chrome146").map_err(|err| ApiError::Transport(err.to_string()))?;
-        Ok(Self { profile, http })
+        Ok(Self {
+            profile,
+            http,
+            rate_limiter: RateLimiter::new(RateLimitConfig::default()),
+            budget_store: None,
+        })
+    }
+
+    /// 覆盖限流配置（测试可用高突发避免等待）。
+    #[must_use]
+    pub fn with_rate_limit(mut self, config: RateLimitConfig) -> Self {
+        self.rate_limiter = RateLimiter::new(config);
+        self
+    }
+
+    /// 启用日预算跨进程持久化。
+    #[must_use]
+    pub fn with_budget_store(mut self, store: BudgetStore) -> Self {
+        store.restore_into(&mut self.rate_limiter);
+        self.budget_store = Some(store);
+        self
+    }
+
+    /// 获取一个限流令牌并把 `(day, used)` 写回预算文件。
+    async fn acquire_token(&mut self) -> Result<(), ApiError> {
+        self.rate_limiter
+            .acquire()
+            .await
+            .map_err(|err| ApiError::RateLimited(err.to_string()))?;
+        if let Some(store) = &self.budget_store {
+            store.persist(&self.rate_limiter);
+        }
+        Ok(())
     }
 
     /// 由 Cookie 头串构造。
@@ -268,7 +306,7 @@ impl PgyClient {
     }
 
     async fn send(
-        &self,
+        &mut self,
         method: &str,
         path: &str,
         headers: Vec<(String, String)>,
@@ -281,6 +319,7 @@ impl PgyClient {
             body: body.map(String::into_bytes),
             timeout: Some(REQUEST_TIMEOUT),
         };
+        self.acquire_token().await?;
         let response = self
             .http
             .execute(&request)
@@ -503,7 +542,7 @@ impl PgyClient {
     ///
     /// # Errors
     /// 见 [`ApiError`]。
-    pub async fn get_self_info(&self) -> Result<Value, ApiError> {
+    pub async fn get_self_info(&mut self) -> Result<Value, ApiError> {
         let headers = vec![
             ("x-b3-traceid".to_owned(), trace_id()),
             ("referer".to_owned(), PGY_USER_INFO_REFERER.to_owned()),
@@ -523,7 +562,7 @@ impl PgyClient {
     /// # Errors
     /// 四个抓包头任一缺失返回业务错误。
     pub async fn get_self_info_signed(
-        &self,
+        &mut self,
         captured: &CapturedPgyHeaders,
     ) -> Result<Value, ApiError> {
         for (name, value) in [
@@ -716,5 +755,23 @@ mod tests {
         let mut client = PgyClient::new(&cookies).expect("客户端");
         let error = client.signed_headers("/api/x", "").expect_err("缺 a1");
         assert!(error.to_string().contains("a1"), "{error}");
+    }
+
+    #[test]
+    fn budget_store_restores_limiter_usage() {
+        let dir = std::env::temp_dir().join(format!("xhsctl-pgy-budget-{}", uuid::Uuid::new_v4()));
+        let store = BudgetStore::new(dir.join("budget.json"));
+        store
+            .save(&crate::store::BudgetState {
+                day: 20_000,
+                used: 7,
+            })
+            .expect("写入预算");
+        let cookies = IndexMap::from([("a1".to_owned(), "a".to_owned())]);
+        let client = PgyClient::new(&cookies)
+            .expect("客户端")
+            .with_budget_store(store);
+        assert_eq!(client.rate_limiter.usage(), (20_000, 7));
+        assert_eq!(client.rate_limiter.remaining_today(), 793);
     }
 }

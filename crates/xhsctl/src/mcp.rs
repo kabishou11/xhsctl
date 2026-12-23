@@ -1038,7 +1038,12 @@ fn dispatch_audit_list(args: &JsonObject) -> Result<Value, CtlError> {
 
 async fn dispatch_pgy_users(args: &JsonObject) -> Result<Value, CtlError> {
     let cookies = crate::load_session_cookies()?;
-    let mut client = PgyClient::from_cookie_str(&cookies).map_err(|err| api_err(&err))?;
+    let mut client = PgyClient::from_cookie_str(&cookies)
+        .map_err(|err| api_err(&err))?
+        .with_budget_store(xhsctl_core::store::BudgetStore::default_location());
+    if crate::risk_rate_halved() {
+        client.rate_limiter.halve();
+    }
     let content_tag = match get_str(args, "content_tag") {
         Some(text) => Some(serde_json::from_str::<Value>(&text).map_err(|err| {
             CtlError::new(
@@ -1072,7 +1077,12 @@ async fn dispatch_pgy_user_detail(args: &JsonObject) -> Result<Value, CtlError> 
         get_str(args, "user_id").ok_or_else(|| CtlError::new(ErrorKind::Usage, "缺少 user_id"))?;
     let section = get_str(args, "section").unwrap_or_else(|| "profile".to_owned());
     let cookies = crate::load_session_cookies()?;
-    let mut client = PgyClient::from_cookie_str(&cookies).map_err(|err| api_err(&err))?;
+    let mut client = PgyClient::from_cookie_str(&cookies)
+        .map_err(|err| api_err(&err))?
+        .with_budget_store(xhsctl_core::store::BudgetStore::default_location());
+    if crate::risk_rate_halved() {
+        client.rate_limiter.halve();
+    }
     let data = match section.as_str() {
         "profile" => client.get_user_detail(&user_id).await,
         "fans" => client.get_user_fans_detail(&user_id).await,
@@ -1092,7 +1102,12 @@ async fn dispatch_pgy_user_detail(args: &JsonObject) -> Result<Value, CtlError> 
 async fn dispatch_qf_users(args: &JsonObject) -> Result<Value, CtlError> {
     let choice = get_str(args, "choice").unwrap_or_else(|| "-1".to_owned());
     let cookies = crate::load_session_cookies()?;
-    let client = QfClient::from_cookie_str(&cookies).map_err(|err| api_err(&err))?;
+    let mut client = QfClient::from_cookie_str(&cookies)
+        .map_err(|err| api_err(&err))?
+        .with_budget_store(xhsctl_core::store::BudgetStore::default_location());
+    if crate::risk_rate_halved() {
+        client.rate_limiter.halve();
+    }
     let categories = client
         .get_all_categories()
         .await

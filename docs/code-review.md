@@ -20,6 +20,8 @@
 | `image_dimensions` 仅 PNG/JPEG/GIF/WEBP 且 MIME 固定 `image/png` | 增加 BMP/TIFF 解析 + `image_mime_type` 按文件头识别 | 上传请求头正确 |
 | `xhs_research` 丢弃 analysis、`fields` 仅顶层 | MCP `xhs_research` 返回 analysis + 去重；`fields` 支持点路径；`summary=true` 默认摘要；`limit` 前置 | 省上下文且信息完整 |
 | 文档过期/失实（architecture/comparison/parity 多处矛盾） | 统一更新为 M0–M10 实际状态；新增 `config show` 补齐 `policy.rs` 注释中的命令 | 文档与实现一致 |
+| PC 数据接口（`user_posted`/`otherinfo` 等）可能拒绝 XYS_（406） | 新增 `SignFormat::Xyw` 与 CLI 全局 `--sign-format xyw`：仅白名单路径把 `x-s` 换成 `XYW_`（GET 查询串拼入内容串），其余头与头序不变；`pc_api_mock` 覆盖 | 显式开关，默认行为不变 |
+| 蒲公英 / 千帆客户端未接入令牌桶与日预算 | `PgyClient` / `QfClient` 增加 `RateLimiter` + `BudgetStore`（`with_rate_limit` / `with_budget_store`），CLI/MCP 接线并应用风控减半 | 全接口域限流/预算一致 |
 
 ## 2. 微基准（本机 macOS arm64）
 
@@ -50,7 +52,7 @@
 | `api/pc.rs`、`src/main.rs`、`src/mcp.rs` 偏长 | 40+ 方法/大量只读命令/32 个工具集中定义；如需拆分可按域分文件，纯重排不影响行为 |
 | `main.rs` 与 `mcp.rs` 的「加载 API → 调方法 → ensure_success」仍有少量重复 | 可抽公共 helper/宏收敛 |
 | `PcSignContext` 每次签名克隆 6 个版本串 | 微基准里占比极小（~10µs 总耗时），暂不优化 |
-| 蒲公英 / 千帆客户端尚未接入令牌桶 | CLI 已检查 `risk.json` 守卫并识别 461/471，但未走 `RateLimiter`/日预算；低频单请求使用风险可控 |
+| 蒲公英 / 千帆缺少本地 mock 服务端契约测试 | 客户端基址为常量（`PGY_BASE`/`QF_BASE`）；已单测预算/限流接线与 461/471 分类，端到端需真实会话 |
 | `live listen` 依赖会话里的 `RWP_LOGIN_TOKEN` | 无令牌时给出重新扫码登录提示；真实直播间事件尚未实测（等待账号风控恢复） |
 | 发布失败时上传产物的「重试复用」只落库（`publish_history.uploads`） | 暂未提供按历史 fileIds 直接重提的命令，避免绕过发布前检查 |
 | 账号粉丝变化 / Creator 后台统计 | 尚未验证接口可得性，未纳入 `overview`（避免臆造数据） |

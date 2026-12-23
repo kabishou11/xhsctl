@@ -4,11 +4,13 @@
 //! 缓存头插入位置、RAP 头、Cookie 注入、body 键序与筛选参数。
 
 use std::fmt::Write as _;
+
+use base64::Engine as _;
 use std::sync::{Arc, Mutex};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use xhsctl_core::api::{PcApi, PcAuth, PcAuthInput, SearchNoteParams};
+use xhsctl_core::api::{PcApi, PcAuth, PcAuthInput, SearchNoteParams, SignFormat};
 use xhsctl_core::http::tables;
 use xhsctl_core::policy::RateLimitConfig;
 use xhsctl_core::profile::Endpoints;
@@ -435,5 +437,65 @@ fn assert_more_methods_shapes(requests: &[Seen]) {
     assert_eq!(
         request["request_id"].as_str().map(|v| v.contains('-')),
         Some(true)
+    );
+}
+
+#[tokio::test]
+async fn xyw_sign_format_replaces_xs_only_for_data_paths() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("绑定端口");
+    let address = listener.local_addr().expect("地址");
+    let api_base = format!("http://{address}");
+    let log = Arc::new(Mutex::new(Vec::new()));
+    tokio::spawn(serve(listener, Arc::clone(&log)));
+
+    let mut auth = auth();
+    auth.set_user_id("uid-1").expect("user_id");
+    let mut api = PcApi::new(auth)
+        .expect("构造函数")
+        .with_endpoints(endpoints(&api_base))
+        .with_rate_limit(RateLimitConfig {
+            requests_per_second: 100.0,
+            burst: 100,
+            daily_budget: 800,
+            jitter_fraction: 0.0,
+        })
+        .with_sign_format(SignFormat::Xyw);
+
+    // 白名单数据接口（otherinfo）：x-s 换成 XYW_
+    api.get_user_info("u-target").await.expect("otherinfo");
+    // 非白名单接口（user/me）：仍用 XYS_
+    api.get_user_me().await.expect("user/me");
+
+    let requests = log.lock().expect("日志锁");
+    let otherinfo = requests
+        .iter()
+        .find(|seen| {
+            seen.path
+                .starts_with("/edith/api/sns/web/v1/user/otherinfo?")
+        })
+        .expect("otherinfo 请求");
+    let xs = header(otherinfo, "x-s").expect("x-s");
+    assert!(xs.starts_with("XYW_"), "应使用 XYW_ 签名: {xs}");
+    let encoded = xs.strip_prefix("XYW_").expect("前缀");
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(encoded.as_bytes())
+        .expect("base64");
+    let envelope: serde_json::Value = serde_json::from_slice(&decoded).expect("JSON 信封");
+    assert_eq!(envelope["signSvn"], "56");
+    assert_eq!(envelope["signType"], "x2");
+    assert_eq!(envelope["appId"], "xhs-pc-web");
+    assert!(envelope["payload"].as_str().is_some_and(|v| !v.is_empty()));
+    assert!(header(otherinfo, "x-s-common").is_some(), "x-s-common 保留");
+    assert!(header(otherinfo, "x-t").is_some(), "x-t 保留");
+
+    let user_me = requests
+        .iter()
+        .find(|seen| seen.path.ends_with("/api/sns/web/v2/user/me"))
+        .expect("user/me 请求");
+    assert!(
+        header(user_me, "x-s")
+            .unwrap_or_default()
+            .starts_with("XYS_"),
+        "非白名单接口保持 XYS_"
     );
 }

@@ -30,6 +30,7 @@ xhsctl config show                             # 默认限流/重试参数与本
 
 # 选题与对标调研
 xhsctl research "露营装备" --limit 20 --save   # 4 项互动分布 + 词频，--save 写入选题库
+xhsctl --sign-format xyw user "<user_url>" --notes            # 可选：数据接口改用 XYW_ 签名（默认 XYS_）
 xhsctl discover trending                       # 热搜词；channels / onebox / filter / board / dqa
 xhsctl search "露营装备" --sort 2 --note-time 2 --limit 40   # 6 维筛选
 xhsctl user "https://www.xiaohongshu.com/user/profile/<user_id>" --likes --limit 50
@@ -113,6 +114,8 @@ xhsctl skill install                         # 安装 SKILL.md 到 ~/.agents/ski
 | `covers/` | 素材库视频封面缓存（JPEG） | — |
 
 `track <url>` 需要分享链接里的 `xsec_token`；`track --all` 复用库内保存的 `xsec_token`，失效时会给出重新登记提示。
+
+全局参数 `--sign-format xys|xyw`：默认 `xys`（XYS_ 信封）。`xyw` 仅对 PC 数据接口白名单（`user_posted` / `user/otherinfo` / `note/like/page` / `note/collect/page`）把 `x-s` 换成 `XYW_` 签名，其余请求仍走 XYS_；真实账号上的效果待风控恢复后验证。
 
 ### 461/471 处置三步
 

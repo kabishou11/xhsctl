@@ -10,7 +10,9 @@ use crate::api::ApiError;
 use crate::api::pgy::ensure_ascii_json;
 use crate::http::client::{REQUEST_TIMEOUT, WireClient, WireRequest};
 use crate::http::cookies::{cookie_header, parse_cookie_kv};
+use crate::policy::{RateLimitConfig, RateLimiter};
 use crate::sign::ids::generate_x_b3_traceid;
+use crate::store::BudgetStore;
 
 /// 千帆基址（与蒲公英同域）。
 pub const QF_BASE: &str = "https://pgy.xiaohongshu.com";
@@ -172,6 +174,10 @@ pub fn generate_qianfan_data(
 pub struct QfClient {
     http: WireClient,
     cookies: String,
+    /// 限流器（默认 1 rps / 突发 3 / 日预算 800）。
+    pub rate_limiter: RateLimiter,
+    /// 日预算持久化（`None` 表示不落盘）。
+    pub budget_store: Option<BudgetStore>,
 }
 
 impl QfClient {
@@ -185,7 +191,36 @@ impl QfClient {
         Ok(Self {
             http,
             cookies: cookie_header(cookies),
+            rate_limiter: RateLimiter::new(RateLimitConfig::default()),
+            budget_store: None,
         })
+    }
+
+    /// 覆盖限流配置（测试可用高突发避免等待）。
+    #[must_use]
+    pub fn with_rate_limit(mut self, config: RateLimitConfig) -> Self {
+        self.rate_limiter = RateLimiter::new(config);
+        self
+    }
+
+    /// 启用日预算跨进程持久化。
+    #[must_use]
+    pub fn with_budget_store(mut self, store: BudgetStore) -> Self {
+        store.restore_into(&mut self.rate_limiter);
+        self.budget_store = Some(store);
+        self
+    }
+
+    /// 获取一个限流令牌并把 `(day, used)` 写回预算文件。
+    async fn acquire_token(&mut self) -> Result<(), ApiError> {
+        self.rate_limiter
+            .acquire()
+            .await
+            .map_err(|err| ApiError::RateLimited(err.to_string()))?;
+        if let Some(store) = &self.budget_store {
+            store.persist(&self.rate_limiter);
+        }
+        Ok(())
     }
 
     /// 由 Cookie 头串构造。
@@ -198,7 +233,7 @@ impl QfClient {
     }
 
     async fn send(
-        &self,
+        &mut self,
         method: &str,
         path: &str,
         mut headers: Vec<(String, String)>,
@@ -212,6 +247,7 @@ impl QfClient {
             body: body.map(String::into_bytes),
             timeout: Some(REQUEST_TIMEOUT),
         };
+        self.acquire_token().await?;
         let response = self
             .http
             .execute(&request)
@@ -232,7 +268,7 @@ impl QfClient {
     ///
     /// # Errors
     /// 见 [`ApiError`]。
-    pub async fn get_all_categories(&self) -> Result<Vec<Value>, ApiError> {
+    pub async fn get_all_categories(&mut self) -> Result<Vec<Value>, ApiError> {
         let path = "/api/draco/distributor-square/distributors-tags?types=content_category,distribution_category,user_design_tag,content_tag";
         let response = self.send("GET", path, list_headers(), None).await?;
         Ok(
@@ -249,7 +285,7 @@ impl QfClient {
     /// # Errors
     /// 选择串非法或见 [`ApiError`]。
     pub async fn get_user_by_page(
-        &self,
+        &mut self,
         choice: &str,
         distribution_category: &[Value],
         page: i64,
@@ -278,7 +314,7 @@ impl QfClient {
     /// # Errors
     /// 见 [`ApiError`]。
     pub async fn get_some_user(
-        &self,
+        &mut self,
         choice: &str,
         distribution_category: &[Value],
         num: usize,
@@ -306,7 +342,7 @@ impl QfClient {
     ///
     /// # Errors
     /// 见 [`ApiError`]。
-    pub async fn get_user_detail(&self, user_id: &str) -> Result<Value, ApiError> {
+    pub async fn get_user_detail(&mut self, user_id: &str) -> Result<Value, ApiError> {
         let body = ensure_ascii_json(&json!({"buyer_id": user_id, "date_type": 2}));
         self.send(
             "POST",
@@ -332,7 +368,7 @@ impl QfClient {
     ///
     /// # Errors
     /// 见 [`ApiError`]。
-    pub async fn get_user_cooperation(&self, user_id: &str) -> Result<Value, ApiError> {
+    pub async fn get_user_cooperation(&mut self, user_id: &str) -> Result<Value, ApiError> {
         self.send(
             "POST",
             "/api/draco/distributor-square/distributor/cooperative/category/v2",
@@ -346,7 +382,7 @@ impl QfClient {
     ///
     /// # Errors
     /// 见 [`ApiError`]。
-    pub async fn get_user_shop(&self, user_id: &str) -> Result<Value, ApiError> {
+    pub async fn get_user_shop(&mut self, user_id: &str) -> Result<Value, ApiError> {
         self.send(
             "POST",
             "/api/draco/distributor-square/distributor/cooperative/shop/v2",
@@ -360,7 +396,7 @@ impl QfClient {
     ///
     /// # Errors
     /// 见 [`ApiError`]。
-    pub async fn get_user_item(&self, user_id: &str) -> Result<Value, ApiError> {
+    pub async fn get_user_item(&mut self, user_id: &str) -> Result<Value, ApiError> {
         self.send(
             "POST",
             "/api/draco/distributor-square/distributor/cooperative/item/v2",
@@ -374,7 +410,7 @@ impl QfClient {
     ///
     /// # Errors
     /// 见 [`ApiError`]。
-    pub async fn get_user_fans(&self, user_id: &str) -> Result<Value, ApiError> {
+    pub async fn get_user_fans(&mut self, user_id: &str) -> Result<Value, ApiError> {
         let mut serializer = url::form_urlencoded::Serializer::new(String::new());
         serializer.append_pair("distributor_id", user_id);
         serializer.append_pair("date_type", "2");
@@ -444,6 +480,24 @@ mod tests {
         assert_eq!(data["live_first_category"], json!(["美妆"]));
         assert_eq!(data["live_second_category"], json!(["护肤", "彩妆"]));
         assert!(generate_qianfan_data("9", &categories(), 1).is_err());
+    }
+
+    #[test]
+    fn budget_store_restores_limiter_usage() {
+        let dir = std::env::temp_dir().join(format!("xhsctl-qf-budget-{}", uuid::Uuid::new_v4()));
+        let store = BudgetStore::new(dir.join("budget.json"));
+        store
+            .save(&crate::store::BudgetState {
+                day: 20_000,
+                used: 9,
+            })
+            .expect("写入预算");
+        let cookies = IndexMap::from([("a1".to_owned(), "a".to_owned())]);
+        let client = QfClient::new(&cookies)
+            .expect("客户端")
+            .with_budget_store(store);
+        assert_eq!(client.rate_limiter.usage(), (20_000, 9));
+        assert_eq!(client.rate_limiter.remaining_today(), 791);
     }
 
     #[test]

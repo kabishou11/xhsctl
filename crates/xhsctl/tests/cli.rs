@@ -1817,6 +1817,97 @@ fn mock_endpoints_end_to_end_flow() {
 }
 
 #[test]
+fn creator_publish_from_topic_prefills_title_and_desc() {
+    let home = temp_home();
+    let png = temp_png(&home);
+    let (code, json, _) = run(
+        &[
+            "--format",
+            "json",
+            "topic",
+            "add",
+            "选题标题",
+            "--conclusion",
+            "选题结论",
+            "--status",
+            "drafted",
+            "--plan-date",
+            "2026-12-31",
+        ],
+        &home,
+    );
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["id"], 1);
+
+    // dry-run 预览：未给 --title/--desc 时从选题带入，并自动关联 topic_id
+    let (code, json, _) = run(
+        &[
+            "--format",
+            "json",
+            "creator",
+            "publish",
+            "--from-topic",
+            "1",
+            "--images",
+            &png,
+        ],
+        &home,
+    );
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["dry_run"], true);
+    assert_eq!(json["data"]["title"], "选题标题");
+    assert_eq!(json["data"]["desc"], "选题结论");
+    assert_eq!(json["data"]["topic_id"], 1);
+    assert_eq!(json["data"]["checklist_ok"], true, "{json}");
+
+    // 显式 --title/--desc 优先
+    let (code, json, _) = run(
+        &[
+            "--format",
+            "json",
+            "creator",
+            "publish",
+            "--from-topic",
+            "1",
+            "--title",
+            "覆盖标题",
+            "--desc",
+            "覆盖正文",
+            "--images",
+            &png,
+        ],
+        &home,
+    );
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["title"], "覆盖标题");
+    assert_eq!(json["data"]["desc"], "覆盖正文");
+    assert_eq!(json["data"]["topic_id"], 1);
+
+    // 既无 --title 也无 --from-topic → 用法错误；不存在的选题 → 5
+    let (code, json, _) = run(
+        &["--format", "json", "creator", "publish", "--images", &png],
+        &home,
+    );
+    assert_eq!(code, 2);
+    assert_eq!(json["error"]["kind"], "usage");
+    let (code, json, _) = run(
+        &[
+            "--format",
+            "json",
+            "creator",
+            "publish",
+            "--from-topic",
+            "99",
+            "--images",
+            &png,
+        ],
+        &home,
+    );
+    assert_eq!(code, 5);
+    assert_eq!(json["error"]["kind"], "not-found");
+}
+
+#[test]
 #[expect(
     clippy::too_many_lines,
     reason = "端到端覆盖发布成功、历史/审计/指标库联动与失败重试复用 fileIds"

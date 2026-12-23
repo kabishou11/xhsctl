@@ -149,9 +149,9 @@ enum CreatorAction {
     },
     /// 发布图文笔记（默认 dry-run 预览；加 --yes 才真正发布，单次执行）
     Publish {
-        /// 标题
+        /// 标题（使用 --from-topic 时可省略，默认取选题关键词）
         #[arg(long)]
-        title: String,
+        title: Option<String>,
         /// 正文
         #[arg(long, default_value = "")]
         desc: String,
@@ -182,6 +182,9 @@ enum CreatorAction {
         /// 关联选题库 ID（发布成功后自动把该选题标记为 published 并记录 note_id）
         #[arg(long)]
         topic_id: Option<i64>,
+        /// 从选题库 ID 带入标题/正文（未给 --title 时用选题关键词，未给 --desc 时用调研结论），并关联该选题
+        #[arg(long)]
+        from_topic: Option<i64>,
         /// 确认执行写操作（一次性）
         #[arg(long)]
         yes: bool,
@@ -5330,6 +5333,51 @@ fn creator_login_err(err: &CreatorLoginError) -> CtlError {
     }
 }
 
+/// 解析发布参数：`--from-topic` 带入选题关键词/结论，并推导关联 `topic_id`。
+fn resolve_publish_topic(
+    title: Option<String>,
+    desc: String,
+    topic_id: Option<i64>,
+    from_topic: Option<i64>,
+) -> Result<(String, String, Option<i64>), CtlError> {
+    if let (Some(from_id), Some(topic_id)) = (from_topic, topic_id)
+        && from_id != topic_id
+    {
+        return Err(CtlError::new(
+            ErrorKind::Usage,
+            "--from-topic 与 --topic-id 指向不同选题",
+        ));
+    }
+    let mut title_value = title;
+    let mut desc_value = desc;
+    let mut effective_topic = topic_id;
+    if let Some(from_id) = from_topic {
+        let db = Db::open_default().map_err(db_err)?;
+        let Some(topic) = db.get_topic(from_id).map_err(db_err)? else {
+            return Err(CtlError::new(
+                ErrorKind::NotFound,
+                format!("未找到选题 #{from_id}"),
+            ));
+        };
+        if title_value.is_none() {
+            title_value = Some(topic.keyword);
+        }
+        if desc_value.is_empty() {
+            desc_value = topic.conclusion;
+        }
+        if effective_topic.is_none() {
+            effective_topic = Some(from_id);
+        }
+    }
+    let Some(title_value) = title_value else {
+        return Err(CtlError::new(
+            ErrorKind::Usage,
+            "需要 --title，或用 --from-topic <id> 从选题库带入标题/正文",
+        ));
+    };
+    Ok((title_value, desc_value, effective_topic))
+}
+
 async fn cmd_creator(action: CreatorAction) -> Result<(Value, Value), CtlError> {
     match action {
         CreatorAction::Login { phone, code, zone } => match phone.as_deref() {
@@ -5397,10 +5445,13 @@ async fn cmd_creator(action: CreatorAction) -> Result<(Value, Value), CtlError> 
             dry_run,
             yes,
             topic_id,
+            from_topic,
         } => {
+            let (title_value, desc_value, effective_topic) =
+                resolve_publish_topic(title, desc, topic_id, from_topic)?;
             cmd_creator_publish(
-                &title,
-                &desc,
+                &title_value,
+                &desc_value,
                 topics.as_deref(),
                 &images,
                 &asset_ids,
@@ -5410,7 +5461,7 @@ async fn cmd_creator(action: CreatorAction) -> Result<(Value, Value), CtlError> 
                 post_time.as_deref(),
                 dry_run,
                 yes,
-                topic_id,
+                effective_topic,
             )
             .await
         }

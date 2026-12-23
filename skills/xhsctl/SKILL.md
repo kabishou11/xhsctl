@@ -38,6 +38,7 @@ xhsctl topic calendar --days 30 --md calendar.md     # 内容日历（按日期�
 # 3) 发布（Creator，先预览检查，再人工确认）
 xhsctl asset add cover.png --tags 封面
 xhsctl asset scan ./素材 --recursive --tags 封面     # 批量登记（JSON/表格返回 skipped 列表）
+xhsctl creator publish --from-topic <id> --images cover.png   # 从选题带入标题/结论并关联选题
 xhsctl creator publish --title "标题" --desc "正文" --topics "露营,装备" --images cover.png
 #   → 输出 checklist（title/desc/media/topics/privacy/post_time/duplicate）与 checklist_ok
 xhsctl creator publish --title "标题" --desc "正文" --images cover.png --yes   # 检查全过才放行
@@ -71,7 +72,7 @@ xhsctl im inbox --limit 20                          # 私信未读会话 + 待�
 | 笔记与评论 | `note <url|note_id|短序号>`、`note ... --comments --limit 100`、`comments <url|note_id|短序号>`、`sub-comments <引用> <comment_id>` |
 | 用户 | `user <url|user_id|me>`（也接受含主页链接的分享文案；`--notes` / `--likes` / `--collects`，`--limit`）；数据接口 406 时可加全局 `--sign-format xyw` |
 | 发现 | `discover trending` / `channels` / `board <user_id>` / `dqa <source>` / `suggest "关键词"`；`feed --category food|fashion|cosmetics|movie|career|love|home|gaming|travel|fitness` 热榜频道别名 |
-| 选题与对标 | `research "词" --save [--md file]`、`topic add|list|update|remove|calendar`、`benchmark add|list|remove`、`benchmark analyze <user> [--limit N] [--md file]`（只读互动分布/词频/代表笔记 + Markdown 简报）；`overview` 展示待发选题；`creator publish --topic-id` 成功后回写选题为已发布 |
+| 选题与对标 | `research "词" --save [--md file]`、`topic add|list|update|remove|calendar`、`benchmark add|list|remove`、`benchmark analyze <user> [--limit N] [--md file]`（只读互动分布/词频/代表笔记 + Markdown 简报）；`overview` 展示待发选题；`creator publish --from-topic` 带入标题/结论并自动关联，`--topic-id` 成功后回写选题为已发布 |
 | 蒲公英 / 千帆（只读） | `pgy categories|users|user|fans|fans-history|notes|self-info`、`qf categories|users|user|cooperation|shop|item|fans` |
 | 批量采集 | `collect note <引用>`（单篇归档，含 note.md）、`collect user <url>`、`collect search "词"`（`--out`、`--limit`、`--with-media`、`--xlsx` 另写 `notes.xlsx`、`--no-detail` 跳过逐条详情快速导出） |
 | 追踪 / 复盘 | `track <url>`、`track --all [--stale-hours N]`、`report --days 7 [--html file] [--xlsx file]`、`overview [--offline]`（本地表现 + 运维状态 + 在线账号/通知）、`export`（CSV/JSON/XLSX） |

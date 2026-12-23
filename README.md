@@ -68,6 +68,7 @@ xhsctl db backup --out backup.db               # db restore backup.db --yes（�
 xhsctl creator login                           # 扫码；或 creator login --phone ...
 xhsctl asset add a.png --tags 封面             # 素材库（视频自动抽帧封面缓存）
 xhsctl asset scan ./素材 --recursive --tags 封面 # 批量登记目录（跳过不支持/损坏文件）
+xhsctl creator publish --from-topic 1 --images a.png                          # 从选题库带入标题/结论并自动关联选题
 xhsctl creator publish --title "标题" --desc "正文" --topics "露营,装备" --images a.png
 xhsctl creator publish --title "视频" --desc "正文" --video demo.mp4          # 预览 + 检查清单
 xhsctl creator publish --title "标题" --images a.png --asset-ids 1 --yes      # 确认后单次发布（写审计）

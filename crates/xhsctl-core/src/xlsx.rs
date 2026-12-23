@@ -7,12 +7,14 @@
 use std::fmt::Write as _;
 
 /// 单元格值。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Cell {
     /// 文本（内联字符串，保留空白）。
     Text(String),
     /// 64 位整数（写入数值单元格）。
     Int(i64),
+    /// 浮点数（非有限值写成空文本，避免生成非法 XML）。
+    Float(f64),
 }
 
 impl From<&str> for Cell {
@@ -30,6 +32,12 @@ impl From<String> for Cell {
 impl From<i64> for Cell {
     fn from(value: i64) -> Self {
         Self::Int(value)
+    }
+}
+
+impl From<f64> for Cell {
+    fn from(value: f64) -> Self {
+        Self::Float(value)
     }
 }
 
@@ -273,6 +281,14 @@ fn sheet_xml(sheet: &Sheet) -> String {
                 Cell::Int(value) => {
                     let _ = write!(xml, r#"<c r="{reference}"><v>{value}</v></c>"#);
                 }
+                Cell::Float(value) => {
+                    if value.is_finite() {
+                        let _ = write!(xml, r#"<c r="{reference}"><v>{value}</v></c>"#);
+                    } else {
+                        let _ =
+                            write!(xml, r#"<c r="{reference}" t="inlineStr"><is><t/></is></c>"#);
+                    }
+                }
             }
         }
         xml.push_str("</row>");
@@ -452,7 +468,11 @@ mod tests {
         notes.push_row(vec![Cell::from("咖啡 & <茶> \"限定\""), Cell::Int(1_200)]);
         let mut series = Sheet::new("Series");
         series.push_row(vec![Cell::from("ts"), Cell::from("liked")]);
-        series.push_row(vec![Cell::Int(1_700_000_000_000), Cell::Int(7)]);
+        series.push_row(vec![
+            Cell::Int(1_700_000_000_000),
+            Cell::Int(7),
+            Cell::Float(1.25),
+        ]);
         let workbook = Workbook::new().with_sheet(notes).with_sheet(series);
         assert_eq!(workbook.sheet_count(), 2);
         let bytes = workbook.to_bytes();
@@ -499,6 +519,7 @@ mod tests {
             sheet2.contains(r#"<c r="A2"><v>1700000000000</v></c>"#),
             "{sheet2}"
         );
+        assert!(sheet2.contains(r#"<c r="C2"><v>1.25</v></c>"#), "{sheet2}");
     }
 
     #[test]

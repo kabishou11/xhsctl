@@ -177,6 +177,9 @@ enum CreatorAction {
         /// 只预览，不发送任何请求（默认也是预览）
         #[arg(long)]
         dry_run: bool,
+        /// 关联选题库 ID（发布成功后自动把该选题标记为 published 并记录 note_id）
+        #[arg(long)]
+        topic_id: Option<i64>,
         /// 确认执行写操作（一次性）
         #[arg(long)]
         yes: bool,
@@ -856,6 +859,9 @@ enum Command {
         /// 额外输出自包含 HTML 报告到指定文件
         #[arg(long)]
         html: Option<String>,
+        /// 额外输出 XLSX 复盘工作簿到指定文件（Summary / Notes / Daily 工作表）
+        #[arg(long)]
+        xlsx: Option<String>,
     },
     /// 导出追踪数据（默认最新快照 CSV；--series 时间序列；--json 写 JSON；--xlsx 写 Excel）
     Export {
@@ -1166,6 +1172,20 @@ fn print_table(data: &Value, meta: &Value) {
                 .unwrap_or(0),
             ops.get("benchmarks").and_then(Value::as_i64).unwrap_or(0),
         );
+        if let Some(upcoming) = ops.get("upcoming_topics").and_then(Value::as_array) {
+            for topic in upcoming {
+                let _ = writeln!(
+                    out,
+                    "  待发: {} {} [{}]",
+                    topic
+                        .get("plan_date")
+                        .and_then(Value::as_str)
+                        .unwrap_or("-"),
+                    topic.get("keyword").and_then(Value::as_str).unwrap_or("-"),
+                    topic.get("status").and_then(Value::as_str).unwrap_or("-"),
+                );
+            }
+        }
         if let Some(account) = data.get("account").and_then(Value::as_object) {
             let _ = writeln!(
                 out,
@@ -1391,7 +1411,7 @@ async fn run(cli: Cli) -> Result<(Value, Value), CtlError> {
             action: SkillAction::Install { dir },
         } => cmd_skill_install(dir.as_deref()),
         Command::Track { url, all, limit } => cmd_track(url.as_deref(), all, limit).await,
-        Command::Report { days, html } => cmd_report(days, html.as_deref()),
+        Command::Report { days, html, xlsx } => cmd_report(days, html.as_deref(), xlsx.as_deref()),
         Command::Export {
             out,
             series,
@@ -2720,7 +2740,11 @@ async fn refresh_tracked_notes(max: usize) -> Result<(Value, Value), CtlError> {
     ))
 }
 
-pub(crate) fn cmd_report(days: i64, html_out: Option<&str>) -> Result<(Value, Value), CtlError> {
+pub(crate) fn cmd_report(
+    days: i64,
+    html_out: Option<&str>,
+    xlsx_out: Option<&str>,
+) -> Result<(Value, Value), CtlError> {
     let db = Db::open_default().map_err(db_err)?;
     let now = now_ms();
     let window_days = days.max(1);
@@ -2760,6 +2784,13 @@ pub(crate) fn cmd_report(days: i64, html_out: Option<&str>) -> Result<(Value, Va
             .map_err(|err| CtlError::new(ErrorKind::Failure, format!("写 HTML 报告失败: {err}")))?;
         html_written = Some(path.to_owned());
     }
+    let mut xlsx_written: Option<String> = None;
+    if let Some(path) = xlsx_out {
+        let workbook = build_report_workbook(now, window_days, &summary, &rows);
+        std::fs::write(path, workbook.to_bytes())
+            .map_err(|err| CtlError::new(ErrorKind::Failure, format!("写 XLSX 报告失败: {err}")))?;
+        xlsx_written = Some(path.to_owned());
+    }
     let count = rows.len();
     Ok((
         json!({
@@ -2768,9 +2799,129 @@ pub(crate) fn cmd_report(days: i64, html_out: Option<&str>) -> Result<(Value, Va
             "summary": summary,
             "notes": rows,
             "html_out": html_written,
+            "xlsx_out": xlsx_written,
         }),
         json!({"count": count}),
     ))
+}
+
+fn report_int_cell(row: &Value, pointer: &str) -> Cell {
+    row.pointer(pointer)
+        .and_then(Value::as_i64)
+        .map_or_else(|| Cell::from(""), Cell::Int)
+}
+
+fn report_float_cell(row: &Value, pointer: &str) -> Cell {
+    row.pointer(pointer)
+        .and_then(Value::as_f64)
+        .map_or_else(|| Cell::from(""), Cell::Float)
+}
+
+/// 构造复盘 XLSX：Summary（总览指标）+ Notes（每篇快照/增量/速率）+ Daily（每日分桶）。
+fn build_report_workbook(
+    generated_at: i64,
+    days: i64,
+    summary: &Value,
+    rows: &[Value],
+) -> Workbook {
+    let mut summary_sheet = Sheet::new("Summary");
+    summary_sheet.push_row(vec![Cell::from("metric"), Cell::from("value")]);
+    for (key, value) in [
+        ("generated_at", json!(generated_at)),
+        ("days", json!(days)),
+        ("notes", summary["notes"].clone()),
+        ("tracked_total", summary["tracked_total"].clone()),
+        (
+            "engagement_total_latest",
+            summary["engagement_total_latest"].clone(),
+        ),
+        ("engagement_delta", summary["engagement_delta"].clone()),
+        ("stale", summary["stale"].clone()),
+    ] {
+        summary_sheet.push_row(vec![
+            Cell::from(key),
+            value.as_i64().map_or_else(|| Cell::from(""), Cell::Int),
+        ]);
+    }
+    let mut notes_sheet = Sheet::new("Notes");
+    notes_sheet.push_row(vec![
+        "rank".into(),
+        "note_id".into(),
+        "title".into(),
+        "user_id".into(),
+        "user_name".into(),
+        "latest_liked".into(),
+        "latest_collected".into(),
+        "latest_comment".into(),
+        "latest_share".into(),
+        "latest_engagement_total".into(),
+        "delta_liked".into(),
+        "delta_collected".into(),
+        "delta_comment".into(),
+        "delta_share".into(),
+        "delta_engagement".into(),
+        "engagement_per_hour".into(),
+        "stale".into(),
+        "samples".into(),
+    ]);
+    let mut daily_sheet = Sheet::new("Daily");
+    daily_sheet.push_row(vec![
+        "note_id".into(),
+        "title".into(),
+        "day_start_ts".into(),
+        "samples".into(),
+        "liked".into(),
+        "collected".into(),
+        "comment".into(),
+        "share".into(),
+        "engagement".into(),
+    ]);
+    for row in rows {
+        let title = row["title"].as_str().unwrap_or_default();
+        notes_sheet.push_row(vec![
+            report_int_cell(row, "/rank"),
+            Cell::from(row["note_id"].as_str().unwrap_or_default()),
+            Cell::from(title),
+            Cell::from(row["user_id"].as_str().unwrap_or_default()),
+            Cell::from(row["user_name"].as_str().unwrap_or_default()),
+            report_int_cell(row, "/latest/liked"),
+            report_int_cell(row, "/latest/collected"),
+            report_int_cell(row, "/latest/comment"),
+            report_int_cell(row, "/latest/share"),
+            report_int_cell(row, "/latest/engagement_total"),
+            report_int_cell(row, "/delta/liked"),
+            report_int_cell(row, "/delta/collected"),
+            report_int_cell(row, "/delta/comment"),
+            report_int_cell(row, "/delta/share"),
+            report_int_cell(row, "/delta/engagement"),
+            report_float_cell(row, "/rates/engagement_per_hour"),
+            Cell::from(if row["stale"].as_bool().unwrap_or(false) {
+                "yes"
+            } else {
+                "no"
+            }),
+            report_int_cell(row, "/samples"),
+        ]);
+        if let Some(daily) = row["daily"].as_array() {
+            for bucket in daily {
+                daily_sheet.push_row(vec![
+                    Cell::from(row["note_id"].as_str().unwrap_or_default()),
+                    Cell::from(title),
+                    report_int_cell(bucket, "/day_start_ts"),
+                    report_int_cell(bucket, "/samples"),
+                    report_int_cell(bucket, "/liked"),
+                    report_int_cell(bucket, "/collected"),
+                    report_int_cell(bucket, "/comment"),
+                    report_int_cell(bucket, "/share"),
+                    report_int_cell(bucket, "/engagement"),
+                ]);
+            }
+        }
+    }
+    Workbook::new()
+        .with_sheet(summary_sheet)
+        .with_sheet(notes_sheet)
+        .with_sheet(daily_sheet)
 }
 
 fn latest_json(point: &MetricPoint) -> Value {
@@ -3051,6 +3202,29 @@ async fn cmd_overview(days: i64, offline: bool) -> Result<(Value, Value), CtlErr
         topic_counts.insert(status.to_owned(), json!(count));
     }
     let benchmarks = db.list_benchmarks(None, 500).map_err(db_err)?.len();
+    let mut upcoming_topics: Vec<Value> = topics
+        .iter()
+        .filter(|topic| {
+            !topic.plan_date.is_empty()
+                && matches!(topic.status.as_str(), "planned" | "drafted" | "idea")
+        })
+        .map(|topic| {
+            json!({
+                "id": topic.id,
+                "keyword": topic.keyword,
+                "status": topic.status,
+                "plan_date": topic.plan_date,
+            })
+        })
+        .collect();
+    upcoming_topics.sort_by(|a, b| {
+        a["plan_date"]
+            .as_str()
+            .unwrap_or("")
+            .cmp(b["plan_date"].as_str().unwrap_or(""))
+            .then_with(|| a["id"].as_i64().cmp(&b["id"].as_i64()))
+    });
+    upcoming_topics.truncate(5);
     let mut account = Value::Null;
     let mut account_skipped: Option<String> = None;
     let mut notifications = Value::Null;
@@ -3111,6 +3285,7 @@ async fn cmd_overview(days: i64, offline: bool) -> Result<(Value, Value), CtlErr
                 "publish_failed": failed_publishes,
                 "last_publish": last_publish,
                 "topics": topic_counts,
+                "upcoming_topics": upcoming_topics,
                 "benchmarks": benchmarks,
             },
             "account": account,
@@ -4346,6 +4521,7 @@ async fn cmd_creator(action: CreatorAction) -> Result<(Value, Value), CtlError> 
             post_time,
             dry_run,
             yes,
+            topic_id,
         } => {
             cmd_creator_publish(
                 &title,
@@ -4359,6 +4535,7 @@ async fn cmd_creator(action: CreatorAction) -> Result<(Value, Value), CtlError> 
                 post_time.as_deref(),
                 dry_run,
                 yes,
+                topic_id,
             )
             .await
         }
@@ -4651,12 +4828,22 @@ pub(crate) async fn cmd_creator_publish(
     post_time: Option<&str>,
     dry_run: bool,
     yes: bool,
+    topic_id: Option<i64>,
 ) -> Result<(Value, Value), CtlError> {
     if !(0..=2).contains(&privacy) {
         return Err(CtlError::new(
             ErrorKind::Usage,
             "privacy 只能是 0（公开）/ 1（仅自己）/ 2（互关）",
         ));
+    }
+    if let Some(topic_id) = topic_id {
+        let db = Db::open_default().map_err(db_err)?;
+        if db.get_topic(topic_id).map_err(db_err)?.is_none() {
+            return Err(CtlError::new(
+                ErrorKind::NotFound,
+                format!("未找到选题 #{topic_id}"),
+            ));
+        }
     }
     let mut image_paths: Vec<String> = images.to_vec();
     let mut used_asset_ids: Vec<i64> = Vec::new();
@@ -4817,6 +5004,7 @@ pub(crate) async fn cmd_creator_publish(
                 "checklist_ok": report.ok,
                 "checklist": check_json,
                 "checks": check_json["checks"],
+                "topic_id": topic_id,
                 "note": note,
             }),
             json!({}),
@@ -4833,6 +5021,7 @@ pub(crate) async fn cmd_creator_publish(
         "video": video.is_some(),
         "privacy_type": privacy,
         "asset_ids": used_asset_ids,
+        "topic_id": topic_id,
     })
     .to_string();
     if !report.ok {
@@ -4859,6 +5048,7 @@ pub(crate) async fn cmd_creator_publish(
         "privacy_type": privacy,
         "location": location,
         "post_time": post_time,
+        "topic_id": topic_id,
     })
     .to_string();
     let history_id = db
@@ -4919,6 +5109,9 @@ pub(crate) async fn cmd_creator_publish(
         db.update_publish(history_id, "success", &note_id, "", &uploads, now_ms())
             .map_err(db_err)?;
         record_publish_success_side_effects(&db, title, &note_id);
+        if let Some(topic_id) = topic_id {
+            mark_topic_published(&db, topic_id, title, &note_id);
+        }
         for id in &used_asset_ids {
             let _ = db.mark_asset_used(*id, now_ms());
         }
@@ -4936,9 +5129,25 @@ pub(crate) async fn cmd_creator_publish(
             "data": result.data().clone(),
             "history_id": history_id,
             "note_id": note_id,
+            "topic_id": topic_id,
         }),
         json!({}),
     ))
+}
+
+/// 发布成功后把关联选题标记为 `published` 并记录 note_id / 标题。
+fn mark_topic_published(db: &Db, topic_id: i64, title: &str, note_id: &str) {
+    let note_id = (!note_id.is_empty()).then_some(note_id);
+    let note_title = (!title.is_empty()).then_some(title);
+    let _ = db.update_topic(
+        topic_id,
+        Some("published"),
+        None,
+        None,
+        note_id,
+        note_title,
+        now_ms(),
+    );
 }
 
 /// 发布成功后自动入指标库（后续可用 track <url> 补充 xsec_token 与数据）。
@@ -5012,6 +5221,7 @@ async fn cmd_creator_retry(history_id: i64, yes: bool) -> Result<(Value, Value),
     let privacy_type = options["privacy_type"].as_i64().unwrap_or(1);
     let location = options["location"].as_str().map(ToOwned::to_owned);
     let post_time = options["post_time"].as_str().map(ToOwned::to_owned);
+    let topic_id = options["topic_id"].as_i64();
     let is_video = record.media_kind == "video";
     let video_metadata = if is_video {
         let Some(path) = media_paths.first() else {
@@ -5037,6 +5247,7 @@ async fn cmd_creator_retry(history_id: i64, yes: bool) -> Result<(Value, Value),
         "retry": true,
         "media_kind": record.media_kind,
         "uploads": uploads.len(),
+        "topic_id": topic_id,
     })
     .to_string();
     write_audit(
@@ -5099,6 +5310,9 @@ async fn cmd_creator_retry(history_id: i64, yes: bool) -> Result<(Value, Value),
         db.update_publish(history_id, "success", &note_id, "", &uploads_now, now_ms())
             .map_err(db_err)?;
         record_publish_success_side_effects(&db, &record.title, &note_id);
+        if let Some(topic_id) = topic_id {
+            mark_topic_published(&db, topic_id, &record.title, &note_id);
+        }
     } else {
         db.update_publish(
             history_id,
@@ -5126,6 +5340,7 @@ async fn cmd_creator_retry(history_id: i64, yes: bool) -> Result<(Value, Value),
             "success": result.success,
             "msg": result.msg,
             "note_id": note_id,
+            "topic_id": topic_id,
             "data": result.data().clone(),
         }),
         json!({}),

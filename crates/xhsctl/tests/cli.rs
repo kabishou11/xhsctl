@@ -1294,6 +1294,23 @@ fn mock_endpoints_end_to_end_flow() {
     let html = std::fs::read_to_string(&html_path).expect("HTML 报告");
     assert!(html.contains("xhsctl 复盘报告 · 近 7 天"));
     assert!(html.contains("咖啡探店指南"));
+    // XLSX 复盘工作簿：Summary / Notes / Daily 三个工作表
+    let xlsx_path = format!("{home}/report.xlsx");
+    let (code, json, _) = run_env(
+        &[
+            "--format", "json", "report", "--days", "7", "--xlsx", &xlsx_path,
+        ],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["xlsx_out"], xlsx_path);
+    let xlsx_bytes = std::fs::read(&xlsx_path).expect("XLSX 报告");
+    assert_eq!(&xlsx_bytes[..4], b"PK\x03\x04");
+    let xlsx_text = String::from_utf8_lossy(&xlsx_bytes);
+    assert!(xlsx_text.contains("xl/worksheets/sheet3.xml"), "三工作表");
+    assert!(xlsx_text.contains("engagement_per_hour"));
+    assert!(xlsx_text.contains("咖啡探店指南"));
     // 终端表格输出可读
     let (code, table, _) =
         run_raw_env(&["--format", "table", "report", "--days", "7"], &home, &env);
@@ -1436,6 +1453,23 @@ fn mock_creator_publish_and_retry_flow() {
     let endpoints = server.endpoints_json();
     let env = [("XHSCTL_TEST_ENDPOINTS", endpoints.as_str())];
     let png = temp_png(&home);
+    let (code, json, _) = run_env(
+        &[
+            "--format",
+            "json",
+            "topic",
+            "add",
+            "端到端标题",
+            "--status",
+            "planned",
+            "--plan-date",
+            "2026-12-31",
+        ],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 0, "{json}");
+    let topic_id = json["data"]["id"].as_i64().expect("topic id");
 
     let (code, json, _) = run_env(
         &[
@@ -1452,13 +1486,47 @@ fn mock_creator_publish_and_retry_flow() {
             "--images",
             &png,
             "--yes",
+            "--topic-id",
+            &topic_id.to_string(),
         ],
         &home,
         &env,
     );
     assert_eq!(code, 0, "{json}");
     assert_eq!(json["data"]["note_id"], "note-xyz");
+    assert_eq!(json["data"]["topic_id"], topic_id);
     let history_id = json["data"]["history_id"].as_i64().expect("history_id");
+    let (code, json, _) = run_env(&["--format", "json", "topic", "list"], &home, &env);
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["items"][0]["status"], "published", "{json}");
+    assert_eq!(json["data"]["items"][0]["note_id"], "note-xyz", "{json}");
+    assert_eq!(
+        json["data"]["items"][0]["note_title"], "端到端标题",
+        "{json}"
+    );
+    // overview（离线）显示待发选题
+    let (code, json, _) = run_env(
+        &[
+            "--format",
+            "json",
+            "topic",
+            "add",
+            "下期选题",
+            "--status",
+            "planned",
+            "--plan-date",
+            "2026-12-31",
+        ],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 0, "{json}");
+    let (code, json, _) = run_env(&["--format", "json", "overview", "--offline"], &home, &env);
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(
+        json["data"]["ops"]["upcoming_topics"][0]["keyword"], "下期选题",
+        "{json}"
+    );
 
     let (code, json, _) = run_env(&["--format", "json", "creator", "history"], &home, &env);
     assert_eq!(code, 0, "{json}");
@@ -1521,6 +1589,21 @@ fn mock_creator_publish_and_retry_flow() {
     let endpoints2 = server2.endpoints_json();
     let env2 = [("XHSCTL_TEST_ENDPOINTS", endpoints2.as_str())];
     let png2 = temp_png(&home2);
+    let (code, json, _) = run_env(
+        &[
+            "--format",
+            "json",
+            "topic",
+            "add",
+            "重试标题",
+            "--status",
+            "planned",
+        ],
+        &home2,
+        &env2,
+    );
+    assert_eq!(code, 0, "{json}");
+    let retry_topic = json["data"]["id"].as_i64().expect("topic id");
 
     let (code, json, _) = run_env(
         &[
@@ -1535,6 +1618,8 @@ fn mock_creator_publish_and_retry_flow() {
             "--images",
             &png2,
             "--yes",
+            "--topic-id",
+            &retry_topic.to_string(),
         ],
         &home2,
         &env2,
@@ -1596,6 +1681,11 @@ fn mock_creator_publish_and_retry_flow() {
     assert_eq!(code, 0, "{json}");
     assert_eq!(json["data"]["items"][0]["status"], "success");
     assert_eq!(json["data"]["items"][0]["note_id"], "note-xyz");
+    // 重试成功同样把关联选题标记为已发布
+    let (code, json, _) = run_env(&["--format", "json", "topic", "list"], &home2, &env2);
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["items"][0]["status"], "published", "{json}");
+    assert_eq!(json["data"]["items"][0]["note_id"], "note-xyz", "{json}");
 }
 
 #[test]

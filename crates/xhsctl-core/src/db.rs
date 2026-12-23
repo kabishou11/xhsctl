@@ -781,6 +781,38 @@ impl Db {
             .map_err(|err| format!("读取 topics 失败: {err}"))
     }
 
+    /// 按 ID 查询单条选题。
+    ///
+    /// # Errors
+    /// SQL 失败。
+    pub fn get_topic(&self, id: i64) -> Result<Option<Topic>, String> {
+        use rusqlite::OptionalExtension as _;
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT id, keyword, conclusion, note_id, note_title, status, plan_date, created_at, updated_at
+                 FROM topics WHERE id = ?1",
+            )
+            .map_err(|err| format!("查询 topics 失败: {err}"))?;
+        let topic = statement
+            .query_row(params![id], |row| {
+                Ok(Topic {
+                    id: row.get(0)?,
+                    keyword: row.get(1)?,
+                    conclusion: row.get(2)?,
+                    note_id: row.get(3)?,
+                    note_title: row.get(4)?,
+                    status: row.get(5)?,
+                    plan_date: row.get(6)?,
+                    created_at: row.get(7)?,
+                    updated_at: row.get(8)?,
+                })
+            })
+            .optional()
+            .map_err(|err| format!("查询 topics 失败: {err}"))?;
+        Ok(topic)
+    }
+
     /// 更新一条选题（只更新给出的字段），返回是否命中。
     ///
     /// # Errors
@@ -1470,6 +1502,10 @@ mod tests {
             !db.update_topic(999, Some("idea"), None, None, None, None, 31)
                 .expect("miss")
         );
+        let fetched = db.get_topic(1).expect("get").expect("应存在");
+        assert_eq!(fetched.keyword, "咖啡探店");
+        assert_eq!(fetched.status, "drafted");
+        assert!(db.get_topic(999).expect("get").is_none());
         let updated = db.list_topics(None, Some("探店"), 10).expect("list");
         assert_eq!(updated[0].status, "drafted");
         assert_eq!(updated[0].conclusion, "新结论");

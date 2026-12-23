@@ -39,6 +39,7 @@ xhsctl asset scan ./素材 --recursive --tags 封面     # 批量登记（JSON/�
 xhsctl creator publish --title "标题" --desc "正文" --topics "露营,装备" --images cover.png
 #   → 输出 checklist（title/desc/media/topics/privacy/post_time/duplicate）与 checklist_ok
 xhsctl creator publish --title "标题" --desc "正文" --images cover.png --yes   # 检查全过才放行
+#   可加 --topic-id <id>：发布成功后自动把选题库该条标记 published 并回写 note_id/标题
 
 # 4) 追踪（只读联网 + 本地写）
 xhsctl track "<note_url_with_xsec_token>"           # 需要分享链接里的 xsec_token
@@ -67,10 +68,10 @@ xhsctl im inbox --limit 20                          # 私信未读会话 + 待�
 | 笔记与评论 | `note <url|note_id|短序号>`、`note ... --comments --limit 100`、`comments <url|note_id|短序号>`、`sub-comments <引用> <comment_id>` |
 | 用户 | `user <url|user_id|me>`（`--notes` / `--likes` / `--collects`，`--limit`）；数据接口 406 时可加全局 `--sign-format xyw` |
 | 发现 | `discover trending` / `channels` / `board <user_id>` / `dqa <source>` / `suggest "关键词"` |
-| 选题与对标 | `research "词" --save`、`topic add|list|update|remove`、`benchmark add|list|remove` |
+| 选题与对标 | `research "词" --save`、`topic add|list|update|remove`、`benchmark add|list|remove`；`overview` 展示待发选题；`creator publish --topic-id` 成功后回写选题为已发布 |
 | 蒲公英 / 千帆（只读） | `pgy categories|users|user|fans|fans-history|notes|self-info`、`qf categories|users|user|cooperation|shop|item|fans` |
 | 批量采集 | `collect note <引用>`（单篇归档）、`collect user <url>`、`collect search "词"`（`--out`、`--limit`、`--with-media`、`--xlsx` 另写 `notes.xlsx`） |
-| 追踪 / 复盘 | `track <url>`、`track --all`、`report --days 7 [--html file]`、`overview [--offline]`（本地表现 + 运维状态 + 在线账号/通知）、`export`（CSV/JSON/XLSX） |
+| 追踪 / 复盘 | `track <url>`、`track --all`、`report --days 7 [--html file] [--xlsx file]`、`overview [--offline]`（本地表现 + 运维状态 + 在线账号/通知）、`export`（CSV/JSON/XLSX） |
 | 数据库维护 | `db backup --out file`、`db restore file --yes` |
 | 素材 / 发布历史 | `asset add|scan|list|remove`、`creator history`、`creator publish ... [--asset-ids 1,2]`、`creator retry <id> --yes`（复用已上传 fileIds 重试提交） |
 | 通知 / 私信 / 直播 | `notify unread|mentions|likes|connections|inbox`、`im chats|history|unread|following|inbox`、`live categories|square|room|listen` |

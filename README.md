@@ -50,6 +50,7 @@ xhsctl track "https://www.xiaohongshu.com/explore/<note_id>?xsec_token=..."  # �
 xhsctl track --all                             # 复用库内 xsec_token 批量刷新（遇 461 立即停止）
 xhsctl report --days 7                         # 速率 / 每日分桶 / 拐点 / 同账号排名
 xhsctl report --days 7 --html report.html      # 额外输出自包含 HTML 复盘报告（内嵌条图，无外网依赖）
+xhsctl report --days 7 --xlsx report.xlsx     # 额外输出 XLSX 复盘工作簿（Summary / Notes / Daily）
 xhsctl overview --days 7                       # 本地表现 + 运维状态（风控/预算/发布失败/选题）+ 在线账号与通知；--offline 纯本地
 xhsctl export --out notes.csv                  # 默认快照；--series 时间序列；--json 写 JSON；--xlsx 写 Excel（Notes/Series 工作表）
 xhsctl db backup --out backup.db               # db restore backup.db --yes（先自动备份当前库）
@@ -61,6 +62,7 @@ xhsctl asset scan ./素材 --recursive --tags 封面 # 批量登记目录（跳�
 xhsctl creator publish --title "标题" --desc "正文" --topics "露营,装备" --images a.png
 xhsctl creator publish --title "视频" --desc "正文" --video demo.mp4          # 预览 + 检查清单
 xhsctl creator publish --title "标题" --images a.png --asset-ids 1 --yes      # 确认后单次发布（写审计）
+xhsctl creator publish --title "标题" --images a.png --topic-id <id> --yes    # 发布成功自动把选题标记 published 并回写 note_id
 xhsctl creator history --limit 20              # 本地发布历史（含上传产物与 options）
 xhsctl creator retry <history_id> --yes        # 提交失败时复用已上传 fileIds 重试（单次写操作）
 

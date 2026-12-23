@@ -1131,6 +1131,62 @@ fn response_ok(value: &Value) -> bool {
     }
 }
 
+pub(crate) fn audit_list_data(
+    limit: Option<usize>,
+    action: Option<&str>,
+    days: i64,
+) -> Result<Value, CtlError> {
+    let db = Db::open_default().map_err(db_err)?;
+    let limit = limit.unwrap_or(50).clamp(1, MAX_ITEMS_LIMIT);
+    let since = if days > 0 {
+        Some(now_ms() - days * 86_400_000)
+    } else {
+        None
+    };
+    let entries = db.audit_query(since, action, None, limit).map_err(db_err)?;
+    let items: Vec<Value> = entries
+        .iter()
+        .map(|entry| {
+            json!({
+                "id": entry.id,
+                "ts": entry.ts,
+                "action": entry.action,
+                "target": entry.target,
+                "args": entry.args,
+                "state": entry.state,
+                "ok": entry.ok,
+                "detail": entry.detail,
+            })
+        })
+        .collect();
+    let count = items.len();
+    Ok(json!({"items": items, "count": count, "limit": limit}))
+}
+
+pub(crate) fn tracked_list_data(limit: Option<usize>) -> Result<Value, CtlError> {
+    let db = Db::open_default().map_err(db_err)?;
+    let notes = db.tracked_notes().map_err(db_err)?;
+    let limit = limit.unwrap_or(100).clamp(1, MAX_ITEMS_LIMIT);
+    let mut items = Vec::new();
+    for note in notes.into_iter().take(limit) {
+        let latest = db.latest_metrics(&note.note_id).map_err(db_err)?;
+        items.push(json!({
+            "note_id": note.note_id,
+            "title": note.title,
+            "user_id": note.user_id,
+            "user_name": note.user_name,
+            "updated_at": note.updated_at,
+            "has_xsec_token": !note.xsec_token.is_empty(),
+            "latest": latest.map(|point| json!({
+                "ts": point.ts, "liked": point.liked, "collected": point.collected,
+                "comment": point.comment, "share": point.share,
+            })),
+        }));
+    }
+    let count = items.len();
+    Ok(json!({"items": items, "count": count}))
+}
+
 fn cmd_audit(action: &AuditAction) -> Result<(Value, Value), CtlError> {
     match action {
         AuditAction::List {
@@ -1138,36 +1194,10 @@ fn cmd_audit(action: &AuditAction) -> Result<(Value, Value), CtlError> {
             action,
             days,
         } => {
-            let db = Db::open_default().map_err(db_err)?;
-            let limit = limit.unwrap_or(50).clamp(1, MAX_ITEMS_LIMIT);
-            let since = if *days > 0 {
-                Some(now_ms() - days * 86_400_000)
-            } else {
-                None
-            };
-            let entries = db
-                .audit_query(since, action.as_deref(), None, limit)
-                .map_err(db_err)?;
-            let items: Vec<Value> = entries
-                .iter()
-                .map(|entry| {
-                    json!({
-                        "id": entry.id,
-                        "ts": entry.ts,
-                        "action": entry.action,
-                        "target": entry.target,
-                        "args": entry.args,
-                        "state": entry.state,
-                        "ok": entry.ok,
-                        "detail": entry.detail,
-                    })
-                })
-                .collect();
-            let count = items.len();
-            Ok((
-                json!({"items": items}),
-                json!({"count": count, "limit": limit}),
-            ))
+            let data = audit_list_data(*limit, action.as_deref(), *days)?;
+            let count = data["count"].as_u64().unwrap_or(0);
+            let limit = data["limit"].as_u64().unwrap_or(0);
+            Ok((data, json!({"count": count, "limit": limit})))
         }
     }
 }
@@ -1266,25 +1296,25 @@ fn check_risk_guard() -> Result<RiskState, CtlError> {
     Ok(state)
 }
 
+pub(crate) fn risk_status_data() -> Result<Value, CtlError> {
+    let store = RiskStore::default_location();
+    let state = store.load().map_err(store_err)?.unwrap_or_default();
+    Ok(json!({
+        "active": state.active(),
+        "triggered_at": state.triggered_at,
+        "status": state.status,
+        "verify_uuid": state.verify_uuid,
+        "verify_type": state.verify_type,
+        "recovered_at": state.recovered_at,
+        "rate_halved": state.rate_halved,
+        "risk_file": store.path().display().to_string(),
+    }))
+}
+
 fn cmd_risk(action: &RiskAction) -> Result<(Value, Value), CtlError> {
     let store = RiskStore::default_location();
     match action {
-        RiskAction::Status => {
-            let state = store.load().map_err(store_err)?.unwrap_or_default();
-            Ok((
-                json!({
-                    "active": state.active(),
-                    "triggered_at": state.triggered_at,
-                    "status": state.status,
-                    "verify_uuid": state.verify_uuid,
-                    "verify_type": state.verify_type,
-                    "recovered_at": state.recovered_at,
-                    "rate_halved": state.rate_halved,
-                    "risk_file": store.path().display().to_string(),
-                }),
-                json!({}),
-            ))
-        }
+        RiskAction::Status => Ok((risk_status_data()?, json!({}))),
         RiskAction::Verify => {
             let state = store.load().map_err(store_err)?.unwrap_or_default();
             Ok((
@@ -1639,7 +1669,7 @@ pub(crate) fn cmd_status() -> Result<(Value, Value), CtlError> {
     }
 }
 
-fn cmd_doctor() -> Result<(Value, Value), CtlError> {
+pub(crate) fn cmd_doctor() -> Result<(Value, Value), CtlError> {
     let store = SessionStore::default_location();
     let session = store.load().map_err(store_err)?;
     let mut report = serde_json::Map::new();
@@ -2108,7 +2138,7 @@ async fn refresh_tracked_notes(max: usize) -> Result<(Value, Value), CtlError> {
     ))
 }
 
-fn cmd_report(days: i64) -> Result<(Value, Value), CtlError> {
+pub(crate) fn cmd_report(days: i64) -> Result<(Value, Value), CtlError> {
     let db = Db::open_default().map_err(db_err)?;
     let now = now_ms();
     let window_days = days.max(1);
@@ -2674,7 +2704,7 @@ fn simple_result(result: Result<Value, ApiError>) -> Result<(Value, Value), CtlE
     Ok((data, json!({})))
 }
 
-fn load_session_cookies() -> Result<String, CtlError> {
+pub(crate) fn load_session_cookies() -> Result<String, CtlError> {
     let store = SessionStore::default_location();
     let Some(saved) = store.load().map_err(store_err)? else {
         return Err(
@@ -3597,7 +3627,7 @@ fn cmd_creator_status() -> Result<(Value, Value), CtlError> {
     }
 }
 
-fn load_creator_api() -> Result<CreatorApi, CtlError> {
+pub(crate) fn load_creator_api() -> Result<CreatorApi, CtlError> {
     let store = CreatorSessionStore::default_location();
     let Some(saved) = store.load().map_err(store_err)? else {
         return Err(CtlError::new(
@@ -3671,7 +3701,7 @@ fn extract_note_id(json: &Value) -> String {
     clippy::too_many_lines,
     reason = "发布预览/检查/历史/提交路径集中在一处"
 )]
-async fn cmd_creator_publish(
+pub(crate) async fn cmd_creator_publish(
     title: &str,
     desc: &str,
     topics_csv: Option<&str>,
@@ -4280,7 +4310,10 @@ async fn cmd_comments(url: &str, limit: Option<usize>) -> Result<(Value, Value),
     ))
 }
 
-async fn cmd_notify_list(kind: &str, limit: Option<usize>) -> Result<(Value, Value), CtlError> {
+pub(crate) async fn cmd_notify_list(
+    kind: &str,
+    limit: Option<usize>,
+) -> Result<(Value, Value), CtlError> {
     let max_items = limit.unwrap_or(50).clamp(1, MAX_ITEMS_LIMIT);
     let mut api = load_api()?;
     api.aggregate_limits.max_items = max_items;
@@ -4435,7 +4468,7 @@ async fn cmd_notify(action: NotifyAction) -> Result<(Value, Value), CtlError> {
     }
 }
 
-fn normalize_im_items(data: Value, keys: &[&str]) -> Value {
+pub(crate) fn normalize_im_items(data: Value, keys: &[&str]) -> Value {
     let mut data = data;
     let rename = |map: &mut serde_json::Map<String, Value>| {
         if map.contains_key("items") {

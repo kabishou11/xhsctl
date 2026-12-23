@@ -68,6 +68,10 @@ fn temp_home() -> String {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "端到端覆盖握手/工具清单/本地只读工具/预览"
+)]
 fn stdio_handshake_and_tools() {
     let home = temp_home();
     let mut client = McpClient::start(&home);
@@ -91,7 +95,7 @@ fn stdio_handshake_and_tools() {
     client.send(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
     let list = client.read();
     let tools = list["result"]["tools"].as_array().expect("tools 数组");
-    assert_eq!(tools.len(), 13, "13 个只读工具");
+    assert_eq!(tools.len(), 32, "32 个只读工具");
     let names: Vec<&str> = tools
         .iter()
         .filter_map(|tool| tool["name"].as_str())
@@ -110,6 +114,25 @@ fn stdio_handshake_and_tools() {
         "xhs_get_notifications",
         "xhs_download_note",
         "xhs_research",
+        "xhs_doctor",
+        "xhs_risk_status",
+        "xhs_search_filter",
+        "xhs_get_trending",
+        "xhs_get_user_likes",
+        "xhs_get_user_collects",
+        "xhs_get_notifications_detail",
+        "xhs_get_creator_notes",
+        "xhs_get_creator_topics",
+        "xhs_list_tracked",
+        "xhs_report",
+        "xhs_audit_list",
+        "xhs_pgy_users",
+        "xhs_pgy_user_detail",
+        "xhs_qf_users",
+        "xhs_live_room",
+        "xhs_im_chats",
+        "xhs_im_history",
+        "xhs_publish_preview",
     ] {
         assert!(names.contains(&expected), "缺工具 {expected}");
     }
@@ -147,4 +170,50 @@ fn stdio_handshake_and_tools() {
         text.contains("xhsctl login"),
         "错误文案带下一步提示: {text}"
     );
+
+    // 本地只读工具：doctor / risk / tracked，不联网也不需要登录
+    for (id, name) in [
+        (5, "xhs_doctor"),
+        (6, "xhs_risk_status"),
+        (7, "xhs_list_tracked"),
+    ] {
+        client.send(&json!({
+            "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"name": name, "arguments": {}}
+        }));
+        let response = client.read();
+        assert_eq!(response["result"]["isError"], false, "{name}: {response}");
+        let text = response["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text");
+        let payload: Value = serde_json::from_str(text).expect("JSON");
+        match name {
+            "xhs_doctor" => assert!(payload["version"].is_string()),
+            "xhs_risk_status" => assert_eq!(payload["active"], false),
+            _ => assert_eq!(payload["items"], serde_json::json!([])),
+        }
+    }
+
+    // xhs_publish_preview：纯本地 dry-run（带一张合法 PNG → checklist_ok=true）
+    let mut png = vec![
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, b'I', b'H', b'D', b'R',
+    ];
+    png.extend_from_slice(&100u32.to_be_bytes());
+    png.extend_from_slice(&50u32.to_be_bytes());
+    png.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]);
+    let png_path = format!("{home}/sample.png");
+    std::fs::write(&png_path, png).expect("写入测试图片");
+    client.send(&json!({
+        "jsonrpc": "2.0", "id": 8, "method": "tools/call",
+        "params": {"name": "xhs_publish_preview", "arguments": {"title": "合规标题", "images": [png_path]}}
+    }));
+    let preview = client.read();
+    assert_eq!(preview["result"]["isError"], false, "{preview}");
+    let text = preview["result"]["content"][0]["text"]
+        .as_str()
+        .expect("text");
+    let payload: Value = serde_json::from_str(text).expect("JSON");
+    assert_eq!(payload["dry_run"], true);
+    assert_eq!(payload["checklist_ok"], true, "{payload}");
+    assert_eq!(payload["checks"].as_array().expect("checks").len(), 7);
 }

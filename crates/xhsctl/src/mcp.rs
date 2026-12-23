@@ -1,7 +1,11 @@
-//! MCP 服务：把核心读能力暴露为 13 个 `xhs_*` 工具（stdio 传输）。
+//! MCP 服务：把核心只读能力暴露为 32 个 `xhs_*` 工具（stdio / Streamable HTTP）。
 //!
-//! 每个工具支持 `limit` / `fields` 以控制上下文体积（计划 §5.7）：
-//! `limit` 截断 `items`，`fields` 对 `items` 的每个对象做字段投影。
+//! 每个返回列表的工具支持 `limit` / `fields` / `summary` 以控制上下文体积：
+//! `limit` 前置到抓取阶段（并在超出时给出 `truncated`），`fields` 支持点路径投影
+//! （如 `note_card.display_title`），`summary=true` 使用默认摘要字段集。
+//!
+//! 写操作（点赞/收藏/评论/关注/私信发送/发布提交/蒲公英邀请）不在 MCP 暴露；
+//! 发布只提供 `xhs_publish_preview`（纯本地 dry-run 检查，不发送任何请求）。
 
 use std::sync::Arc;
 
@@ -14,7 +18,10 @@ use rmcp::model::{
 use rmcp::service::{RequestContext, RoleServer};
 use serde_json::{Map, Value, json};
 
-use xhsctl_core::api::{SearchNoteParams, no_water_img_url, parse_note_url};
+use xhsctl_core::api::{
+    LiveApi, PgyClient, QfClient, SearchNoteParams, TrendingQueriesParams, no_water_img_url,
+    parse_note_url,
+};
 use xhsctl_core::error::{CtlError, ErrorKind};
 
 use crate::{api_err, cmd_status, ensure_success, load_api};
@@ -35,9 +42,14 @@ impl XhsMcp {
                 env!("CARGO_PKG_VERSION"),
             ))
             .with_instructions(
-                "xhsctl：小红书的控制面。只读工具：状态、我的信息、搜索笔记/用户、\
-                 笔记详情、评论、用户信息/笔记、首页推荐、通知、选题调研；\
-                 下载工具返回去水印链接。写操作默认关闭。",
+                "xhsctl：小红书的控制面（仅学习/非商用）。这里只暴露只读工具：状态与自检、\
+                 搜索（6 维筛选）/联想/onebox/filter/热搜/频道、笔记/评论聚合、用户信息与\
+                 笔记/点赞/收藏、首页推荐、通知明细与待处理清单、选题调研与本地选题库/对标/\
+                 追踪报表/审计/发布历史、Creator 只读（作品/话题）、直播信息、私信只读、\
+                 蒲公英/千帆只读，以及 xhs_publish_preview（纯本地发布前检查，不发送请求）。\
+                 写操作（点赞/收藏/评论/关注/私信发送/发布提交/蒲公英邀请）刻意不暴露：\
+                 发布于 CLI 单次 --yes 执行并记审计；遇 HTTP 461/471 请停止并交人工处理。\
+                 列表工具建议传 limit，必要时用 fields（支持点路径）或 summary=true 控制返回体积。",
             );
         Self { info }
     }
@@ -76,14 +88,34 @@ fn read_only_tool(name: &'static str, description: &'static str, input: Arc<Json
 
 fn common_fields() -> Value {
     json!({
-        "limit": {"type": "integer", "description": "最多返回条数"},
-        "fields": {"type": "array", "items": {"type": "string"}, "description": "items 每条保留的字段（投影）"}
+        "limit": {"type": "integer", "description": "最多返回条数（前置到抓取阶段，上限 500）"},
+        "fields": {"type": "array", "items": {"type": "string"}, "description": "items 每条保留的字段（支持点路径，如 note_card.display_title）"},
+        "summary": {"type": "boolean", "description": "true 时对含 note_card 的笔记条目使用默认摘要字段集（fields 优先）"}
     })
+}
+
+/// 无公共字段（不返回 items 或输入已经足够窄）的工具。
+fn skips_common_fields(name: &str) -> bool {
+    matches!(
+        name,
+        "xhs_status"
+            | "xhs_get_me"
+            | "xhs_get_notifications"
+            | "xhs_search_suggest"
+            | "xhs_get_trending"
+            | "xhs_search_filter"
+            | "xhs_report"
+            | "xhs_doctor"
+            | "xhs_risk_status"
+            | "xhs_pgy_user_detail"
+            | "xhs_live_room"
+            | "xhs_publish_preview"
+    )
 }
 
 #[expect(
     clippy::too_many_lines,
-    reason = "13 个工具的 schema 表驱动，纵向排列更易读"
+    reason = "全部只读工具的 schema 表驱动，纵向排列更易读"
 )]
 fn tools() -> Vec<Tool> {
     let mut list = vec![
@@ -93,21 +125,32 @@ fn tools() -> Vec<Tool> {
             schema(json!({}), &[]),
         ),
         read_only_tool(
+            "xhs_doctor",
+            "本地自检（会话/风控/预算/数据库，不联网）",
+            schema(json!({}), &[]),
+        ),
+        read_only_tool(
+            "xhs_risk_status",
+            "风控暂停 / 恢复状态（不联网）",
+            schema(json!({}), &[]),
+        ),
+        read_only_tool(
             "xhs_get_me",
             "自己的信息（user/me）",
             schema(json!({}), &[]),
         ),
         read_only_tool(
             "xhs_search_notes",
-            "搜索笔记",
+            "搜索笔记（支持 6 维筛选）",
             schema(
                 json!({
                     "query": {"type": "string", "description": "搜索关键词"},
                     "page": {"type": "integer", "description": "页码，默认 1"},
                     "sort": {"type": "integer", "description": "0 综合 1 最新 2 最多点赞 3 最多评论 4 最多收藏"},
                     "note_type": {"type": "integer", "description": "0 不限 1 视频笔记 2 普通笔记"},
-                    "limit": {"type": "integer", "description": "翻页拉取到指定条数（默认单页 20）"},
-                    "fields": {"type": "array", "items": {"type": "string"}}
+                    "note_time": {"type": "integer", "description": "0 不限 1 一天内 2 一周内 3 半年内"},
+                    "note_range": {"type": "integer", "description": "0 不限 1 已看过 2 未看过 3 已关注"},
+                    "pos_distance": {"type": "integer", "description": "0 不限 1 同城 2 附近"}
                 }),
                 &["query"],
             ),
@@ -118,9 +161,7 @@ fn tools() -> Vec<Tool> {
             schema(
                 json!({
                     "query": {"type": "string"},
-                    "page": {"type": "integer", "description": "页码，默认 1"},
-                    "limit": {"type": "integer"},
-                    "fields": {"type": "array", "items": {"type": "string"}}
+                    "page": {"type": "integer", "description": "页码，默认 1"}
                 }),
                 &["query"],
             ),
@@ -129,6 +170,28 @@ fn tools() -> Vec<Tool> {
             "xhs_search_suggest",
             "搜索联想词（search/recommend）",
             schema(json!({"keyword": {"type": "string"}}), &["keyword"]),
+        ),
+        read_only_tool(
+            "xhs_search_filter",
+            "搜索筛选项（需要 search_id）",
+            schema(
+                json!({
+                    "keyword": {"type": "string"},
+                    "search_id": {"type": "string"}
+                }),
+                &["keyword", "search_id"],
+            ),
+        ),
+        read_only_tool(
+            "xhs_get_trending",
+            "热搜词（search/trending/query）",
+            schema(
+                json!({
+                    "source": {"type": "string", "description": "默认 UserPage"},
+                    "type": {"type": "string", "description": "默认 trend"}
+                }),
+                &[],
+            ),
         ),
         read_only_tool(
             "xhs_get_note",
@@ -144,14 +207,12 @@ fn tools() -> Vec<Tool> {
         ),
         read_only_tool(
             "xhs_get_note_comments",
-            "笔记的全部评论（一级 + 二级）",
+            "笔记的评论（一级 + 二级；limit 前置上限）",
             schema(
                 json!({
                     "url": {"type": "string"},
                     "note_id": {"type": "string"},
-                    "xsec_token": {"type": "string"},
-                    "limit": {"type": "integer"},
-                    "fields": {"type": "array", "items": {"type": "string"}}
+                    "xsec_token": {"type": "string"}
                 }),
                 &[],
             ),
@@ -169,14 +230,35 @@ fn tools() -> Vec<Tool> {
         ),
         read_only_tool(
             "xhs_get_user_notes",
-            "用户主页的全部笔记",
+            "用户主页的笔记",
             schema(
                 json!({
                     "url": {"type": "string"},
-                    "limit": {"type": "integer"},
-                    "fields": {"type": "array", "items": {"type": "string"}}
+                    "user_id": {"type": "string"}
                 }),
-                &["url"],
+                &[],
+            ),
+        ),
+        read_only_tool(
+            "xhs_get_user_likes",
+            "用户点赞过的笔记",
+            schema(
+                json!({
+                    "url": {"type": "string"},
+                    "user_id": {"type": "string"}
+                }),
+                &[],
+            ),
+        ),
+        read_only_tool(
+            "xhs_get_user_collects",
+            "用户收藏的笔记",
+            schema(
+                json!({
+                    "url": {"type": "string"},
+                    "user_id": {"type": "string"}
+                }),
+                &[],
             ),
         ),
         read_only_tool(
@@ -185,8 +267,7 @@ fn tools() -> Vec<Tool> {
             schema(
                 json!({
                     "category": {"type": "string", "description": "频道，默认 homefeed_recommend"},
-                    "limit": {"type": "integer", "description": "条数，默认 20"},
-                    "fields": {"type": "array", "items": {"type": "string"}}
+                    "limit": {"type": "integer", "description": "条数，默认 20"}
                 }),
                 &[],
             ),
@@ -197,29 +278,145 @@ fn tools() -> Vec<Tool> {
             schema(json!({}), &[]),
         ),
         read_only_tool(
+            "xhs_get_notifications_detail",
+            "通知明细：mentions / likes / connections",
+            schema(
+                json!({
+                    "kind": {"type": "string", "description": "mentions | likes | connections"}
+                }),
+                &["kind"],
+            ),
+        ),
+        read_only_tool(
             "xhs_download_note",
             "笔记图片/视频的去水印链接（图片改写为 ci.xiaohongshu.com 直链）",
             schema(json!({"url": {"type": "string"}}), &["url"]),
         ),
         read_only_tool(
             "xhs_research",
-            "选题调研：按关键词搜索并聚合（条数 + 条目）",
+            "选题调研：按关键词搜索并聚合（条数 + 互动分布 + 标题词频）",
             schema(
-                json!({
-                    "keyword": {"type": "string"},
-                    "limit": {"type": "integer", "description": "默认 20"},
-                    "fields": {"type": "array", "items": {"type": "string"}}
-                }),
+                json!({"keyword": {"type": "string"}, "limit": {"type": "integer", "description": "默认 20"}}),
                 &["keyword"],
             ),
         ),
+        read_only_tool(
+            "xhs_get_creator_notes",
+            "Creator 已发布作品（需要 creator 登录）",
+            schema(
+                json!({"tab": {"type": "integer", "description": "标签页，默认 0"}}),
+                &[],
+            ),
+        ),
+        read_only_tool(
+            "xhs_get_creator_topics",
+            "Creator 话题搜索（需要 creator 登录）",
+            schema(json!({"keyword": {"type": "string"}}), &["keyword"]),
+        ),
+        read_only_tool(
+            "xhs_list_tracked",
+            "本地已追踪笔记清单（含最新互动快照，不联网）",
+            schema(json!({}), &[]),
+        ),
+        read_only_tool(
+            "xhs_report",
+            "本地追踪增长报告（速率/每日分桶/拐点/同账号排名，不联网）",
+            schema(
+                json!({"days": {"type": "integer", "description": "统计窗口（天），默认 7"}}),
+                &[],
+            ),
+        ),
+        read_only_tool(
+            "xhs_audit_list",
+            "本地写操作审计记录（不联网）",
+            schema(
+                json!({
+                    "action": {"type": "string", "description": "动作名，如 creator_publish / im_send"},
+                    "days": {"type": "integer", "description": "最近 N 天，默认 30（0 不限）"}
+                }),
+                &[],
+            ),
+        ),
+        read_only_tool(
+            "xhs_pgy_users",
+            "蒲公英博主列表（只读，需要已登录会话）",
+            schema(
+                json!({
+                    "page": {"type": "integer", "description": "页码，默认 1"},
+                    "content_tag": {"type": "string", "description": "内容标签 JSON"},
+                }),
+                &[],
+            ),
+        ),
+        read_only_tool(
+            "xhs_pgy_user_detail",
+            "蒲公英博主数据（profile / fans / fans_history / notes）",
+            schema(
+                json!({
+                    "user_id": {"type": "string"},
+                    "section": {"type": "string", "description": "profile | fans | fans_history | notes"}
+                }),
+                &["user_id"],
+            ),
+        ),
+        read_only_tool(
+            "xhs_qf_users",
+            "千帆分销博主列表（只读，需要已登录会话）",
+            schema(
+                json!({
+                    "choice": {"type": "string", "description": "类目选择串，默认 -1"},
+                    "page": {"type": "integer", "description": "页码，默认 1"}
+                }),
+                &[],
+            ),
+        ),
+        read_only_tool(
+            "xhs_live_room",
+            "直播间当前信息（只读）",
+            schema(json!({"room_id": {"type": "string"}}), &["room_id"]),
+        ),
+        read_only_tool(
+            "xhs_im_chats",
+            "私信会话列表（只读）",
+            schema(
+                json!({
+                    "page": {"type": "integer", "description": "页码，默认 0"},
+                    "limit": {"type": "integer", "description": "条数，默认 100"}
+                }),
+                &[],
+            ),
+        ),
+        read_only_tool(
+            "xhs_im_history",
+            "与某个用户的私信历史（只读）",
+            schema(
+                json!({
+                    "user_id": {"type": "string"},
+                    "limit": {"type": "integer", "description": "条数，默认 30"}
+                }),
+                &["user_id"],
+            ),
+        ),
+        read_only_tool(
+            "xhs_publish_preview",
+            "发布前检查预览（纯本地：校验标题/正文/媒体/话题/隐私/定时/重复度，不发送任何请求）",
+            schema(
+                json!({
+                    "title": {"type": "string"},
+                    "desc": {"type": "string"},
+                    "topics": {"type": "array", "items": {"type": "string"}},
+                    "images": {"type": "array", "items": {"type": "string"}, "description": "本地图片路径"},
+                    "video": {"type": "string", "description": "本地视频路径"},
+                    "location": {"type": "string"},
+                    "privacy": {"type": "integer", "description": "0 公开 / 1 仅自己 / 2 互关"},
+                    "post_time": {"type": "string", "description": "定时发布毫秒时间戳"}
+                }),
+                &["title"],
+            ),
+        ),
     ];
-    // 给需要控制体积的工具补上公共字段描述（已有则覆盖）
     for tool in &mut list {
-        if !matches!(
-            tool.name.as_ref(),
-            "xhs_status" | "xhs_get_me" | "xhs_get_notifications" | "xhs_search_suggest"
-        ) {
+        if !skips_common_fields(tool.name.as_ref()) {
             let mut schema_map = (*tool.input_schema).clone();
             if let Some(properties) = schema_map
                 .get_mut("properties")
@@ -294,32 +491,82 @@ fn get_usize(args: &JsonObject, key: &str) -> Option<usize> {
         .map(|value| usize::try_from(value).unwrap_or(usize::MAX))
 }
 
-/// 应用 `limit` 与 `fields`：只作用于 `data.items`（若有）。
+/// 默认摘要字段集（用于 `summary=true` 且未给 `fields` 的笔记条目）。
+const DEFAULT_NOTE_FIELDS: &[&str] = &[
+    "id",
+    "note_card.display_title",
+    "note_card.user.nickname",
+    "note_card.interact_info.liked_count",
+    "note_card.interact_info.collected_count",
+    "note_card.interact_info.comment_count",
+    "xsec_token",
+];
+
+fn project_field(item: &Value, path: &str) -> Value {
+    let mut current = item;
+    for segment in path.split('.') {
+        match current.get(segment) {
+            Some(value) => current = value,
+            None => return Value::Null,
+        }
+    }
+    current.clone()
+}
+
+/// 应用 `limit` / `fields` / `summary`：作用于 `data.items`（若有）。
 fn apply_controls(mut data: Value, args: &JsonObject) -> Value {
     if let Some(limit) = get_usize(args, "limit")
         && let Some(items) = data.get_mut("items").and_then(Value::as_array_mut)
     {
+        let was_truncated = items.len() > limit;
         items.truncate(limit);
         let count = json!(items.len());
         if let Some(map) = data.as_object_mut() {
             map.insert("count".to_owned(), count);
+            if was_truncated {
+                map.insert("truncated".to_owned(), json!(true));
+            }
         }
     }
-    if let Some(fields) = args.get("fields").and_then(Value::as_array) {
-        let keep: Vec<&str> = fields.iter().filter_map(Value::as_str).collect();
-        if !keep.is_empty()
-            && let Some(items) = data.get_mut("items").and_then(Value::as_array_mut)
-        {
-            for item in items.iter_mut() {
-                if let Some(map) = item.as_object() {
-                    let filtered: Map<String, Value> = map
-                        .iter()
-                        .filter(|(key, _)| keep.contains(&key.as_str()))
-                        .map(|(key, value)| (key.clone(), value.clone()))
-                        .collect();
-                    *item = Value::Object(filtered);
+    let explicit_fields = args.get("fields").and_then(Value::as_array);
+    let use_summary = args.get("summary").and_then(Value::as_bool) == Some(true);
+    let lists: Vec<String> = if let Some(fields) = explicit_fields {
+        fields
+            .iter()
+            .filter_map(Value::as_str)
+            .map(ToOwned::to_owned)
+            .collect()
+    } else if use_summary {
+        DEFAULT_NOTE_FIELDS
+            .iter()
+            .map(|field| (*field).to_owned())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if !lists.is_empty()
+        && let Some(items) = data.get_mut("items").and_then(Value::as_array_mut)
+    {
+        for item in items.iter_mut() {
+            let original = item.clone();
+            if explicit_fields.is_none() && original.get("note_card").is_none() {
+                continue;
+            }
+            let Some(map) = original.as_object() else {
+                continue;
+            };
+            let mut filtered = Map::new();
+            for path in &lists {
+                if path.contains('.') {
+                    let value = project_field(&original, path);
+                    if !value.is_null() {
+                        filtered.insert(path.clone(), value);
+                    }
+                } else if let Some(value) = map.get(path) {
+                    filtered.insert(path.clone(), value.clone());
                 }
             }
+            *item = Value::Object(filtered);
         }
     }
     data
@@ -353,21 +600,25 @@ fn user_ref(args: &JsonObject) -> Result<String, CtlError> {
 }
 
 fn search_params(args: &JsonObject) -> Result<SearchNoteParams<'static>, CtlError> {
-    // 词本身放进 Box::leak 供 &'static str 借用（MCP 调用生命期内有效）
+    // 词与 geo 放进 Box::leak 供 &'static 借用（MCP 单进程内可接受）
     let query: &'static str = Box::leak(
         get_str(args, "query")
             .ok_or_else(|| CtlError::new(ErrorKind::Usage, "缺少 query"))?
             .into_boxed_str(),
     );
+    let geo: Option<&'static Value> = get_str(args, "geo").map(|text| {
+        let value = serde_json::from_str::<Value>(&text).unwrap_or(Value::String(text));
+        &*Box::leak(Box::new(value))
+    });
     Ok(SearchNoteParams {
         query,
         page: get_i64(args, "page").unwrap_or(1),
         sort_type_choice: get_i64(args, "sort").unwrap_or(0),
         note_type: get_i64(args, "note_type").unwrap_or(0),
-        note_time: 0,
-        note_range: 0,
-        pos_distance: 0,
-        geo: None,
+        note_time: get_i64(args, "note_time").unwrap_or(0),
+        note_range: get_i64(args, "note_range").unwrap_or(0),
+        pos_distance: get_i64(args, "pos_distance").unwrap_or(0),
+        geo,
         search_id: None,
     })
 }
@@ -387,6 +638,25 @@ async fn dispatch(name: &str, args: &JsonObject) -> Result<Value, CtlError> {
         "xhs_get_notifications" => dispatch_get_notifications().await,
         "xhs_download_note" => dispatch_download_note(args).await,
         "xhs_research" => dispatch_research(args).await,
+        "xhs_doctor" => Ok(crate::cmd_doctor()?.0),
+        "xhs_risk_status" => crate::risk_status_data(),
+        "xhs_search_filter" => dispatch_search_filter(args).await,
+        "xhs_get_trending" => dispatch_get_trending(args).await,
+        "xhs_get_user_likes" => dispatch_user_notes_list(args, true).await,
+        "xhs_get_user_collects" => dispatch_user_notes_list(args, false).await,
+        "xhs_get_notifications_detail" => dispatch_notifications_detail(args).await,
+        "xhs_get_creator_notes" => dispatch_creator_notes(args).await,
+        "xhs_get_creator_topics" => dispatch_creator_topics(args).await,
+        "xhs_list_tracked" => dispatch_list_tracked(args),
+        "xhs_report" => dispatch_report(args),
+        "xhs_audit_list" => dispatch_audit_list(args),
+        "xhs_pgy_users" => dispatch_pgy_users(args).await,
+        "xhs_pgy_user_detail" => dispatch_pgy_user_detail(args).await,
+        "xhs_qf_users" => dispatch_qf_users(args).await,
+        "xhs_live_room" => dispatch_live_room(args).await,
+        "xhs_im_chats" => dispatch_im_chats(args).await,
+        "xhs_im_history" => dispatch_im_history(args).await,
+        "xhs_publish_preview" => dispatch_publish_preview(args).await,
         other => Err(CtlError::new(
             ErrorKind::Usage,
             format!("未知工具: {other}"),
@@ -405,6 +675,8 @@ async fn dispatch_search_notes(args: &JsonObject) -> Result<Value, CtlError> {
     let params = search_params(args)?;
     let mut api = load_api()?;
     if let Some(limit) = get_usize(args, "limit") {
+        let limit = limit.clamp(1, 500);
+        api.aggregate_limits.max_items = limit;
         let collected = api
             .search_some_note(&params, limit)
             .await
@@ -412,7 +684,10 @@ async fn dispatch_search_notes(args: &JsonObject) -> Result<Value, CtlError> {
         if !collected.success {
             return Err(CtlError::new(ErrorKind::Failure, collected.msg));
         }
-        Ok(apply_controls(json!({"items": collected.items}), args))
+        Ok(apply_controls(
+            json!({"items": collected.items, "truncated": collected.truncated}),
+            args,
+        ))
     } else {
         let result = api
             .search_note(&params)
@@ -441,6 +716,20 @@ async fn dispatch_search_users(args: &JsonObject) -> Result<Value, CtlError> {
         get_str(args, "query").ok_or_else(|| CtlError::new(ErrorKind::Usage, "缺少 query"))?;
     let page = get_i64(args, "page").unwrap_or(1);
     let mut api = load_api()?;
+    if let Some(limit) = get_usize(args, "limit") {
+        let limit = limit.clamp(1, 500);
+        let collected = api
+            .search_some_user(&query, limit)
+            .await
+            .map_err(|err| api_err(&err))?;
+        if !collected.success {
+            return Err(CtlError::new(ErrorKind::Failure, collected.msg));
+        }
+        return Ok(apply_controls(
+            json!({"items": collected.items, "truncated": collected.truncated}),
+            args,
+        ));
+    }
     let result = api
         .search_user(&query, page)
         .await
@@ -487,7 +776,9 @@ async fn dispatch_get_note(args: &JsonObject) -> Result<Value, CtlError> {
 
 async fn dispatch_get_note_comments(args: &JsonObject) -> Result<Value, CtlError> {
     let (note_id, xsec_token) = note_ref(args)?;
+    let limit = get_usize(args, "limit").unwrap_or(100).clamp(1, 500);
     let mut api = load_api()?;
+    api.aggregate_limits.max_items = limit;
     let collected = api
         .get_note_all_comment(&note_id, &xsec_token)
         .await
@@ -495,7 +786,10 @@ async fn dispatch_get_note_comments(args: &JsonObject) -> Result<Value, CtlError
     if !collected.success {
         return Err(CtlError::new(ErrorKind::Failure, collected.msg));
     }
-    Ok(apply_controls(json!({"items": collected.items}), args))
+    Ok(apply_controls(
+        json!({"items": collected.items, "truncated": collected.truncated}),
+        args,
+    ))
 }
 
 async fn dispatch_get_user(args: &JsonObject) -> Result<Value, CtlError> {
@@ -509,9 +803,23 @@ async fn dispatch_get_user(args: &JsonObject) -> Result<Value, CtlError> {
     Ok(result.data().clone())
 }
 
+fn user_url_arg(args: &JsonObject) -> Result<String, CtlError> {
+    if let Some(url) = get_str(args, "url") {
+        return Ok(url);
+    }
+    if let Some(user_id) = get_str(args, "user_id") {
+        return Ok(format!(
+            "https://www.xiaohongshu.com/user/profile/{user_id}"
+        ));
+    }
+    Err(CtlError::new(ErrorKind::Usage, "需要 url 或 user_id"))
+}
+
 async fn dispatch_get_user_notes(args: &JsonObject) -> Result<Value, CtlError> {
-    let url = get_str(args, "url").ok_or_else(|| CtlError::new(ErrorKind::Usage, "缺少 url"))?;
+    let url = user_url_arg(args)?;
+    let limit = get_usize(args, "limit").unwrap_or(50).clamp(1, 500);
     let mut api = load_api()?;
+    api.aggregate_limits.max_items = limit;
     let collected = api
         .get_user_all_notes(&url)
         .await
@@ -519,13 +827,17 @@ async fn dispatch_get_user_notes(args: &JsonObject) -> Result<Value, CtlError> {
     if !collected.success {
         return Err(CtlError::new(ErrorKind::Failure, collected.msg));
     }
-    Ok(apply_controls(json!({"items": collected.items}), args))
+    Ok(apply_controls(
+        json!({"items": collected.items, "truncated": collected.truncated}),
+        args,
+    ))
 }
 
 async fn dispatch_get_feed(args: &JsonObject) -> Result<Value, CtlError> {
     let category = get_str(args, "category").unwrap_or_else(|| "homefeed_recommend".to_owned());
-    let limit = get_usize(args, "limit").unwrap_or(20);
+    let limit = get_usize(args, "limit").unwrap_or(20).clamp(1, 500);
     let mut api = load_api()?;
+    api.aggregate_limits.max_items = limit;
     let collected = api
         .get_homefeed_recommend_by_num(&category, limit)
         .await
@@ -533,7 +845,10 @@ async fn dispatch_get_feed(args: &JsonObject) -> Result<Value, CtlError> {
     if !collected.success {
         return Err(CtlError::new(ErrorKind::Failure, collected.msg));
     }
-    Ok(apply_controls(json!({"items": collected.items}), args))
+    Ok(apply_controls(
+        json!({"items": collected.items, "truncated": collected.truncated}),
+        args,
+    ))
 }
 
 async fn dispatch_get_notifications() -> Result<Value, CtlError> {
@@ -575,7 +890,7 @@ async fn dispatch_download_note(args: &JsonObject) -> Result<Value, CtlError> {
 async fn dispatch_research(args: &JsonObject) -> Result<Value, CtlError> {
     let keyword =
         get_str(args, "keyword").ok_or_else(|| CtlError::new(ErrorKind::Usage, "缺少 keyword"))?;
-    let limit = get_usize(args, "limit").unwrap_or(20).clamp(1, 100);
+    let limit = get_usize(args, "limit").unwrap_or(20).clamp(1, 500);
     let params = SearchNoteParams::new(&keyword);
     let mut api = load_api()?;
     let collected = api
@@ -591,6 +906,289 @@ async fn dispatch_research(args: &JsonObject) -> Result<Value, CtlError> {
         json!({"keyword": keyword, "analysis": analysis, "items": items}),
         args,
     ))
+}
+
+async fn dispatch_search_filter(args: &JsonObject) -> Result<Value, CtlError> {
+    let keyword =
+        get_str(args, "keyword").ok_or_else(|| CtlError::new(ErrorKind::Usage, "缺少 keyword"))?;
+    let search_id = get_str(args, "search_id")
+        .ok_or_else(|| CtlError::new(ErrorKind::Usage, "缺少 search_id"))?;
+    let mut api = load_api()?;
+    let result = api
+        .search_filter(&keyword, &search_id)
+        .await
+        .map_err(|err| api_err(&err))?;
+    ensure_success(&result)?;
+    Ok(result.data().clone())
+}
+
+async fn dispatch_get_trending(args: &JsonObject) -> Result<Value, CtlError> {
+    let source = get_str(args, "source").unwrap_or_else(|| "UserPage".to_owned());
+    let search_type = get_str(args, "type").unwrap_or_else(|| "trend".to_owned());
+    let params = TrendingQueriesParams {
+        source: &source,
+        search_type: &search_type,
+        ..TrendingQueriesParams::default()
+    };
+    let mut api = load_api()?;
+    let result = api
+        .get_trending_queries(&params)
+        .await
+        .map_err(|err| api_err(&err))?;
+    ensure_success(&result)?;
+    Ok(result.data().clone())
+}
+
+async fn dispatch_user_notes_list(args: &JsonObject, liked: bool) -> Result<Value, CtlError> {
+    let url = user_url_arg(args)?;
+    let limit = get_usize(args, "limit").unwrap_or(50).clamp(1, 500);
+    let mut api = load_api()?;
+    api.aggregate_limits.max_items = limit;
+    let collected = if liked {
+        api.get_user_all_like_note_info(&url).await
+    } else {
+        api.get_user_all_collect_note_info(&url).await
+    }
+    .map_err(|err| api_err(&err))?;
+    if !collected.success {
+        return Err(CtlError::new(ErrorKind::Failure, collected.msg));
+    }
+    Ok(apply_controls(
+        json!({
+            "kind": if liked { "likes" } else { "collects" },
+            "items": collected.items,
+            "truncated": collected.truncated,
+        }),
+        args,
+    ))
+}
+
+async fn dispatch_notifications_detail(args: &JsonObject) -> Result<Value, CtlError> {
+    let kind = get_str(args, "kind").ok_or_else(|| {
+        CtlError::new(ErrorKind::Usage, "缺少 kind（mentions|likes|connections）")
+    })?;
+    if !matches!(kind.as_str(), "mentions" | "likes" | "connections") {
+        return Err(CtlError::new(
+            ErrorKind::Usage,
+            "kind 只能是 mentions / likes / connections",
+        ));
+    }
+    let limit = get_usize(args, "limit").map(|value| value.clamp(1, 500));
+    let (data, _) = crate::cmd_notify_list(&kind, limit).await?;
+    Ok(apply_controls(data, args))
+}
+
+async fn dispatch_creator_notes(args: &JsonObject) -> Result<Value, CtlError> {
+    let tab = get_i64(args, "tab").unwrap_or(0);
+    let limit = get_usize(args, "limit").unwrap_or(20).clamp(1, 500);
+    let mut api = crate::load_creator_api()?;
+    let result = api
+        .get_all_posted_notes(tab)
+        .await
+        .map_err(|err| api_err(&err))?;
+    ensure_success(&result)?;
+    let mut notes = result
+        .data()
+        .get("notes")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let was_truncated = notes.len() > limit;
+    notes.truncate(limit);
+    let mut data = apply_controls(json!({"items": notes, "platform": "creator"}), args);
+    if was_truncated && let Some(map) = data.as_object_mut() {
+        map.insert("truncated".to_owned(), json!(true));
+    }
+    Ok(data)
+}
+
+async fn dispatch_creator_topics(args: &JsonObject) -> Result<Value, CtlError> {
+    let keyword =
+        get_str(args, "keyword").ok_or_else(|| CtlError::new(ErrorKind::Usage, "缺少 keyword"))?;
+    let mut api = crate::load_creator_api()?;
+    let result = api.get_topic(&keyword).await.map_err(|err| api_err(&err))?;
+    ensure_success(&result)?;
+    let items = result
+        .data()
+        .get("topic_info_dtos")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    Ok(apply_controls(json!({"items": items}), args))
+}
+
+fn dispatch_list_tracked(args: &JsonObject) -> Result<Value, CtlError> {
+    let data = crate::tracked_list_data(get_usize(args, "limit"))?;
+    Ok(apply_controls(data, args))
+}
+
+fn dispatch_report(args: &JsonObject) -> Result<Value, CtlError> {
+    let days = get_i64(args, "days").unwrap_or(7);
+    Ok(crate::cmd_report(days)?.0)
+}
+
+fn dispatch_audit_list(args: &JsonObject) -> Result<Value, CtlError> {
+    let data = crate::audit_list_data(
+        get_usize(args, "limit"),
+        get_str(args, "action").as_deref(),
+        get_i64(args, "days").unwrap_or(30),
+    )?;
+    Ok(apply_controls(data, args))
+}
+
+async fn dispatch_pgy_users(args: &JsonObject) -> Result<Value, CtlError> {
+    let cookies = crate::load_session_cookies()?;
+    let mut client = PgyClient::from_cookie_str(&cookies).map_err(|err| api_err(&err))?;
+    let content_tag = match get_str(args, "content_tag") {
+        Some(text) => Some(serde_json::from_str::<Value>(&text).map_err(|err| {
+            CtlError::new(
+                ErrorKind::Usage,
+                format!("content_tag 不是合法 JSON: {err}"),
+            )
+        })?),
+        None => None,
+    };
+    if let Some(limit) = get_usize(args, "limit") {
+        let limit = limit.clamp(1, 500);
+        let items = client
+            .get_some_user(limit, content_tag.as_ref())
+            .await
+            .map_err(|err| api_err(&err))?;
+        return Ok(apply_controls(json!({"items": items}), args));
+    }
+    let page = get_i64(args, "page").unwrap_or(1);
+    let (items, total) = client
+        .get_user_by_page(page, content_tag.as_ref())
+        .await
+        .map_err(|err| api_err(&err))?;
+    Ok(apply_controls(
+        json!({"items": items, "total": total, "page": page}),
+        args,
+    ))
+}
+
+async fn dispatch_pgy_user_detail(args: &JsonObject) -> Result<Value, CtlError> {
+    let user_id =
+        get_str(args, "user_id").ok_or_else(|| CtlError::new(ErrorKind::Usage, "缺少 user_id"))?;
+    let section = get_str(args, "section").unwrap_or_else(|| "profile".to_owned());
+    let cookies = crate::load_session_cookies()?;
+    let mut client = PgyClient::from_cookie_str(&cookies).map_err(|err| api_err(&err))?;
+    let data = match section.as_str() {
+        "profile" => client.get_user_detail(&user_id).await,
+        "fans" => client.get_user_fans_detail(&user_id).await,
+        "fans_history" => client.get_user_fans_history(&user_id).await,
+        "notes" => client.get_user_notes_detail(&user_id).await,
+        other => {
+            return Err(CtlError::new(
+                ErrorKind::Usage,
+                format!("未知 section: {other}（可用 profile / fans / fans_history / notes）"),
+            ));
+        }
+    }
+    .map_err(|err| api_err(&err))?;
+    Ok(data)
+}
+
+async fn dispatch_qf_users(args: &JsonObject) -> Result<Value, CtlError> {
+    let choice = get_str(args, "choice").unwrap_or_else(|| "-1".to_owned());
+    let cookies = crate::load_session_cookies()?;
+    let client = QfClient::from_cookie_str(&cookies).map_err(|err| api_err(&err))?;
+    let categories = client
+        .get_all_categories()
+        .await
+        .map_err(|err| api_err(&err))?;
+    if let Some(limit) = get_usize(args, "limit") {
+        let limit = limit.clamp(1, 500);
+        let items = client
+            .get_some_user(&choice, &categories, limit)
+            .await
+            .map_err(|err| api_err(&err))?;
+        return Ok(apply_controls(json!({"items": items}), args));
+    }
+    let page = get_i64(args, "page").unwrap_or(1);
+    let (items, total) = client
+        .get_user_by_page(&choice, &categories, page)
+        .await
+        .map_err(|err| api_err(&err))?;
+    Ok(apply_controls(
+        json!({"items": items, "total": total, "page": page}),
+        args,
+    ))
+}
+
+async fn dispatch_live_room(args: &JsonObject) -> Result<Value, CtlError> {
+    let room_id =
+        get_str(args, "room_id").ok_or_else(|| CtlError::new(ErrorKind::Usage, "缺少 room_id"))?;
+    let mut live = LiveApi { pc: load_api()? };
+    live.current_room_info(&room_id, None, "web_live", 1)
+        .await
+        .map_err(|err| api_err(&err))
+}
+
+async fn dispatch_im_chats(args: &JsonObject) -> Result<Value, CtlError> {
+    let limit = get_i64(args, "limit").unwrap_or(100);
+    let page = get_i64(args, "page").unwrap_or(0);
+    let mut live = LiveApi { pc: load_api()? };
+    let data = live
+        .get_chats(limit, true, page, "pc")
+        .await
+        .map_err(|err| api_err(&err))?;
+    let data = crate::normalize_im_items(data, &["chats", "items"]);
+    Ok(apply_controls(data, args))
+}
+
+async fn dispatch_im_history(args: &JsonObject) -> Result<Value, CtlError> {
+    let user_id =
+        get_str(args, "user_id").ok_or_else(|| CtlError::new(ErrorKind::Usage, "缺少 user_id"))?;
+    let limit = get_i64(args, "limit").unwrap_or(30);
+    let mut live = LiveApi { pc: load_api()? };
+    let data = live
+        .get_message_history(&user_id, 0, 0, limit)
+        .await
+        .map_err(|err| api_err(&err))?;
+    let data = crate::normalize_im_items(data, &["messages", "items"]);
+    Ok(apply_controls(data, args))
+}
+
+async fn dispatch_publish_preview(args: &JsonObject) -> Result<Value, CtlError> {
+    let title =
+        get_str(args, "title").ok_or_else(|| CtlError::new(ErrorKind::Usage, "缺少 title"))?;
+    let desc = get_str(args, "desc").unwrap_or_default();
+    let topics = args.get("topics").and_then(Value::as_array).map(|list| {
+        list.iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(",")
+    });
+    let images: Vec<String> = args
+        .get("images")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(Value::as_str)
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let video = get_str(args, "video");
+    let location = get_str(args, "location");
+    let privacy = get_i64(args, "privacy").unwrap_or(1);
+    let post_time = get_str(args, "post_time");
+    let (data, _) = crate::cmd_creator_publish(
+        &title,
+        &desc,
+        topics.as_deref(),
+        &images,
+        &[],
+        video.as_deref(),
+        location.as_deref(),
+        privacy,
+        post_time.as_deref(),
+        true,
+        false,
+    )
+    .await?;
+    Ok(data)
 }
 
 /// 启动 stdio MCP 服务并阻塞到客户端断开。
@@ -714,4 +1312,51 @@ pub async fn serve_http(addr: &str, token: Option<&str>) -> Result<(), CtlError>
 
 fn log(message: &str) {
     eprintln!("{message}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apply_controls_projects_dotted_fields_and_summary() {
+        let data = json!({"items": [
+            {
+                "id": "n1",
+                "note_card": {
+                    "display_title": "标题",
+                    "user": {"nickname": "作者"},
+                    "interact_info": {"liked_count": "10"}
+                },
+                "xsec_token": "tok",
+                "extra": 1
+            }
+        ]});
+        let args = serde_json::json!({"fields": ["id", "note_card.display_title", "note_card.user.nickname"]})
+            .as_object()
+            .expect("args")
+            .clone();
+        let out = apply_controls(data.clone(), &args);
+        assert_eq!(out["items"][0]["id"], "n1");
+        assert_eq!(out["items"][0]["note_card.display_title"], "标题");
+        assert_eq!(out["items"][0]["note_card.user.nickname"], "作者");
+        assert!(out["items"][0].get("extra").is_none());
+
+        let summary_args = serde_json::json!({"summary": true})
+            .as_object()
+            .expect("args")
+            .clone();
+        let out = apply_controls(data, &summary_args);
+        assert_eq!(out["items"][0]["id"], "n1");
+        assert_eq!(out["items"][0]["note_card.display_title"], "标题");
+        assert_eq!(out["items"][0]["xsec_token"], "tok");
+        assert!(out["items"][0].get("extra").is_none());
+
+        let limit_args = serde_json::json!({"limit": 0})
+            .as_object()
+            .expect("args")
+            .clone();
+        let out = apply_controls(json!({"items": [1, 2]}), &limit_args);
+        assert_eq!(out["truncated"], true);
+    }
 }

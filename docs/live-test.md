@@ -41,3 +41,14 @@ XHSCTL_LIVE=1 cargo test -p xhsctl --test live_smoke -- --ignored --nocapture
 1. 账号风控冷却后按 `xhsctl risk status` 确认状态；如仍暂停，先在官方 App 完成安全验证，再 `xhsctl risk clear`。
 2. 低频只读验证：`xhsctl me` → `xhsctl search "关键词" --limit 5`（如遇 461 立刻停止，回到上一步）。
 3. 若需试点发布：先 `xhsctl creator login`，再 `xhsctl creator publish --dry-run` 核对标题/正文/话题/图片或视频元数据，人工确认后才能加 `--yes` 单次发布 1 篇（仅自己可见 `--privacy 1`），观察 48 小时无异常再考虑公开。
+
+## 2026-12-23（稍晚）· M9 低频只读重试
+
+| 项 | 结果 |
+|---|---|
+| 前置检查 | `xhsctl risk status` 无暂停记录；`xhsctl doctor` 会话文件存在（不含 `acw_tc`，`a1`/`web_session` 齐备） |
+| 只读 1 | `xhsctl me`（1 次请求）：成功（`guest:false`，退出码 0） |
+| 只读 2 | 间隔 3 秒后 `xhsctl search "咖啡" --limit 5`（1 次请求）：再次返回 **HTTP 461（antiSpider）** |
+| 风控处理 | 客户端退出码 6；自动把事件写入 `~/.xhsctl/risk.json`（`active=true`、`status=461`，含响应头 `verifyuuid`/`verifytype` 供人工验证定位）；**未重试、未绕过** |
+| 守卫验证 | 再次运行 `xhsctl me` 时被本地守卫直接拦截（退出码 6，未发出任何网络请求） |
+| 结论 | 当前账号会话的搜索接口仍处于 461 风控；`me` 可通说明会话有效。暂停自动化请求，需用户在官方 App 内人工完成安全验证后运行 `xhsctl risk clear`（恢复后限流减半为 0.5 rps）再低频观察 |

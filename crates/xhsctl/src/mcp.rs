@@ -112,6 +112,7 @@ fn skips_common_fields(name: &str) -> bool {
             | "xhs_publish_preview"
             | "xhs_get_creator_me"
             | "xhs_comment_analysis"
+            | "xhs_get_inbox"
     )
 }
 
@@ -287,6 +288,14 @@ fn tools() -> Vec<Tool> {
                     "kind": {"type": "string", "description": "mentions | likes | connections"}
                 }),
                 &["kind"],
+            ),
+        ),
+        read_only_tool(
+            "xhs_get_inbox",
+            "待处理清单（未读计数 + @ 提醒 + 私信未读会话聚合，只读）",
+            schema(
+                json!({"limit": {"type": "integer", "description": "每类最多条数，默认 20"}}),
+                &[],
             ),
         ),
         read_only_tool(
@@ -665,6 +674,7 @@ async fn dispatch(name: &str, args: &JsonObject) -> Result<Value, CtlError> {
         "xhs_get_user_likes" => dispatch_user_notes_list(args, true).await,
         "xhs_get_user_collects" => dispatch_user_notes_list(args, false).await,
         "xhs_get_notifications_detail" => dispatch_notifications_detail(args).await,
+        "xhs_get_inbox" => dispatch_get_inbox(args).await,
         "xhs_get_creator_notes" => dispatch_creator_notes(args).await,
         "xhs_get_creator_me" => dispatch_creator_me().await,
         "xhs_comment_analysis" => dispatch_comment_analysis(args).await,
@@ -998,6 +1008,12 @@ async fn dispatch_notifications_detail(args: &JsonObject) -> Result<Value, CtlEr
     let limit = get_usize(args, "limit").map(|value| value.clamp(1, 500));
     let (data, _) = crate::cmd_notify_list(&kind, limit).await?;
     Ok(apply_controls(data, args))
+}
+
+async fn dispatch_get_inbox(args: &JsonObject) -> Result<Value, CtlError> {
+    let limit = get_usize(args, "limit").map(|value| value.clamp(1, 500));
+    let (data, _) = crate::cmd_notify_inbox(limit).await?;
+    Ok(data)
 }
 
 async fn dispatch_creator_notes(args: &JsonObject) -> Result<Value, CtlError> {

@@ -4682,7 +4682,7 @@ fn chat_unread_count(item: &Value) -> i64 {
     0
 }
 
-async fn cmd_notify_inbox(limit: Option<usize>) -> Result<(Value, Value), CtlError> {
+pub(crate) async fn cmd_notify_inbox(limit: Option<usize>) -> Result<(Value, Value), CtlError> {
     let max_items = limit.unwrap_or(20).clamp(1, MAX_ITEMS_LIMIT);
     let mut api = load_api()?;
     let unread = api

@@ -54,7 +54,8 @@ xhsctl asset add a.png --tags 封面             # 素材库（视频自动抽�
 xhsctl creator publish --title "标题" --desc "正文" --topics "露营,装备" --images a.png
 xhsctl creator publish --title "视频" --desc "正文" --video demo.mp4          # 预览 + 检查清单
 xhsctl creator publish --title "标题" --images a.png --asset-ids 1 --yes      # 确认后单次发布（写审计）
-xhsctl creator history --limit 20              # 本地发布历史（含上传产物）
+xhsctl creator history --limit 20              # 本地发布历史（含上传产物与 options）
+xhsctl creator retry <history_id> --yes        # 提交失败时复用已上传 fileIds 重试（单次写操作）
 
 # 互动与私域（只读）
 xhsctl notify mentions --limit 20              # 也支持 likes / connections / unread / inbox

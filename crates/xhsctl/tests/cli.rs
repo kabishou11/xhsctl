@@ -963,3 +963,24 @@ fn invalid_sign_format_is_usage_error() {
         .expect("运行 xhsctl");
     assert_eq!(output.status.code(), Some(2));
 }
+
+#[test]
+fn creator_retry_requires_yes_and_history_record() {
+    let home = temp_home();
+    let (code, json, _) = run(&["--format", "json", "creator", "retry", "1"], &home);
+    assert_eq!(code, 8, "重试发布未确认 → write-blocked");
+    assert_eq!(json["error"]["kind"], "write-blocked");
+    assert!(
+        json["error"]["hint"]
+            .as_str()
+            .unwrap_or("")
+            .contains("--yes")
+    );
+
+    let (code, json, _) = run(
+        &["--format", "json", "creator", "retry", "1", "--yes"],
+        &home,
+    );
+    assert_eq!(code, 5, "不存在的发布历史 → not-found");
+    assert_eq!(json["error"]["kind"], "not-found");
+}

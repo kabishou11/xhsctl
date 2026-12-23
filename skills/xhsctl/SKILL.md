@@ -70,7 +70,7 @@ xhsctl im inbox --limit 20                          # 私信未读会话 + 待�
 | 批量采集 | `collect user <url>`、`collect search "词"`（`--out`、`--limit`、`--with-media`） |
 | 追踪 / 复盘 | `track <url>`、`track --all`、`report --days 7`、`overview`、`export` |
 | 数据库维护 | `db backup --out file`、`db restore file --yes` |
-| 素材 / 发布历史 | `asset add|list|remove`、`creator history`、`creator publish ... [--asset-ids 1,2]` |
+| 素材 / 发布历史 | `asset add|list|remove`、`creator history`、`creator publish ... [--asset-ids 1,2]`、`creator retry <id> --yes`（复用已上传 fileIds 重试提交） |
 | 通知 / 私信 / 直播 | `notify unread|mentions|likes|connections|inbox`、`im chats|history|unread|following|inbox`、`live categories|square|room|listen` |
 | 下载去水印 | `xhsctl download <url> --out dir` |
 | 审计 / 风控 | `xhsctl audit list`、`risk status|verify|clear` |

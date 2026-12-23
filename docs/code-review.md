@@ -22,6 +22,7 @@
 | 文档过期/失实（architecture/comparison/parity 多处矛盾） | 统一更新为 M0–M10 实际状态；新增 `config show` 补齐 `policy.rs` 注释中的命令 | 文档与实现一致 |
 | PC 数据接口（`user_posted`/`otherinfo` 等）可能拒绝 XYS_（406） | 新增 `SignFormat::Xyw` 与 CLI 全局 `--sign-format xyw`：仅白名单路径把 `x-s` 换成 `XYW_`（GET 查询串拼入内容串），其余头与头序不变；`pc_api_mock` 覆盖 | 显式开关，默认行为不变 |
 | 蒲公英 / 千帆客户端未接入令牌桶与日预算 | `PgyClient` / `QfClient` 增加 `RateLimiter` + `BudgetStore`（`with_rate_limit` / `with_budget_store`），CLI/MCP 接线并应用风控减半 | 全接口域限流/预算一致 |
+| 发布提交失败后只能整篇重传 | `UploadMediaResult` 可序列化、`post_note_with_uploads` 跳过上传直接提交；`publish_history` 增加 `options` 列并迁移；`creator retry <id> --yes` 复用 fileIds（图文/视频、审计四态、更新指标库）；mock + CLI 测试 | 失败重试不再重复上传 |
 
 ## 2. 微基准（本机 macOS arm64）
 
@@ -54,6 +55,5 @@
 | `PcSignContext` 每次签名克隆 6 个版本串 | 微基准里占比极小（~10µs 总耗时），暂不优化 |
 | 蒲公英 / 千帆缺少本地 mock 服务端契约测试 | 客户端基址为常量（`PGY_BASE`/`QF_BASE`）；已单测预算/限流接线与 461/471 分类，端到端需真实会话 |
 | `live listen` 依赖会话里的 `RWP_LOGIN_TOKEN` | 无令牌时给出重新扫码登录提示；真实直播间事件尚未实测（等待账号风控恢复） |
-| 发布失败时上传产物的「重试复用」只落库（`publish_history.uploads`） | 暂未提供按历史 fileIds 直接重提的命令，避免绕过发布前检查 |
 | 账号粉丝变化 / Creator 后台统计 | 尚未验证接口可得性，未纳入 `overview`（避免臆造数据） |
 | release.yml 的 musl 交叉构建 | 尚未在真实 tag 上验证（需 `musl-gcc` + BoringSSL cmake） |

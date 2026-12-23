@@ -137,6 +137,8 @@ pub struct PublishRecord {
     pub error: String,
     /// 已上传媒体的 file_ids / video_id（JSON 数组，提交失败时可复用）。
     pub uploads: String,
+    /// 发布选项 JSON（privacy_type / location / post_time）。
+    pub options: String,
 }
 
 /// 新增发布历史的输入。
@@ -162,6 +164,8 @@ pub struct NewPublish<'a> {
     pub error: &'a str,
     /// 已上传媒体 JSON 数组。
     pub uploads: &'a str,
+    /// 发布选项 JSON。
+    pub options: &'a str,
     /// 时间（毫秒）。
     pub ts: i64,
 }
@@ -302,7 +306,8 @@ impl Db {
                 status TEXT NOT NULL DEFAULT 'attempt',
                 note_id TEXT NOT NULL DEFAULT '',
                 error TEXT NOT NULL DEFAULT '',
-                uploads TEXT NOT NULL DEFAULT '[]'
+                uploads TEXT NOT NULL DEFAULT '[]',
+                options TEXT NOT NULL DEFAULT '{}'
             );",
         )
         .map_err(|err| format!("初始化数据库失败: {err}"))?;
@@ -331,6 +336,32 @@ impl Db {
                 [],
             )
             .map_err(|err| format!("升级 audit_log 结构失败: {err}"))?;
+        }
+        // 旧库迁移：publish_history 缺少 options 列时补上。
+        let mut statement = conn
+            .prepare("PRAGMA table_info(publish_history)")
+            .map_err(|err| format!("检查 publish_history 结构失败: {err}"))?;
+        let mut has_options = false;
+        {
+            let mut rows = statement
+                .query([])
+                .map_err(|err| format!("检查 publish_history 结构失败: {err}"))?;
+            while let Some(row) = rows
+                .next()
+                .map_err(|err| format!("检查 publish_history 结构失败: {err}"))?
+            {
+                let name: String = row.get(1).unwrap_or_default();
+                if name == "options" {
+                    has_options = true;
+                }
+            }
+        }
+        if !has_options {
+            conn.execute(
+                "ALTER TABLE publish_history ADD COLUMN options TEXT NOT NULL DEFAULT '{}'",
+                [],
+            )
+            .map_err(|err| format!("升级 publish_history 结构失败: {err}"))?;
         }
         Ok(())
     }
@@ -883,8 +914,8 @@ impl Db {
             .execute(
                 "INSERT INTO publish_history
                    (created_at, updated_at, title, desc, topics, media_kind, media_count,
-                    media_paths, status, note_id, error, uploads)
-                 VALUES (?1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                    media_paths, status, note_id, error, uploads, options)
+                 VALUES (?1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                 params![
                     new.ts,
                     new.title,
@@ -896,7 +927,8 @@ impl Db {
                     new.status,
                     new.note_id,
                     new.error,
-                    new.uploads
+                    new.uploads,
+                    new.options
                 ],
             )
             .map_err(|err| format!("写入 publish_history 失败: {err}"))?;
@@ -940,7 +972,7 @@ impl Db {
             .conn
             .prepare(
                 "SELECT id, created_at, updated_at, title, desc, topics, media_kind,
-                        media_count, media_paths, status, note_id, error, uploads
+                        media_count, media_paths, status, note_id, error, uploads, options
                  FROM publish_history ORDER BY id DESC LIMIT ?1",
             )
             .map_err(|err| format!("查询 publish_history 失败: {err}"))?;
@@ -960,11 +992,53 @@ impl Db {
                     note_id: row.get(10)?,
                     error: row.get(11)?,
                     uploads: row.get(12)?,
+                    options: row.get(13)?,
                 })
             })
             .map_err(|err| format!("查询 publish_history 失败: {err}"))?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(|err| format!("读取 publish_history 失败: {err}"))
+    }
+
+    /// 按 ID 读取发布历史。
+    ///
+    /// # Errors
+    /// SQL 失败。
+    pub fn get_publish(&self, id: i64) -> Result<Option<PublishRecord>, String> {
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT id, created_at, updated_at, title, desc, topics, media_kind,
+                        media_count, media_paths, status, note_id, error, uploads, options
+                 FROM publish_history WHERE id = ?1",
+            )
+            .map_err(|err| format!("查询 publish_history 失败: {err}"))?;
+        let mut rows = statement
+            .query_map(params![id], |row| {
+                Ok(PublishRecord {
+                    id: row.get(0)?,
+                    created_at: row.get(1)?,
+                    updated_at: row.get(2)?,
+                    title: row.get(3)?,
+                    desc: row.get(4)?,
+                    topics: row.get(5)?,
+                    media_kind: row.get(6)?,
+                    media_count: row.get(7)?,
+                    media_paths: row.get(8)?,
+                    status: row.get(9)?,
+                    note_id: row.get(10)?,
+                    error: row.get(11)?,
+                    uploads: row.get(12)?,
+                    options: row.get(13)?,
+                })
+            })
+            .map_err(|err| format!("查询 publish_history 失败: {err}"))?;
+        match rows.next() {
+            Some(row) => row
+                .map(Some)
+                .map_err(|err| format!("读取 publish_history 失败: {err}")),
+            None => Ok(None),
+        }
     }
 
     /// 按标题查最近一条未失败的发布记录（发布前重复检查用）。
@@ -976,7 +1050,7 @@ impl Db {
             .conn
             .prepare(
                 "SELECT id, created_at, updated_at, title, desc, topics, media_kind,
-                        media_count, media_paths, status, note_id, error, uploads
+                        media_count, media_paths, status, note_id, error, uploads, options
                  FROM publish_history
                  WHERE title = ?1 AND status IN ('attempt', 'success')
                  ORDER BY id DESC LIMIT 1",
@@ -998,6 +1072,7 @@ impl Db {
                     note_id: row.get(10)?,
                     error: row.get(11)?,
                     uploads: row.get(12)?,
+                    options: row.get(13)?,
                 })
             })
             .map_err(|err| format!("查询 publish_history 失败: {err}"))?;
@@ -1444,6 +1519,7 @@ mod tests {
                 note_id: "",
                 error: "",
                 uploads: "[]",
+                options: r#"{"privacy_type":0}"#,
                 ts: 100,
             })
             .expect("insert");
@@ -1475,5 +1551,8 @@ mod tests {
         let all = db.list_publish(10).expect("list");
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].updated_at, 300);
+        let by_id = db.get_publish(id).expect("get").expect("some");
+        assert_eq!(by_id.options, r#"{"privacy_type":0}"#);
+        assert!(db.get_publish(999).expect("get").is_none());
     }
 }

@@ -968,19 +968,24 @@ pub struct FileIdsResult {
 }
 
 /// 媒体上传结果（§4.6 `upload_media` 的 `res`）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct UploadMediaResult {
     /// 上传后的 `fileIds` 末段。
     pub file_id: String,
     /// 图片宽（非图片为 0）。
+    #[serde(default)]
     pub width: u32,
     /// 图片高（非图片为 0）。
+    #[serde(default)]
     pub height: u32,
     /// 字节数。
+    #[serde(default)]
     pub file_size: usize,
     /// MIME（按文件头识别，如 `image/png` / `image/jpeg` / `image/webp`）。
+    #[serde(default)]
     pub mime_type: String,
     /// 视频 ID（`X-Ros-Video-Id`，仅视频）。
+    #[serde(default)]
     pub video_id: Option<String>,
 }
 
@@ -1808,6 +1813,69 @@ impl CreatorApi {
             self.build_video_post_body(input, &post_loc).await?
         } else {
             self.build_image_post_body(input, &post_loc).await?
+        };
+        self.submit_post_body(data, input).await
+    }
+
+    /// 复用已上传的媒体结果（`publish_history.uploads`）只执行提交步骤，避免重复上传。
+    ///
+    /// - 图文：`uploads` 为每张图片的 [`UploadMediaResult`]；
+    /// - 视频：`uploads[0]` 为视频（需含 `video_id`）、`uploads[1]` 为封面，`video_metadata` 为抽帧元数据；
+    ///   重试前会再执行转码就绪轮询。
+    ///
+    /// 写操作只发送一次（不自动重发 `code=-1`，符合本项目写操作防护约定）。
+    ///
+    /// # Errors
+    /// 上传结果不完整、转码未就绪、话题/地点查询或响应解析失败。
+    pub async fn post_note_with_uploads(
+        &mut self,
+        input: &PostNoteInput,
+        uploads: &[UploadMediaResult],
+        video_metadata: Option<&Value>,
+    ) -> Result<ApiResult, ApiError> {
+        let is_video = input.media_type.eq_ignore_ascii_case("video");
+        self.last_upload_results = uploads.to_vec();
+        let post_loc = self
+            .prepare_post_location(input.location.as_deref())
+            .await?;
+        let data = if is_video {
+            if uploads.len() < 2 {
+                return Err(ApiError::Api(
+                    "video retry requires uploaded video and cover results".to_owned(),
+                ));
+            }
+            let video_id = uploads[0]
+                .video_id
+                .clone()
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| {
+                    ApiError::Api("uploaded video result missing video_id".to_owned())
+                })?;
+            self.wait_transcode_ready(&video_id).await?;
+            build_post_note_video_data(
+                &input.title,
+                &input.desc,
+                input.post_time.as_deref(),
+                &post_loc,
+                input.privacy_type,
+                &uploads[0],
+                &uploads[1],
+                video_metadata,
+            )
+        } else {
+            if uploads.is_empty() {
+                return Err(ApiError::Api(
+                    "image retry requires uploaded file results".to_owned(),
+                ));
+            }
+            build_post_note_image_data(
+                &input.title,
+                &input.desc,
+                input.post_time.as_deref(),
+                &post_loc,
+                input.privacy_type,
+                uploads,
+            )
         };
         self.submit_post_body(data, input).await
     }

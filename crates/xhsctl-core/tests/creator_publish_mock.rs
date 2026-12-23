@@ -590,3 +590,72 @@ async fn creator_publish_video_flow() {
         "{text}"
     );
 }
+
+#[tokio::test]
+async fn post_note_with_uploads_skips_upload_and_submits() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("绑定端口");
+    let address = listener.local_addr().expect("地址");
+    let api_base = format!("http://{address}");
+    let log = Arc::new(Mutex::new(Vec::new()));
+    tokio::spawn(serve(listener, Arc::clone(&log)));
+
+    let mut api = CreatorApi::new(ready_profile())
+        .expect("客户端")
+        .with_rate_limit(fast_rate_limit());
+    api.endpoints = endpoints(&api_base);
+
+    let uploads = vec![xhsctl_core::api::UploadMediaResult {
+        file_id: "fid-1".to_owned(),
+        width: 200,
+        height: 100,
+        file_size: 1234,
+        mime_type: "image/png".to_owned(),
+        video_id: None,
+    }];
+    let input = PostNoteInput {
+        title: "重试标题".to_owned(),
+        desc: "重试正文".to_owned(),
+        topics: vec!["测试".to_owned()],
+        privacy_type: 0,
+        media_type: "image".to_owned(),
+        ..PostNoteInput::default()
+    };
+    let result = api
+        .post_note_with_uploads(&input, &uploads, None)
+        .await
+        .expect("提交");
+    assert!(result.success);
+    assert_eq!(api.last_upload_results.len(), 1, "保留上传产物供再次重试");
+
+    let requests = log.lock().expect("日志锁").clone();
+    assert!(
+        requests.iter().all(|request| !request
+            .path
+            .contains("/api/media/v1/upload/creator/permit?")),
+        "重试不应重新申请上传许可"
+    );
+    assert!(
+        requests
+            .iter()
+            .all(|request| !request.path.starts_with("/spectrum/")),
+        "重试不应重新上传媒体"
+    );
+    let note = requests
+        .iter()
+        .find(|request| request.path == "/web_api/sns/v2/note")
+        .expect("提交请求");
+    let body = note.body_text();
+    assert!(body.contains(r#""file_id":"spectrum/fid-1""#), "{body}");
+    assert!(body.contains(r#""title":"重试标题""#), "{body}");
+    assert!(
+        body.contains(r#""desc":"重试正文 #测试[话题]# ""#),
+        "{body}"
+    );
+
+    // 空上传结果应被拒绝
+    let error = api
+        .post_note_with_uploads(&input, &[], None)
+        .await
+        .expect_err("缺少上传产物");
+    assert!(error.to_string().contains("image retry requires"));
+}

@@ -18,7 +18,7 @@ use xhsctl_core::api::{
     ApiError, ApiResult, AuthError, CreatorApi, CreatorLoginClient, CreatorLoginError,
     CreatorProfile, CreatorUserInfo, LiveApi, MAX_ITEMS_LIMIT, PcApi, PcAuth, PcAuthInput,
     PcLoginClient, PgyClient, PostNoteInput, PushClient, QfClient, SearchNoteParams, SignFormat,
-    TrendingQueriesParams, no_water_img_url, parse_note_url,
+    TrendingQueriesParams, UploadMediaResult, no_water_img_url, parse_note_url,
 };
 use xhsctl_core::db::{Db, MetricPoint, NewPublish, TrackedNote};
 use xhsctl_core::download::{DownloadLimits, download_media_to_dir_with};
@@ -167,6 +167,14 @@ enum CreatorAction {
         /// 最多返回条数（默认 20，上限 500）
         #[arg(long)]
         limit: Option<usize>,
+    },
+    /// 用已上传的 fileIds 重试提交一条失败的发布记录（写操作：需要 --yes 单次执行）
+    Retry {
+        /// 发布历史 ID（creator history 中的 id）
+        history_id: i64,
+        /// 确认执行写操作（一次性）
+        #[arg(long)]
+        yes: bool,
     },
 }
 
@@ -3569,6 +3577,7 @@ async fn cmd_creator(action: CreatorAction) -> Result<(Value, Value), CtlError> 
                         "note_id": record.note_id,
                         "error": record.error,
                         "uploads": record.uploads,
+                        "options": record.options,
                     })
                 })
                 .collect();
@@ -3578,6 +3587,7 @@ async fn cmd_creator(action: CreatorAction) -> Result<(Value, Value), CtlError> 
                 json!({"count": count, "limit": limit}),
             ))
         }
+        CreatorAction::Retry { history_id, yes } => cmd_creator_retry(history_id, yes).await,
     }
 }
 
@@ -4033,6 +4043,12 @@ pub(crate) async fn cmd_creator_publish(
     let db = Db::open_default().map_err(db_err)?;
     let topics_json = serde_json::to_string(&topics).unwrap_or_else(|_| "[]".to_owned());
     let media_paths_json = serde_json::to_string(&media_paths).unwrap_or_else(|_| "[]".to_owned());
+    let options_json = json!({
+        "privacy_type": privacy,
+        "location": location,
+        "post_time": post_time,
+    })
+    .to_string();
     let history_id = db
         .insert_publish(&NewPublish {
             title,
@@ -4045,6 +4061,7 @@ pub(crate) async fn cmd_creator_publish(
             note_id: "",
             error: "",
             uploads: "[]",
+            options: &options_json,
             ts: now_ms(),
         })
         .map_err(db_err)?;
@@ -4089,34 +4106,7 @@ pub(crate) async fn cmd_creator_publish(
     if result.success {
         db.update_publish(history_id, "success", &note_id, "", &uploads, now_ms())
             .map_err(db_err)?;
-        if !note_id.is_empty() {
-            // 发布成功自动入指标库（后续可用 track <url> 补充 xsec_token 与数据）
-            let creator_name = CreatorSessionStore::default_location()
-                .load()
-                .ok()
-                .flatten()
-                .map(|session| session.user_name)
-                .unwrap_or_default();
-            let ts = now_ms();
-            let _ = db.upsert_note(&TrackedNote {
-                note_id: note_id.clone(),
-                xsec_token: String::new(),
-                title: title.to_owned(),
-                user_id: String::new(),
-                user_name: creator_name,
-                updated_at: ts,
-            });
-            let _ = db.record_metrics(
-                &note_id,
-                &MetricPoint {
-                    ts,
-                    liked: 0,
-                    collected: 0,
-                    comment: 0,
-                    share: 0,
-                },
-            );
-        }
+        record_publish_success_side_effects(&db, title, &note_id);
         for id in &used_asset_ids {
             let _ = db.mark_asset_used(*id, now_ms());
         }
@@ -4134,6 +4124,197 @@ pub(crate) async fn cmd_creator_publish(
             "data": result.data().clone(),
             "history_id": history_id,
             "note_id": note_id,
+        }),
+        json!({}),
+    ))
+}
+
+/// 发布成功后自动入指标库（后续可用 track <url> 补充 xsec_token 与数据）。
+fn record_publish_success_side_effects(db: &Db, title: &str, note_id: &str) {
+    if note_id.is_empty() {
+        return;
+    }
+    let creator_name = CreatorSessionStore::default_location()
+        .load()
+        .ok()
+        .flatten()
+        .map(|session| session.user_name)
+        .unwrap_or_default();
+    let ts = now_ms();
+    let _ = db.upsert_note(&TrackedNote {
+        note_id: note_id.to_owned(),
+        xsec_token: String::new(),
+        title: title.to_owned(),
+        user_id: String::new(),
+        user_name: creator_name,
+        updated_at: ts,
+    });
+    let _ = db.record_metrics(
+        note_id,
+        &MetricPoint {
+            ts,
+            liked: 0,
+            collected: 0,
+            comment: 0,
+            share: 0,
+        },
+    );
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "失败发布重试需要解析历史记录、校验产物、重新提交并更新审计与指标库"
+)]
+async fn cmd_creator_retry(history_id: i64, yes: bool) -> Result<(Value, Value), CtlError> {
+    if !yes {
+        return Err(CtlError::new(
+            ErrorKind::WriteBlocked,
+            "重试发布是写操作：加上 --yes 才会用已上传的 fileIds 重新提交（单次执行并写入审计）",
+        ));
+    }
+    let db = Db::open_default().map_err(db_err)?;
+    let Some(record) = db.get_publish(history_id).map_err(db_err)? else {
+        return Err(CtlError::new(
+            ErrorKind::NotFound,
+            format!("未找到发布历史 #{history_id}"),
+        ));
+    };
+    if record.status == "success" {
+        return Err(CtlError::new(
+            ErrorKind::Usage,
+            format!("发布历史 #{history_id} 已成功，无需重试"),
+        ));
+    }
+    let uploads: Vec<UploadMediaResult> = serde_json::from_str(&record.uploads)
+        .map_err(|err| CtlError::new(ErrorKind::Failure, format!("解析上传产物失败: {err}")))?;
+    if uploads.is_empty() {
+        return Err(CtlError::new(
+            ErrorKind::Failure,
+            "该记录没有可复用的上传产物，请重新运行 creator publish --yes",
+        )
+        .with_hint("重新发布会重新上传媒体"));
+    }
+    let topics: Vec<String> = serde_json::from_str(&record.topics).unwrap_or_default();
+    let media_paths: Vec<String> = serde_json::from_str(&record.media_paths).unwrap_or_default();
+    let options: Value = serde_json::from_str(&record.options).unwrap_or_else(|_| json!({}));
+    let privacy_type = options["privacy_type"].as_i64().unwrap_or(1);
+    let location = options["location"].as_str().map(ToOwned::to_owned);
+    let post_time = options["post_time"].as_str().map(ToOwned::to_owned);
+    let is_video = record.media_kind == "video";
+    let video_metadata = if is_video {
+        let Some(path) = media_paths.first() else {
+            return Err(CtlError::new(
+                ErrorKind::Failure,
+                "视频重试缺少本地视频路径".to_owned(),
+            ));
+        };
+        let bytes = std::fs::read(path).map_err(|err| {
+            CtlError::new(ErrorKind::Failure, format!("读取视频失败 {path}: {err}"))
+        })?;
+        let (_cover, metadata) = xhsctl_core::api::video::extract_video_cover_and_metadata(&bytes)
+            .map_err(|err| {
+                CtlError::new(ErrorKind::Failure, format!("视频解析失败 {path}: {err}"))
+            })?;
+        Some(metadata)
+    } else {
+        None
+    };
+    let audit_args = json!({
+        "history_id": history_id,
+        "title": record.title,
+        "retry": true,
+        "media_kind": record.media_kind,
+        "uploads": uploads.len(),
+    })
+    .to_string();
+    write_audit(
+        "creator_publish_retry",
+        &record.title,
+        &audit_args,
+        "attempt",
+        "starting",
+    )?;
+    let mut api = match load_creator_api() {
+        Ok(api) => api,
+        Err(err) => {
+            let _ = write_audit(
+                "creator_publish_retry",
+                &record.title,
+                &audit_args,
+                "blocked",
+                err.message(),
+            );
+            return Err(err);
+        }
+    };
+    let input = PostNoteInput {
+        title: record.title.clone(),
+        desc: record.desc.clone(),
+        post_time,
+        location,
+        privacy_type,
+        topics,
+        images: Vec::new(),
+        media_type: if is_video {
+            "video".to_owned()
+        } else {
+            "image".to_owned()
+        },
+        video: None,
+    };
+    let result = match api
+        .post_note_with_uploads(&input, &uploads, video_metadata.as_ref())
+        .await
+    {
+        Ok(result) => result,
+        Err(err) => {
+            let detail = err.to_string();
+            let uploads_now = uploads_json(&api.last_upload_results);
+            let _ = db.update_publish(history_id, "failed", "", &detail, &uploads_now, now_ms());
+            let _ = write_audit(
+                "creator_publish_retry",
+                &record.title,
+                &audit_args,
+                "failed",
+                &detail,
+            );
+            return Err(api_err(&err));
+        }
+    };
+    let note_id = extract_note_id(&result.json);
+    let uploads_now = uploads_json(&api.last_upload_results);
+    if result.success {
+        db.update_publish(history_id, "success", &note_id, "", &uploads_now, now_ms())
+            .map_err(db_err)?;
+        record_publish_success_side_effects(&db, &record.title, &note_id);
+    } else {
+        db.update_publish(
+            history_id,
+            "failed",
+            "",
+            &result.msg,
+            &uploads_now,
+            now_ms(),
+        )
+        .map_err(db_err)?;
+    }
+    let state = if result.success { "success" } else { "failed" };
+    write_audit(
+        "creator_publish_retry",
+        &record.title,
+        &audit_args,
+        state,
+        &result.msg,
+    )?;
+    ensure_success(&result)?;
+    Ok((
+        json!({
+            "retried": true,
+            "history_id": history_id,
+            "success": result.success,
+            "msg": result.msg,
+            "note_id": note_id,
+            "data": result.data().clone(),
         }),
         json!({}),
     ))

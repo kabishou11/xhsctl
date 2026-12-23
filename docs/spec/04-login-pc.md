@@ -1,6 +1,7 @@
 # 04 PC 登录链（`apis/xhs_pc_login_apis.py`）
 
 > 上游提交 `7b5a8f3`。来源路径相对参考仓库根目录（`_ref/Spider_XHS/`），行号以该提交为准。
+> 行号前未写文件名的 `:行号` 一律指 `apis/xhs_pc_login_apis.py`。
 > 会话状态对象（`PcDeviceProfile`、`XHSPcAuth`、Cookie 存储语义）见 `03-session-state.md`；签名算法本体不在本文范围。
 > 本文全部内容为静态阅读所得，未执行上游代码，也未向任何接口发请求。服务端的实际响应内容一律视为未确认。
 

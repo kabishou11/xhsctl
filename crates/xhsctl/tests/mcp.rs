@@ -107,7 +107,7 @@ fn stdio_handshake_and_tools() {
     client.send(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
     let list = client.read();
     let tools = list["result"]["tools"].as_array().expect("tools 数组");
-    assert_eq!(tools.len(), 35, "35 个只读工具");
+    assert_eq!(tools.len(), 39, "39 个只读工具");
     let names: Vec<&str> = tools
         .iter()
         .filter_map(|tool| tool["name"].as_str())
@@ -141,6 +141,10 @@ fn stdio_handshake_and_tools() {
         "xhs_list_tracked",
         "xhs_report",
         "xhs_audit_list",
+        "xhs_list_topics",
+        "xhs_list_benchmarks",
+        "xhs_list_assets",
+        "xhs_list_publish_history",
         "xhs_pgy_users",
         "xhs_pgy_user_detail",
         "xhs_qf_users",
@@ -191,6 +195,10 @@ fn stdio_handshake_and_tools() {
         (5, "xhs_doctor"),
         (6, "xhs_risk_status"),
         (7, "xhs_list_tracked"),
+        (9, "xhs_list_topics"),
+        (10, "xhs_list_benchmarks"),
+        (11, "xhs_list_assets"),
+        (12, "xhs_list_publish_history"),
     ] {
         client.send(&json!({
             "jsonrpc": "2.0", "id": id, "method": "tools/call",

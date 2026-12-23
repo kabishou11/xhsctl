@@ -3478,7 +3478,144 @@ fn validate_topic_status(status: &str) -> Result<(), CtlError> {
     }
 }
 
-#[expect(clippy::too_many_lines, reason = "选题 CRUD 分支集中在一处")]
+/// 本地选题列表（CLI `topic list` 与 MCP `xhs_list_topics` 共用）。
+pub(crate) fn topic_list_data(
+    status: Option<&str>,
+    keyword: Option<&str>,
+    limit: Option<usize>,
+) -> Result<(Value, Value), CtlError> {
+    if let Some(status) = status {
+        validate_topic_status(status)?;
+    }
+    let db = Db::open_default().map_err(db_err)?;
+    let limit = limit.unwrap_or(50).clamp(1, MAX_ITEMS_LIMIT);
+    let topics = db.list_topics(status, keyword, limit).map_err(db_err)?;
+    let items: Vec<Value> = topics
+        .iter()
+        .map(|topic| {
+            json!({
+                "id": topic.id,
+                "keyword": topic.keyword,
+                "conclusion": topic.conclusion,
+                "note_id": topic.note_id,
+                "note_title": topic.note_title,
+                "status": topic.status,
+                "plan_date": topic.plan_date,
+                "created_at": topic.created_at,
+                "updated_at": topic.updated_at,
+            })
+        })
+        .collect();
+    let count = items.len();
+    Ok((
+        json!({"items": items}),
+        json!({"count": count, "limit": limit}),
+    ))
+}
+
+/// 本地对标账号列表（CLI `benchmark list` 与 MCP `xhs_list_benchmarks` 共用）。
+pub(crate) fn benchmark_list_data(
+    tag: Option<&str>,
+    limit: Option<usize>,
+) -> Result<(Value, Value), CtlError> {
+    let db = Db::open_default().map_err(db_err)?;
+    let limit = limit.unwrap_or(50).clamp(1, MAX_ITEMS_LIMIT);
+    let rows = db.list_benchmarks(tag, limit).map_err(db_err)?;
+    let items: Vec<Value> = rows
+        .iter()
+        .map(|benchmark| {
+            json!({
+                "user_id": benchmark.user_id,
+                "user_name": benchmark.user_name,
+                "note": benchmark.note,
+                "tags": benchmark.tags,
+                "created_at": benchmark.created_at,
+                "updated_at": benchmark.updated_at,
+            })
+        })
+        .collect();
+    let count = items.len();
+    Ok((
+        json!({"items": items}),
+        json!({"count": count, "limit": limit}),
+    ))
+}
+
+/// 本地素材库列表（CLI `asset list` 与 MCP `xhs_list_assets` 共用）。
+pub(crate) fn asset_list_data(
+    kind: Option<&str>,
+    tag: Option<&str>,
+    limit: Option<usize>,
+) -> Result<(Value, Value), CtlError> {
+    if let Some(kind) = kind
+        && kind != "image"
+        && kind != "video"
+    {
+        return Err(CtlError::new(
+            ErrorKind::Usage,
+            "kind 只能是 image 或 video",
+        ));
+    }
+    let db = Db::open_default().map_err(db_err)?;
+    let limit = limit.unwrap_or(50).clamp(1, MAX_ITEMS_LIMIT);
+    let assets = db.list_assets(kind, tag, limit).map_err(db_err)?;
+    let items: Vec<Value> = assets
+        .iter()
+        .map(|asset| {
+            json!({
+                "id": asset.id,
+                "path": asset.path,
+                "kind": asset.kind,
+                "width": asset.width,
+                "height": asset.height,
+                "bytes": asset.bytes,
+                "tags": asset.tags,
+                "cover_path": asset.cover_path,
+                "created_at": asset.created_at,
+                "last_used_at": asset.last_used_at,
+            })
+        })
+        .collect();
+    let count = items.len();
+    Ok((
+        json!({"items": items}),
+        json!({"count": count, "limit": limit}),
+    ))
+}
+
+/// 本地发布历史列表（CLI `creator history` 与 MCP `xhs_list_publish_history` 共用）。
+pub(crate) fn publish_history_data(limit: Option<usize>) -> Result<(Value, Value), CtlError> {
+    let db = Db::open_default().map_err(db_err)?;
+    let limit = limit.unwrap_or(20).clamp(1, MAX_ITEMS_LIMIT);
+    let records = db.list_publish(limit).map_err(db_err)?;
+    let items: Vec<Value> = records
+        .iter()
+        .map(|record| {
+            json!({
+                "id": record.id,
+                "created_at": record.created_at,
+                "updated_at": record.updated_at,
+                "title": record.title,
+                "desc": record.desc,
+                "topics": record.topics,
+                "media_kind": record.media_kind,
+                "media_count": record.media_count,
+                "media_paths": record.media_paths,
+                "status": record.status,
+                "note_id": record.note_id,
+                "error": record.error,
+                "uploads": record.uploads,
+                "options": record.options,
+            })
+        })
+        .collect();
+    let count = items.len();
+    Ok((
+        json!({"items": items}),
+        json!({"count": count, "limit": limit}),
+    ))
+}
+
 fn cmd_topic(action: &TopicAction) -> Result<(Value, Value), CtlError> {
     let db = Db::open_default().map_err(db_err)?;
     let ts = now_ms();
@@ -3512,36 +3649,7 @@ fn cmd_topic(action: &TopicAction) -> Result<(Value, Value), CtlError> {
             status,
             keyword,
             limit,
-        } => {
-            if let Some(status) = status {
-                validate_topic_status(status)?;
-            }
-            let limit = limit.unwrap_or(50).clamp(1, MAX_ITEMS_LIMIT);
-            let topics = db
-                .list_topics(status.as_deref(), keyword.as_deref(), limit)
-                .map_err(db_err)?;
-            let items: Vec<Value> = topics
-                .iter()
-                .map(|topic| {
-                    json!({
-                        "id": topic.id,
-                        "keyword": topic.keyword,
-                        "conclusion": topic.conclusion,
-                        "note_id": topic.note_id,
-                        "note_title": topic.note_title,
-                        "status": topic.status,
-                        "plan_date": topic.plan_date,
-                        "created_at": topic.created_at,
-                        "updated_at": topic.updated_at,
-                    })
-                })
-                .collect();
-            let count = items.len();
-            Ok((
-                json!({"items": items}),
-                json!({"count": count, "limit": limit}),
-            ))
-        }
+        } => topic_list_data(status.as_deref(), keyword.as_deref(), *limit),
         TopicAction::Update {
             id,
             status,
@@ -3619,28 +3727,7 @@ fn cmd_benchmark(action: &BenchmarkAction) -> Result<(Value, Value), CtlError> {
                 .map_err(db_err)?;
             Ok((json!({"saved": true, "user_id": user_id}), json!({})))
         }
-        BenchmarkAction::List { tag, limit } => {
-            let limit = limit.unwrap_or(50).clamp(1, MAX_ITEMS_LIMIT);
-            let rows = db.list_benchmarks(tag.as_deref(), limit).map_err(db_err)?;
-            let items: Vec<Value> = rows
-                .iter()
-                .map(|benchmark| {
-                    json!({
-                        "user_id": benchmark.user_id,
-                        "user_name": benchmark.user_name,
-                        "note": benchmark.note,
-                        "tags": benchmark.tags,
-                        "created_at": benchmark.created_at,
-                        "updated_at": benchmark.updated_at,
-                    })
-                })
-                .collect();
-            let count = items.len();
-            Ok((
-                json!({"items": items}),
-                json!({"count": count, "limit": limit}),
-            ))
-        }
+        BenchmarkAction::List { tag, limit } => benchmark_list_data(tag.as_deref(), *limit),
         BenchmarkAction::Remove { user_id } => {
             let deleted = db.delete_benchmark(user_id).map_err(db_err)?;
             if !deleted {
@@ -4525,7 +4612,6 @@ fn creator_login_err(err: &CreatorLoginError) -> CtlError {
     }
 }
 
-#[expect(clippy::too_many_lines, reason = "Creator 子命令分发集中在一处")]
 async fn cmd_creator(action: CreatorAction) -> Result<(Value, Value), CtlError> {
     match action {
         CreatorAction::Login { phone, code, zone } => match phone.as_deref() {
@@ -4610,37 +4696,7 @@ async fn cmd_creator(action: CreatorAction) -> Result<(Value, Value), CtlError> 
             )
             .await
         }
-        CreatorAction::History { limit } => {
-            let db = Db::open_default().map_err(db_err)?;
-            let limit = limit.unwrap_or(20).clamp(1, MAX_ITEMS_LIMIT);
-            let records = db.list_publish(limit).map_err(db_err)?;
-            let items: Vec<Value> = records
-                .iter()
-                .map(|record| {
-                    json!({
-                        "id": record.id,
-                        "created_at": record.created_at,
-                        "updated_at": record.updated_at,
-                        "title": record.title,
-                        "desc": record.desc,
-                        "topics": record.topics,
-                        "media_kind": record.media_kind,
-                        "media_count": record.media_count,
-                        "media_paths": record.media_paths,
-                        "status": record.status,
-                        "note_id": record.note_id,
-                        "error": record.error,
-                        "uploads": record.uploads,
-                        "options": record.options,
-                    })
-                })
-                .collect();
-            let count = items.len();
-            Ok((
-                json!({"items": items}),
-                json!({"count": count, "limit": limit}),
-            ))
-        }
+        CreatorAction::History { limit } => publish_history_data(limit),
         CreatorAction::Retry { history_id, yes } => cmd_creator_retry(history_id, yes).await,
     }
 }
@@ -5554,41 +5610,7 @@ fn cmd_asset(action: &AssetAction) -> Result<(Value, Value), CtlError> {
             ))
         }
         AssetAction::List { kind, tag, limit } => {
-            if let Some(kind) = kind
-                && kind != "image"
-                && kind != "video"
-            {
-                return Err(CtlError::new(
-                    ErrorKind::Usage,
-                    "kind 只能是 image 或 video",
-                ));
-            }
-            let limit = limit.unwrap_or(50).clamp(1, MAX_ITEMS_LIMIT);
-            let assets = db
-                .list_assets(kind.as_deref(), tag.as_deref(), limit)
-                .map_err(db_err)?;
-            let items: Vec<Value> = assets
-                .iter()
-                .map(|asset| {
-                    json!({
-                        "id": asset.id,
-                        "path": asset.path,
-                        "kind": asset.kind,
-                        "width": asset.width,
-                        "height": asset.height,
-                        "bytes": asset.bytes,
-                        "tags": asset.tags,
-                        "cover_path": asset.cover_path,
-                        "created_at": asset.created_at,
-                        "last_used_at": asset.last_used_at,
-                    })
-                })
-                .collect();
-            let count = items.len();
-            Ok((
-                json!({"items": items}),
-                json!({"count": count, "limit": limit}),
-            ))
+            asset_list_data(kind.as_deref(), tag.as_deref(), *limit)
         }
         AssetAction::Remove { id } => {
             let deleted = db.delete_asset(*id).map_err(db_err)?;

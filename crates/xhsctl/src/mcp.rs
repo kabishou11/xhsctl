@@ -1,4 +1,4 @@
-//! MCP 服务：把核心只读能力暴露为 35 个 `xhs_*` 工具（stdio / Streamable HTTP）。
+//! MCP 服务：把核心只读能力暴露为 39 个 `xhs_*` 工具（stdio / Streamable HTTP）。
 //!
 //! 每个返回列表的工具支持 `limit` / `fields` / `summary` 以控制上下文体积：
 //! `limit` 前置到抓取阶段（并在超出时给出 `truncated`），`fields` 支持点路径投影
@@ -367,6 +367,51 @@ fn tools() -> Vec<Tool> {
             ),
         ),
         read_only_tool(
+            "xhs_list_topics",
+            "本地选题库 / 内容日历（按状态或关键词过滤，不联网）",
+            schema(
+                json!({
+                    "status": {"type": "string", "description": "idea | planned | drafted | published | dropped"},
+                    "keyword": {"type": "string", "description": "关键词子串"},
+                    "limit": {"type": "integer", "description": "最多条数，默认 50"}
+                }),
+                &[],
+            ),
+        ),
+        read_only_tool(
+            "xhs_list_benchmarks",
+            "本地对标账号清单（不联网）",
+            schema(
+                json!({
+                    "tag": {"type": "string", "description": "按标签子串过滤"},
+                    "limit": {"type": "integer", "description": "最多条数，默认 50"}
+                }),
+                &[],
+            ),
+        ),
+        read_only_tool(
+            "xhs_list_assets",
+            "本地素材库清单（图片/视频、尺寸、标签、视频封面缓存，不联网）",
+            schema(
+                json!({
+                    "kind": {"type": "string", "description": "image | video"},
+                    "tag": {"type": "string", "description": "按标签子串过滤"},
+                    "limit": {"type": "integer", "description": "最多条数，默认 50"}
+                }),
+                &[],
+            ),
+        ),
+        read_only_tool(
+            "xhs_list_publish_history",
+            "本地发布历史（状态、note_id、上传产物与 options，不联网）",
+            schema(
+                json!({
+                    "limit": {"type": "integer", "description": "最多条数，默认 20"}
+                }),
+                &[],
+            ),
+        ),
+        read_only_tool(
             "xhs_pgy_users",
             "蒲公英博主列表（只读，需要已登录会话）",
             schema(
@@ -686,6 +731,10 @@ async fn dispatch(name: &str, args: &JsonObject) -> Result<Value, CtlError> {
         "xhs_list_tracked" => dispatch_list_tracked(args),
         "xhs_report" => dispatch_report(args),
         "xhs_audit_list" => dispatch_audit_list(args),
+        "xhs_list_topics" => dispatch_list_topics(args),
+        "xhs_list_benchmarks" => dispatch_list_benchmarks(args),
+        "xhs_list_assets" => dispatch_list_assets(args),
+        "xhs_list_publish_history" => dispatch_list_publish_history(args),
         "xhs_pgy_users" => dispatch_pgy_users(args).await,
         "xhs_pgy_user_detail" => dispatch_pgy_user_detail(args).await,
         "xhs_qf_users" => dispatch_qf_users(args).await,
@@ -1111,6 +1160,35 @@ fn dispatch_audit_list(args: &JsonObject) -> Result<Value, CtlError> {
         get_str(args, "action").as_deref(),
         get_i64(args, "days").unwrap_or(30),
     )?;
+    Ok(apply_controls(data, args))
+}
+
+fn dispatch_list_topics(args: &JsonObject) -> Result<Value, CtlError> {
+    let (data, _) = crate::topic_list_data(
+        get_str(args, "status").as_deref(),
+        get_str(args, "keyword").as_deref(),
+        get_usize(args, "limit"),
+    )?;
+    Ok(apply_controls(data, args))
+}
+
+fn dispatch_list_benchmarks(args: &JsonObject) -> Result<Value, CtlError> {
+    let (data, _) =
+        crate::benchmark_list_data(get_str(args, "tag").as_deref(), get_usize(args, "limit"))?;
+    Ok(apply_controls(data, args))
+}
+
+fn dispatch_list_assets(args: &JsonObject) -> Result<Value, CtlError> {
+    let (data, _) = crate::asset_list_data(
+        get_str(args, "kind").as_deref(),
+        get_str(args, "tag").as_deref(),
+        get_usize(args, "limit"),
+    )?;
+    Ok(apply_controls(data, args))
+}
+
+fn dispatch_list_publish_history(args: &JsonObject) -> Result<Value, CtlError> {
+    let (data, _) = crate::publish_history_data(get_usize(args, "limit"))?;
     Ok(apply_controls(data, args))
 }
 

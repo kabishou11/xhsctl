@@ -137,6 +137,21 @@ fn track_requires_login() {
     assert_eq!(json["error"]["kind"], "not-logged-in");
 }
 
+fn run_raw_env(args: &[&str], home: &str, extra_env: &[(&str, &str)]) -> (i32, String, String) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_xhsctl"));
+    command.args(args).env("XHSCTL_HOME", home);
+    for (key, value) in extra_env {
+        command.env(key, value);
+    }
+    let output = command.output().expect("运行 xhsctl");
+    let code = output.status.code().unwrap_or(-1);
+    (
+        code,
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
 fn run_env(args: &[&str], home: &str, extra_env: &[(&str, &str)]) -> (i32, Value, String) {
     let mut command = Command::new(env!("CARGO_BIN_EXE_xhsctl"));
     command.args(args).env("XHSCTL_HOME", home);
@@ -667,6 +682,14 @@ fn topic_library_crud_and_search() {
     );
     assert_eq!(json["data"]["items"][0]["status"], "drafted");
     assert_eq!(json["data"]["items"][0]["conclusion"], "改成测评角度");
+    let (code, table, _) = run_raw_env(
+        &["--format", "table", "topic", "list", "--keyword", "探店"],
+        &home,
+        &[],
+    );
+    assert_eq!(code, 0);
+    assert!(table.contains("咖啡探店"), "{table}");
+    assert!(table.contains("drafted"), "{table}");
 
     // 删除 + 删除不存在 → not-found(5)
     let (code, json, _) = run(
@@ -1100,6 +1123,20 @@ fn mock_endpoints_end_to_end_flow() {
     let html = std::fs::read_to_string(&html_path).expect("HTML 报告");
     assert!(html.contains("xhsctl 复盘报告 · 近 7 天"));
     assert!(html.contains("咖啡探店指南"));
+    // 终端表格输出可读
+    let (code, table, _) =
+        run_raw_env(&["--format", "table", "report", "--days", "7"], &home, &env);
+    assert_eq!(code, 0);
+    assert!(table.contains("近 7 天"), "{table}");
+    assert!(table.contains("咖啡探店指南"), "{table}");
+    let (code, table, _) = run_raw_env(
+        &["--format", "table", "overview", "--days", "7", "--offline"],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 0);
+    assert!(table.contains("追踪"), "{table}");
+    assert!(table.contains("运维:"), "{table}");
     // 不带 xsec_token 的链接复用本地已追踪笔记缓存的 token
     let (code, json, _) = run_env(
         &[
@@ -1134,6 +1171,34 @@ fn mock_endpoints_end_to_end_flow() {
     let (code, json, _) = run_env(&["--format", "json", "notify", "mentions"], &home, &env);
     assert_eq!(code, 0, "{json}");
     assert_eq!(json["meta"]["count"], 1);
+
+    // 7.5) collect note（短序号）→ 目录 + info.json + detail.txt + CSV
+    let collect_out = format!("{home}/collect-note");
+    let (code, json, _) = run_env(
+        &[
+            "--format",
+            "json",
+            "collect",
+            "note",
+            "1",
+            "--out",
+            &collect_out,
+        ],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["kind"], "note");
+    let items = json["data"]["items"].as_array().expect("items");
+    assert_eq!(items.len(), 1);
+    let note_dir = items[0]["dir"].as_str().expect("dir");
+    assert!(std::path::Path::new(note_dir).join("info.json").exists());
+    assert!(std::path::Path::new(note_dir).join("detail.txt").exists());
+    assert!(
+        std::path::Path::new(&collect_out)
+            .join("notes.csv")
+            .exists()
+    );
 
     // 8) research --save → 选题库
     let (code, json, _) = run_env(

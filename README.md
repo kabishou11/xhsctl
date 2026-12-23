@@ -43,13 +43,14 @@ xhsctl qf users --choice -1 --limit 20         # 千帆只读（categories/users
 xhsctl topic add "露营装备" --conclusion "中位点赞 300" --plan-date 2026-12-31
 xhsctl benchmark add https://www.xiaohongshu.com/user/profile/<user_id> --name "对标A" --tags 户外
 xhsctl collect search "露营装备" --limit 10 --out ./collect   # 目录 + info.json + detail.txt + CSV
+xhsctl collect note 1 --out ./archive --with-media             # 单篇笔记归档（支持短序号/链接/note_id）
 
 # 数据追踪与复盘
 xhsctl track "https://www.xiaohongshu.com/explore/<note_id>?xsec_token=..."  # 需要分享链接里的 xsec_token
 xhsctl track --all                             # 复用库内 xsec_token 批量刷新（遇 461 立即停止）
 xhsctl report --days 7                         # 速率 / 每日分桶 / 拐点 / 同账号排名
 xhsctl report --days 7 --html report.html      # 额外输出自包含 HTML 复盘报告（内嵌条图，无外网依赖）
-xhsctl overview --days 7                       # 本地表现 + 通知计数（--offline 纯本地）
+xhsctl overview --days 7                       # 本地表现 + 运维状态（风控/预算/发布失败/选题）+ 在线账号与通知；--offline 纯本地
 xhsctl export --out notes.csv                  # 默认快照；--series 时间序列；--json 写 JSON
 xhsctl db backup --out backup.db               # db restore backup.db --yes（先自动备份当前库）
 
@@ -85,7 +86,7 @@ xhsctl mcp install --client auto             # 写入本机已安装 Agent 的�
 xhsctl skill install                         # 安装 SKILL.md 到 ~/.agents/skills/xhsctl/
 ```
 
-所有命令支持 `--format auto|json|table`：终端出表格摘要，管道出 JSON 信封。
+所有命令支持 `--format auto|json|table`：终端出可读表格（report/overview/topic/benchmark/asset/audit/历史等按类型渲染），管道出 JSON 信封。
 
 ### 退出码
 

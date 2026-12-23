@@ -616,6 +616,17 @@ enum QfAction {
 /// 批量采集导出子命令（按 `昵称_user_id/标题_note_id` 建目录 + info.json + detail.txt + CSV）。
 #[derive(Subcommand)]
 enum CollectAction {
+    /// 采集单条笔记（链接 / note_id / 短序号）
+    Note {
+        /// 笔记链接 / note_id / 短序号
+        note: String,
+        /// 输出根目录
+        #[arg(long, default_value = "xhsctl-collect")]
+        out: String,
+        /// 同时下载图片 / 视频到 media/ 目录
+        #[arg(long)]
+        with_media: bool,
+    },
     /// 采集用户主页的全部笔记
     User {
         /// 用户主页链接
@@ -1020,9 +1031,155 @@ fn print_envelope(ok: bool, data: &Value, error: Option<&Value>, meta: &Value) {
     );
 }
 
+#[expect(clippy::too_many_lines, reason = "终端表格按数据形状分支渲染")]
 fn print_table(data: &Value, meta: &Value) {
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
+    // 复盘报告（report）：notes 数组 + summary
+    if let Some(notes) = data.get("notes").and_then(Value::as_array) {
+        let summary = data.get("summary").cloned().unwrap_or(Value::Null);
+        let _ = writeln!(
+            out,
+            "近 {} 天 · 笔记 {} / 追踪 {} · 最新互动 {} · 增量 {} · 陈旧 {}",
+            data.get("days").and_then(Value::as_i64).unwrap_or(0),
+            summary.get("notes").and_then(Value::as_i64).unwrap_or(0),
+            summary
+                .get("tracked_total")
+                .and_then(Value::as_i64)
+                .unwrap_or(0),
+            summary
+                .get("engagement_total_latest")
+                .and_then(Value::as_i64)
+                .unwrap_or(0),
+            summary
+                .get("engagement_delta")
+                .and_then(Value::as_i64)
+                .unwrap_or(0),
+            summary.get("stale").and_then(Value::as_i64).unwrap_or(0),
+        );
+        if let Some(html_out) = data.get("html_out").and_then(Value::as_str) {
+            let _ = writeln!(out, "HTML 报告: {html_out}");
+        }
+        let _ = writeln!(
+            out,
+            "{:<4} {:<36} {:>10} {:>8} {:>10} 陈旧",
+            "#", "标题", "最新互动", "增量", "增量/小时"
+        );
+        for note in notes {
+            let title: String = note
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("-")
+                .chars()
+                .take(34)
+                .collect();
+            let latest = note
+                .pointer("/latest/engagement_total")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            let delta = note
+                .pointer("/delta/engagement")
+                .and_then(Value::as_i64)
+                .map_or_else(|| "-".to_owned(), |value| format!("{value:+}"));
+            let rate = note
+                .pointer("/rates/engagement_per_hour")
+                .and_then(Value::as_f64)
+                .map_or_else(|| "-".to_owned(), |value| format!("{value:.2}"));
+            let stale = if note.get("stale").and_then(Value::as_bool).unwrap_or(false) {
+                "陈旧"
+            } else {
+                ""
+            };
+            let rank = note.get("rank").and_then(Value::as_i64).unwrap_or(0);
+            let _ = writeln!(
+                out,
+                "{rank:<4} {title:<36} {latest:>10} {delta:>8} {rate:>10} {stale}"
+            );
+        }
+        return;
+    }
+    // 运营总览（overview）：notes 对象 + ops
+    if let (Some(notes), Some(ops)) = (
+        data.get("notes").and_then(Value::as_object),
+        data.get("ops").and_then(Value::as_object),
+    ) {
+        let _ = writeln!(
+            out,
+            "近 {} 天 · 追踪 {} 篇 · 最新互动 {} · 增量 {}",
+            data.get("days").and_then(Value::as_i64).unwrap_or(0),
+            notes
+                .get("tracked_total")
+                .and_then(Value::as_i64)
+                .unwrap_or(0),
+            notes
+                .get("engagement_total_latest")
+                .and_then(Value::as_i64)
+                .unwrap_or(0),
+            notes
+                .get("engagement_delta")
+                .and_then(Value::as_i64)
+                .unwrap_or(0),
+        );
+        let _ = writeln!(
+            out,
+            "运维: 风控={} 预算已用/剩余={}/{} 发布失败={} 对标账号={}",
+            ops.get("risk_status").and_then(Value::as_i64).map_or_else(
+                || if ops.get("risk_active").and_then(Value::as_bool) == Some(true) {
+                    "暂停".to_owned()
+                } else {
+                    "正常".to_owned()
+                },
+                |status| format!("暂停({status})"),
+            ),
+            ops.get("budget_used_today")
+                .and_then(Value::as_i64)
+                .unwrap_or(0),
+            ops.get("budget_remaining_today")
+                .and_then(Value::as_i64)
+                .unwrap_or(0),
+            ops.get("publish_failed")
+                .and_then(Value::as_i64)
+                .unwrap_or(0),
+            ops.get("benchmarks").and_then(Value::as_i64).unwrap_or(0),
+        );
+        if let Some(account) = data.get("account").and_then(Value::as_object) {
+            let _ = writeln!(
+                out,
+                "账号: {} ({})",
+                account
+                    .get("nickname")
+                    .and_then(Value::as_str)
+                    .unwrap_or("-"),
+                account
+                    .get("user_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("-")
+            );
+        }
+        if let Some(top) = notes.get("top").and_then(Value::as_array) {
+            for note in top {
+                let _ = writeln!(
+                    out,
+                    "  Top: {}\t{}",
+                    note.get("title").and_then(Value::as_str).unwrap_or("-"),
+                    note.pointer("/latest/engagement_total")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0)
+                );
+            }
+        }
+        if let Some(notifications) = data.get("notifications").filter(|value| !value.is_null()) {
+            let _ = writeln!(
+                out,
+                "通知: {}",
+                serde_json::to_string(notifications).unwrap_or_default()
+            );
+        }
+        if let Some(reason) = data.get("notifications_skipped").and_then(Value::as_str) {
+            let _ = writeln!(out, "通知（跳过）: {reason}");
+        }
+        return;
+    }
     if let Some(items) = data.get("items").and_then(Value::as_array) {
         let _ = writeln!(out, "共 {} 条", items.len());
         for item in items {
@@ -1048,10 +1205,71 @@ fn print_table(data: &Value, meta: &Value) {
 }
 
 fn compact_item(item: &Value) -> String {
+    let text = |key: &str| -> String {
+        item.get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    // 审计日志
+    if item.get("action").is_some() && item.get("state").is_some() {
+        return format!(
+            "#{}\t{}\t{}\t{}\t{}",
+            item["id"],
+            text("action"),
+            text("state"),
+            text("target"),
+            text("detail")
+        );
+    }
+    // 选题库
+    if item.get("keyword").is_some() && item.get("status").is_some() {
+        return format!(
+            "#{}\t{}\t{}\t{}\t{}",
+            item["id"],
+            text("keyword"),
+            text("status"),
+            text("plan_date"),
+            text("conclusion")
+        );
+    }
+    // 对标账号
+    if item.get("user_id").is_some() && item.get("tags").is_some() {
+        return format!(
+            "{}\t{}\t{}\t{}",
+            text("user_id"),
+            text("user_name"),
+            text("tags"),
+            text("note")
+        );
+    }
+    // 素材库
+    if item.get("path").is_some() && item.get("kind").is_some() {
+        return format!(
+            "#{}\t{}\t{}x{}\t{}\t{}",
+            item["id"],
+            text("kind"),
+            item["width"],
+            item["height"],
+            item["bytes"],
+            text("path")
+        );
+    }
+    // 发布历史
+    if item.get("media_kind").is_some() && item.get("status").is_some() {
+        return format!(
+            "#{}\t{}\t{}\t{}\t{}",
+            item["id"],
+            text("status"),
+            text("media_kind"),
+            text("title"),
+            text("note_id")
+        );
+    }
     let pick = |keys: &[&str]| -> Option<String> {
         for key in keys {
-            if let Some(text) = item.get(*key).and_then(Value::as_str) {
-                return Some(text.to_owned());
+            if let Some(value) = item.get(*key).and_then(Value::as_str) {
+                return Some(value.to_owned());
             }
         }
         None
@@ -2634,6 +2852,10 @@ fn cmd_export(out: &str, series: bool, json_format: bool) -> Result<(Value, Valu
     Ok((json!({"out": out, "rows": count}), json!({"count": count})))
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "运营总览聚合本地指标、运维状态与在线账号/通知"
+)]
 async fn cmd_overview(days: i64, offline: bool) -> Result<(Value, Value), CtlError> {
     let db = Db::open_default().map_err(db_err)?;
     let now = now_ms();
@@ -2664,20 +2886,75 @@ async fn cmd_overview(days: i64, offline: bool) -> Result<(Value, Value), CtlErr
             .cmp(&a["latest"]["engagement_total"].as_i64().unwrap_or(0))
     });
     top.truncate(5);
+    let budget_store = BudgetStore::default_location();
+    let today = xhsctl_core::policy::unix_day_from_ms(now);
+    let budget_used = budget_store
+        .load()
+        .ok()
+        .flatten()
+        .filter(|state| state.day == today)
+        .map_or(0, |state| state.used);
+    let risk = RiskStore::default_location()
+        .load()
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let publish_records = db.list_publish(50).map_err(db_err)?;
+    let failed_publishes = publish_records
+        .iter()
+        .filter(|record| record.status == "failed")
+        .count();
+    let last_publish = publish_records.first().map(|record| {
+        json!({
+            "id": record.id,
+            "title": record.title,
+            "status": record.status,
+            "note_id": record.note_id,
+        })
+    });
+    let topics = db.list_topics(None, None, 500).map_err(db_err)?;
+    let mut topic_counts = serde_json::Map::new();
+    for status in ["idea", "planned", "drafted", "published", "dropped"] {
+        let count = topics.iter().filter(|topic| topic.status == status).count();
+        topic_counts.insert(status.to_owned(), json!(count));
+    }
+    let benchmarks = db.list_benchmarks(None, 500).map_err(db_err)?.len();
+    let mut account = Value::Null;
+    let mut account_skipped: Option<String> = None;
     let mut notifications = Value::Null;
     let mut notifications_skipped: Option<String> = None;
     if !offline {
         match load_api() {
-            Ok(mut api) => match api.get_unread_message().await {
-                Ok(result) if result.success => notifications = result.data().clone(),
-                Ok(result) => {
-                    notifications_skipped = Some(format!("通知接口返回失败: {}", result.msg));
+            Ok(mut api) => {
+                let mut stop = false;
+                match api.get_unread_message().await {
+                    Ok(result) if result.success => notifications = result.data().clone(),
+                    Ok(result) => {
+                        notifications_skipped = Some(format!("通知接口返回失败: {}", result.msg));
+                    }
+                    Err(err) => {
+                        let ctl = api_err(&err);
+                        stop = ctl.kind() == ErrorKind::RiskVerify
+                            || matches!(
+                                err,
+                                ApiError::RiskVerify { .. } | ApiError::RateLimited(_)
+                            );
+                        notifications_skipped = Some(ctl.message().to_owned());
+                    }
                 }
-                Err(err) => {
-                    let ctl = api_err(&err);
-                    notifications_skipped = Some(ctl.message().to_owned());
+                if !stop {
+                    match api.get_user_me().await {
+                        Ok(result) if result.success => account = result.data().clone(),
+                        Ok(result) => {
+                            account_skipped = Some(format!("user/me 返回失败: {}", result.msg));
+                        }
+                        Err(err) => {
+                            let ctl = api_err(&err);
+                            account_skipped = Some(ctl.message().to_owned());
+                        }
+                    }
                 }
-            },
+            }
             Err(err) => notifications_skipped = Some(err.message().to_owned()),
         }
     }
@@ -2693,6 +2970,19 @@ async fn cmd_overview(days: i64, offline: bool) -> Result<(Value, Value), CtlErr
                 "engagement_delta": total_delta,
                 "top": top,
             },
+            "ops": {
+                "risk_active": risk.active(),
+                "risk_status": risk.status,
+                "risk_rate_halved": risk.rate_halved,
+                "budget_used_today": budget_used,
+                "budget_remaining_today": xhsctl_core::policy::DEFAULT_DAILY_BUDGET.saturating_sub(budget_used),
+                "publish_failed": failed_publishes,
+                "last_publish": last_publish,
+                "topics": topic_counts,
+                "benchmarks": benchmarks,
+            },
+            "account": account,
+            "account_skipped": account_skipped,
             "notifications": notifications,
             "notifications_skipped": notifications_skipped,
         }),
@@ -3190,6 +3480,11 @@ async fn cmd_qf(action: QfAction) -> Result<(Value, Value), CtlError> {
 
 async fn cmd_collect(action: CollectAction) -> Result<(Value, Value), CtlError> {
     match action {
+        CollectAction::Note {
+            note,
+            out,
+            with_media,
+        } => collect_note(&note, &out, with_media).await,
         CollectAction::User {
             url,
             out,
@@ -3211,6 +3506,25 @@ async fn cmd_collect(action: CollectAction) -> Result<(Value, Value), CtlError> 
             with_media,
         } => collect_search(&keyword, &out, limit.clamp(1, MAX_ITEMS_LIMIT), with_media).await,
     }
+}
+
+async fn collect_note(note: &str, out: &str, with_media: bool) -> Result<(Value, Value), CtlError> {
+    let (note_id, token, _source) = resolve_note_ref(note, None)?;
+    let item = json!({"id": note_id, "xsec_token": token});
+    let mut api = load_api()?;
+    let root = Path::new(out);
+    let (rows, csv_path) =
+        collect_items(&mut api, &[item], root, with_media, "notes.csv", None).await?;
+    let count = rows.len();
+    Ok((
+        json!({
+            "kind": "note",
+            "out": root.display().to_string(),
+            "csv": csv_path.display().to_string(),
+            "items": rows,
+        }),
+        json!({"count": count}),
+    ))
 }
 
 async fn collect_user(

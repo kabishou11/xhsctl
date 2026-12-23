@@ -68,8 +68,8 @@ xhsctl im inbox --limit 20                          # 私信未读会话 + 待�
 | 发现 | `discover trending` / `channels` / `board <user_id>` / `dqa <source>` / `suggest "关键词"` |
 | 选题与对标 | `research "词" --save`、`topic add|list|update|remove`、`benchmark add|list|remove` |
 | 蒲公英 / 千帆（只读） | `pgy categories|users|user|fans|fans-history|notes|self-info`、`qf categories|users|user|cooperation|shop|item|fans` |
-| 批量采集 | `collect user <url>`、`collect search "词"`（`--out`、`--limit`、`--with-media`） |
-| 追踪 / 复盘 | `track <url>`、`track --all`、`report --days 7`、`overview`、`export` |
+| 批量采集 | `collect note <引用>`（单篇归档）、`collect user <url>`、`collect search "词"`（`--out`、`--limit`、`--with-media`） |
+| 追踪 / 复盘 | `track <url>`、`track --all`、`report --days 7 [--html file]`、`overview [--offline]`（本地表现 + 运维状态 + 在线账号/通知）、`export` |
 | 数据库维护 | `db backup --out file`、`db restore file --yes` |
 | 素材 / 发布历史 | `asset add|list|remove`、`creator history`、`creator publish ... [--asset-ids 1,2]`、`creator retry <id> --yes`（复用已上传 fileIds 重试提交） |
 | 通知 / 私信 / 直播 | `notify unread|mentions|likes|connections|inbox`、`im chats|history|unread|following|inbox`、`live categories|square|room|listen` |

@@ -73,7 +73,7 @@ API 层      apis/*.py                （每个方法 = 组装 + 发请求 + 解
 | `xhs_utils/xhs_util.py` | 4 / 171 | 旧导入路径兼容：`from xhs_utils.xhs_pc.params import *` |
 | `xhs_utils/xhs_auth.py` | 151 / 4453 | `XHSUnifiedAuth`：一次 PC 登录，`pc` / `creator` 两个视图，`creator` 懒初始化 |
 | `xhs_utils/xhs_creator_util.py` | 307 / 11654 | Creator 发布业务数据辅助（上传头、图文/视频 body、地点/许可参数）；**唯一使用 PyExecJS 的模块**；加载 Creator RAP 指纹模板 |
-| `xhs_utils/xhs_pugongying_util.py` | 149 / 5409 | 蒲公英请求头模板（Edge 122 UA）与 `generate_xs` 签名调用、搜索 body |
+| `xhs_utils/xhs_pugongying_util.py` | 149 / 5409 | 蒲公英请求头模板（签名请求用 Edge 122 UA，`user/info` 用 Chrome 152 UA）与 `generate_xs` 签名调用、搜索 body |
 | `xhs_utils/xhs_qianfan_util.py` | 75 / 3326 | 千帆请求头模板与列表 body |
 
 ### 2.4 `xhs_utils/xhs_core/`（PC/Creator 共用）
@@ -91,7 +91,7 @@ API 层      apis/*.py                （每个方法 = 组装 + 发请求 + 解
 | `js/sign.js` | 225 / 9722 | X-s / X-t / X-S-Common 签名入口（调用 mns.js、xs_common.js）；CLI 见 `11-js-runtime.md` |
 | `js/mns.js` | 340 / 12634 | mnsv2 三档位（0101/0201/0301）纯算法；启动时读取两份密钥流 JSON |
 | `js/xs_common.js` | 79 / 3160 | X-S-Common 纯算 |
-| `js/b1.js` | 210 / 7298 | b1 生成/解码（RC4 + 自定义 Base64） |
+| `js/b1.js` | 210 / 8009 | b1 生成/解码（RC4 + 自定义 Base64） |
 | `js/websectiga_cli.js` | 220 / 7298 | 在 `vm` 沙箱里执行服务端下发的 scripting 程序，取 `seccallback` 回调值作 `websectiga` |
 | `js/websectiga_env.js` | 512 / 19664 | 上者用的「环境补齐引擎」（函数/对象伪装工具、原型工厂、Proxy） |
 | `js/mns_keystreams.json` | 0 行 / 2753 | 0201/0301 密钥流 —— 见 `12-data-files.md` |

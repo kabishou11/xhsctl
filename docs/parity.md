@@ -45,3 +45,4 @@
 | 千帆（qf） | `xhs_qianfan_apis.py` | 测试通过 | 无签名头模板、类目数据/分页、详情/合作/店铺/商品/粉丝（distribuitor 拼写原样保留） |
 | 数据下载（去水印） | `xhs_utils/download_util.py` | 暂缓 | M3（修掉上游并发/去重缺陷） |
 | 无人值守循环 / 自动回复 / 模拟互动 / 多账号矩阵 / 代理池 / 验证码自动绕过 | 上游部分脚本提供 | 不做 | 平台合规边界（见 [compliance.md](compliance.md)） |
+| 发布工程（README 双语、Dockerfile、install.sh、release workflow、benchmark） | — | 已实现 | M8 进行中：release.yml 需在真实 tag 上验证 musl/BoringSSL 交叉构建 |

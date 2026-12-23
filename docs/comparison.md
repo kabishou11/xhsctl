@@ -25,7 +25,7 @@
    194 项已知答案测试逐字节对齐参考实现，`sign_full` 约 10 µs/次（release）。
 2. **CLI 与 MCP 合一。** 同一二进制既是命令行工具，也是 stdio MCP 与 Streamable HTTP MCP
    （非回环监听强制 `--token`），`xhsctl mcp install --client auto` 一键接入各 Agent。
-3. **为 Agent 设计的上下文控制。** 39 个只读工具统一支持 `limit`（前置到抓取阶段，
+3. **为 Agent 设计的上下文控制。** 40 个只读工具统一支持 `limit`（前置到抓取阶段，
    超出标 `truncated`）、`fields`（支持 `note_card.display_title` 点路径投影）与
    `summary=true` 默认摘要字段集。
 4. **内置保守限流与合规边界。** 默认每秒 1 请求、突发 3、日预算 800（跨进程 `budget.json`）；

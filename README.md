@@ -11,7 +11,7 @@
 
 - **纯 Rust 签名**：MNS 三档、`x-s` 信封（含 webSsk x5/x6/x7）、`x-s-common`、`b1`、`profileData`、`x-rap-param`、SSK 握手、Creator 上传签名与 `XYW_`——无需 Python/Node 运行时（`websectiga` 与 Creator `_dsf` 用内嵌 QuickJS 执行）；194 项已知答案测试与参考实现逐字节一致。
 - **CLI + MCP 合一**：同一二进制，`xhsctl` 做命令行，`xhsctl mcp` 做 MCP 服务（stdio 或 `--http` Streamable HTTP），`xhsctl mcp install` 一条命令写入各 Agent 配置。
-- **为 Agent 设计的上下文控制**：39 个只读 MCP 工具统一支持 `limit`（前置到抓取阶段，超出标 `truncated`）、`fields`（支持 `note_card.display_title` 点路径投影）与 `summary=true` 默认摘要字段集；CLI 输出信封 `{ok, schema_version, data, error, meta}` 与稳定退出码。
+- **为 Agent 设计的上下文控制**：40 个只读 MCP 工具统一支持 `limit`（前置到抓取阶段，超出标 `truncated`）、`fields`（支持 `note_card.display_title` 点路径投影）与 `summary=true` 默认摘要字段集；CLI 输出信封 `{ok, schema_version, data, error, meta}` 与稳定退出码。
 - **保守限流与合规边界**：默认 1 请求/秒、突发 3、日预算 800（跨进程 `budget.json`）；Creator/直播/蒲公英/千帆同样识别 461/471 并停止交人工；不做无人值守循环、自动互动、多账号矩阵、验证码绕过；写操作仅 `creator publish` 与 `im send`，均单次 + `--yes` + 审计四态。
 
 ## 快速开始 / Quick start
@@ -103,12 +103,12 @@ xhsctl skill install                         # 安装 SKILL.md 到 ~/.agents/ski
 | 3 | 未登录 | 8 | 写操作被拦截 |
 | 4 | 限流 | | |
 
-### MCP 工具（39 个只读）
+### MCP 工具（40 个只读）
 
 - 基础：`xhs_status` · `xhs_doctor` · `xhs_risk_status` · `xhs_get_me` · `xhs_download_note`
 - 搜索与发现：`xhs_search_notes` · `xhs_search_users` · `xhs_search_suggest` · `xhs_search_filter` · `xhs_get_trending`
 - 笔记与用户：`xhs_get_note` · `xhs_get_note_comments` · `xhs_comment_analysis` · `xhs_get_user` · `xhs_get_user_notes` · `xhs_get_user_likes` · `xhs_get_user_collects` · `xhs_get_feed`
-- 调研与运营：`xhs_research` · `xhs_list_tracked` · `xhs_report` · `xhs_audit_list` · `xhs_list_topics` · `xhs_list_benchmarks` · `xhs_list_assets` · `xhs_list_publish_history` · `xhs_publish_preview`
+- 调研与运营：`xhs_research` · `xhs_list_tracked` · `xhs_report` · `xhs_audit_list` · `xhs_list_topics` · `xhs_list_benchmarks` · `xhs_list_assets` · `xhs_list_publish_history` · `xhs_analyze_user` · `xhs_publish_preview`
 - 通知与创作：`xhs_get_notifications` · `xhs_get_notifications_detail` · `xhs_get_inbox` · `xhs_get_creator_me` · `xhs_get_creator_notes` · `xhs_get_creator_topics`
 - 私域与竞品：`xhs_live_room` · `xhs_im_chats` · `xhs_im_history` · `xhs_pgy_users` · `xhs_pgy_user_detail` · `xhs_qf_users`
 

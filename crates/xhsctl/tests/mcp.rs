@@ -107,7 +107,7 @@ fn stdio_handshake_and_tools() {
     client.send(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
     let list = client.read();
     let tools = list["result"]["tools"].as_array().expect("tools 数组");
-    assert_eq!(tools.len(), 39, "39 个只读工具");
+    assert_eq!(tools.len(), 40, "40 个只读工具");
     let names: Vec<&str> = tools
         .iter()
         .filter_map(|tool| tool["name"].as_str())
@@ -145,6 +145,7 @@ fn stdio_handshake_and_tools() {
         "xhs_list_benchmarks",
         "xhs_list_assets",
         "xhs_list_publish_history",
+        "xhs_analyze_user",
         "xhs_pgy_users",
         "xhs_pgy_user_detail",
         "xhs_qf_users",
@@ -339,6 +340,24 @@ fn mock_endpoints_tool_flow() {
     let payload: Value = serde_json::from_str(text).expect("JSON");
     assert_eq!(payload["kind"], "mentions");
     assert_eq!(payload["items"].as_array().expect("items").len(), 1);
+
+    // xhs_analyze_user：抓取用户近期笔记并分析
+    client.send(&json!({
+        "jsonrpc": "2.0", "id": 6, "method": "tools/call",
+        "params": {
+            "name": "xhs_analyze_user",
+            "arguments": {"user_id": "u1", "limit": 5}
+        }
+    }));
+    let analyze = client.read();
+    assert_eq!(analyze["result"]["isError"], false, "{analyze}");
+    let text = analyze["result"]["content"][0]["text"]
+        .as_str()
+        .expect("text");
+    let payload: Value = serde_json::from_str(text).expect("JSON");
+    assert_eq!(payload["analysis"]["count"], 2);
+    assert_eq!(payload["top_notes"][0]["note_id"], "note-1");
+    assert_eq!(payload["items"].as_array().expect("items").len(), 2);
 
     // 请求确实打到 mock 端点
     let requests = server.requests();

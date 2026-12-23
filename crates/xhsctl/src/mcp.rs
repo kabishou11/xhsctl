@@ -1,4 +1,4 @@
-//! MCP 服务：把核心只读能力暴露为 39 个 `xhs_*` 工具（stdio / Streamable HTTP）。
+//! MCP 服务：把核心只读能力暴露为 40 个 `xhs_*` 工具（stdio / Streamable HTTP）。
 //!
 //! 每个返回列表的工具支持 `limit` / `fields` / `summary` 以控制上下文体积：
 //! `limit` 前置到抓取阶段（并在超出时给出 `truncated`），`fields` 支持点路径投影
@@ -412,6 +412,18 @@ fn tools() -> Vec<Tool> {
             ),
         ),
         read_only_tool(
+            "xhs_analyze_user",
+            "抓取用户近期笔记并分析：互动分布（中位/P25/P75/最大）、标题高频词、按点赞排序的代表笔记（只读）",
+            schema(
+                json!({
+                    "url": {"type": "string", "description": "用户主页链接"},
+                    "user_id": {"type": "string"},
+                    "limit": {"type": "integer", "description": "最多抓取条数，默认 30（上限 500）"}
+                }),
+                &[],
+            ),
+        ),
+        read_only_tool(
             "xhs_pgy_users",
             "蒲公英博主列表（只读，需要已登录会话）",
             schema(
@@ -735,6 +747,7 @@ async fn dispatch(name: &str, args: &JsonObject) -> Result<Value, CtlError> {
         "xhs_list_benchmarks" => dispatch_list_benchmarks(args),
         "xhs_list_assets" => dispatch_list_assets(args),
         "xhs_list_publish_history" => dispatch_list_publish_history(args),
+        "xhs_analyze_user" => dispatch_analyze_user(args).await,
         "xhs_pgy_users" => dispatch_pgy_users(args).await,
         "xhs_pgy_user_detail" => dispatch_pgy_user_detail(args).await,
         "xhs_qf_users" => dispatch_qf_users(args).await,
@@ -1189,6 +1202,14 @@ fn dispatch_list_assets(args: &JsonObject) -> Result<Value, CtlError> {
 
 fn dispatch_list_publish_history(args: &JsonObject) -> Result<Value, CtlError> {
     let (data, _) = crate::publish_history_data(get_usize(args, "limit"))?;
+    Ok(apply_controls(data, args))
+}
+
+async fn dispatch_analyze_user(args: &JsonObject) -> Result<Value, CtlError> {
+    let user = get_str(args, "user_id")
+        .or_else(|| get_str(args, "url"))
+        .ok_or_else(|| CtlError::new(ErrorKind::Usage, "需要 url 或 user_id"))?;
+    let (data, _) = crate::analyze_user_notes(&user, get_usize(args, "limit")).await?;
     Ok(apply_controls(data, args))
 }
 

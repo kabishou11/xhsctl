@@ -16,6 +16,8 @@
 | MCP HTTP 可绑任意地址且无鉴权 | 非回环地址必须 `--token`；`Authorization: Bearer` 或 `x-xhsctl-token` 校验 | 防未授权访问 |
 | 库层写方法可被外部直接调用 | `pgy::send_invite`、`live::send_comment`、`pc::report_*`/`sync_search_history*`、`push::send_*`（多数）降级 `pub(crate)` + 写门说明；协议测试用方法 `#[doc(hidden)]` | CLI/MCP 不暴露写面 |
 | 媒体下载不受限流/预算/张数约束 | `download_media_to_dir_with`：逐 URL 令牌 + 预算落盘 + 张数 60 / 体积 300 MiB 上限；`cmd_download` 复用 API 限流状态（含减半） | CDN 下载纳入同一护栏 |
+| 运营导出缺少 Excel 格式（上游也没有） | `xhsctl-core::xlsx` 极简 XLSX 写出器（Stored ZIP + 内联字符串/整数 + 首行冻结 + 自动筛选，零新依赖）；`export --xlsx` 输出 Notes 快照 + 可选 Series 时间序列双工作表；`collect note/user/search --xlsx` 与 CSV 并行写 `notes.xlsx`；标准 `zipfile`/XML 解析验证通过；CLI 端到端覆盖 | 运营表格可直接交付 Excel |
+| `collect note`/短序号采集时条目只有 `id` 无卡片，`notes.csv` 与目录名的标题/作者为空 | `collect_items` 在拉取详情后用 `extract_note_summary` 回填缺失的标题/作者（目录名、CSV/XLSX、detail.txt 一致） | 归档信息完整 |
 | 素材只能逐个 `asset add`，目录批量登记要手工循环 | 新增 `asset scan <dir> [--recursive] [--tags]`：按扩展名收集、逐文件复用 `inspect_asset_file`（尺寸/视频抽帧/入库），返回 items + skipped；CLI 测试覆盖非递归/递归/坏文件/重复去重 | 素材批量入库 |
 | 发布无前置校验/无历史/无素材复用 | `publish_check` 7 项检查（未过阻止 `--yes`）；`publish_history`（含上传产物）；`assets`（含视频封面缓存）；发布成功自动入指标库 | 发布更稳、可追溯 |
 | `image_dimensions` 仅 PNG/JPEG/GIF/WEBP 且 MIME 固定 `image/png` | 增加 BMP/TIFF 解析 + `image_mime_type` 按文件头识别 | 上传请求头正确 |

@@ -24,3 +24,4 @@ pub mod session;
 pub mod sign;
 pub mod store;
 pub mod vm;
+pub mod xlsx;

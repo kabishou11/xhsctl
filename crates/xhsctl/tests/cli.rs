@@ -554,6 +554,32 @@ fn export_series_and_json_variants() {
         serde_json::from_str(&std::fs::read_to_string(&json_out).expect("json file"))
             .expect("json");
     assert_eq!(payload["notes"], serde_json::json!([]));
+
+    // XLSX：Notes + Series 两个工作表（Stored ZIP，可直接打开）
+    let xlsx_out = format!("{home}/out.xlsx");
+    let (code, json, _) = run(
+        &[
+            "--format", "json", "export", "--out", &xlsx_out, "--xlsx", "--series",
+        ],
+        &home,
+    );
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["format"], "xlsx");
+    assert_eq!(json["data"]["series"], true);
+    let bytes = std::fs::read(&xlsx_out).expect("xlsx 文件");
+    assert_eq!(&bytes[..4], b"PK\x03\x04");
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains("xl/worksheets/sheet1.xml"));
+    assert!(text.contains("xl/worksheets/sheet2.xml"));
+    assert!(text.contains("<autoFilter"));
+
+    // --json 与 --xlsx 互斥（clap 用法错误退出 2）
+    let output = Command::new(env!("CARGO_BIN_EXE_xhsctl"))
+        .args(["export", "--json", "--xlsx"])
+        .env("XHSCTL_HOME", &home)
+        .output()
+        .expect("运行 xhsctl");
+    assert_eq!(output.status.code(), Some(2));
 }
 
 #[test]
@@ -1235,6 +1261,7 @@ fn mock_endpoints_end_to_end_flow() {
             "1",
             "--out",
             &collect_out,
+            "--xlsx",
         ],
         &home,
         &env,
@@ -1251,6 +1278,13 @@ fn mock_endpoints_end_to_end_flow() {
             .join("notes.csv")
             .exists()
     );
+    let xlsx_path = json["data"]["xlsx"].as_str().expect("xlsx 路径");
+    assert!(xlsx_path.ends_with("notes.xlsx"), "{xlsx_path}");
+    let xlsx_bytes = std::fs::read(xlsx_path).expect("notes.xlsx");
+    assert_eq!(&xlsx_bytes[..4], b"PK\x03\x04");
+    let xlsx_text = String::from_utf8_lossy(&xlsx_bytes);
+    assert!(xlsx_text.contains("咖啡探店指南"), "xlsx 应含标题");
+    assert!(xlsx_text.contains("note_id"), "xlsx 应含表头");
 
     // 8) research --save → 选题库
     let (code, json, _) = run_env(

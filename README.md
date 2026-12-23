@@ -42,7 +42,7 @@ xhsctl pgy users --limit 20                    # 蒲公英只读（categories/us
 xhsctl qf users --choice -1 --limit 20         # 千帆只读（categories/users/user/cooperation/shop/item/fans）
 xhsctl topic add "露营装备" --conclusion "中位点赞 300" --plan-date 2026-12-31
 xhsctl benchmark add https://www.xiaohongshu.com/user/profile/<user_id> --name "对标A" --tags 户外
-xhsctl collect search "露营装备" --limit 10 --out ./collect   # 目录 + info.json + detail.txt + CSV
+xhsctl collect search "露营装备" --limit 10 --out ./collect   # 目录 + info.json + detail.txt + CSV（--xlsx 另写 notes.xlsx）
 xhsctl collect note 1 --out ./archive --with-media             # 单篇笔记归档（支持短序号/链接/note_id）
 
 # 数据追踪与复盘
@@ -51,7 +51,7 @@ xhsctl track --all                             # 复用库内 xsec_token 批量�
 xhsctl report --days 7                         # 速率 / 每日分桶 / 拐点 / 同账号排名
 xhsctl report --days 7 --html report.html      # 额外输出自包含 HTML 复盘报告（内嵌条图，无外网依赖）
 xhsctl overview --days 7                       # 本地表现 + 运维状态（风控/预算/发布失败/选题）+ 在线账号与通知；--offline 纯本地
-xhsctl export --out notes.csv                  # 默认快照；--series 时间序列；--json 写 JSON
+xhsctl export --out notes.csv                  # 默认快照；--series 时间序列；--json 写 JSON；--xlsx 写 Excel（Notes/Series 工作表）
 xhsctl db backup --out backup.db               # db restore backup.db --yes（先自动备份当前库）
 
 # 发布与素材（Creator：图文 / 视频）

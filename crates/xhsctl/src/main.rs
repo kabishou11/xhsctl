@@ -36,6 +36,7 @@ use xhsctl_core::store::{
     SavedCreatorSession, SavedSession, SessionStore,
 };
 use xhsctl_core::vm::WebsectigaVm;
+use xhsctl_core::xlsx::{Cell, Sheet, Workbook};
 
 mod mcp;
 
@@ -637,6 +638,9 @@ enum CollectAction {
         /// 同时下载图片 / 视频到 media/ 目录
         #[arg(long)]
         with_media: bool,
+        /// 额外写出 notes.xlsx（Excel 汇总表）
+        #[arg(long)]
+        xlsx: bool,
     },
     /// 采集用户主页的全部笔记
     User {
@@ -651,6 +655,9 @@ enum CollectAction {
         /// 同时下载图片 / 视频到每条笔记的 media/ 目录
         #[arg(long)]
         with_media: bool,
+        /// 额外写出 notes.xlsx（Excel 汇总表）
+        #[arg(long)]
+        xlsx: bool,
     },
     /// 按关键词搜索采集
     Search {
@@ -665,6 +672,9 @@ enum CollectAction {
         /// 同时下载图片 / 视频到每条笔记的 media/ 目录
         #[arg(long)]
         with_media: bool,
+        /// 额外写出 notes.xlsx（Excel 汇总表）
+        #[arg(long)]
+        xlsx: bool,
     },
 }
 
@@ -847,17 +857,20 @@ enum Command {
         #[arg(long)]
         html: Option<String>,
     },
-    /// 导出追踪数据（默认最新快照 CSV；--series 时间序列；--json 写 JSON）
+    /// 导出追踪数据（默认最新快照 CSV；--series 时间序列；--json 写 JSON；--xlsx 写 Excel）
     Export {
-        /// 输出文件
+        /// 输出文件（默认 xhsctl-export.csv；--xlsx 时默认 xhsctl-export.xlsx）
         #[arg(long, default_value = "xhsctl-export.csv")]
         out: String,
-        /// 导出时间序列（每行一个采样点 / JSON 内嵌全部采样）
+        /// 导出时间序列（每行一个采样点 / JSON 内嵌全部采样 / XLSX 增加 Series 工作表）
         #[arg(long)]
         series: bool,
         /// 以 JSON 写出（默认 CSV）
         #[arg(long)]
         json: bool,
+        /// 以 XLSX（Excel）写出；Notes 快照表 + 可选的 Series 时间序列表
+        #[arg(long, conflicts_with = "json")]
+        xlsx: bool,
     },
     /// 账号概览：近 N 天追踪表现 + 通知计数（--offline 只用本地库）
     Overview {
@@ -1379,7 +1392,12 @@ async fn run(cli: Cli) -> Result<(Value, Value), CtlError> {
         } => cmd_skill_install(dir.as_deref()),
         Command::Track { url, all, limit } => cmd_track(url.as_deref(), all, limit).await,
         Command::Report { days, html } => cmd_report(days, html.as_deref()),
-        Command::Export { out, series, json } => cmd_export(&out, series, json),
+        Command::Export {
+            out,
+            series,
+            json,
+            xlsx,
+        } => cmd_export(&out, series, json, xlsx),
         Command::Overview { days, offline } => cmd_overview(days, offline).await,
         Command::Db { action } => cmd_db(&action),
         Command::Config { action } => cmd_config(&action),
@@ -2765,10 +2783,113 @@ fn latest_json(point: &MetricPoint) -> Value {
     })
 }
 
-fn cmd_export(out: &str, series: bool, json_format: bool) -> Result<(Value, Value), CtlError> {
+#[expect(
+    clippy::too_many_lines,
+    reason = "导出四种格式（CSV 快照/序列、JSON、XLSX）共用一次库读取与输出信封"
+)]
+fn cmd_export(
+    out: &str,
+    series: bool,
+    json_format: bool,
+    xlsx: bool,
+) -> Result<(Value, Value), CtlError> {
     let db = Db::open_default().map_err(db_err)?;
     let notes = db.tracked_notes().map_err(db_err)?;
     let escape = |text: &str| format!("\"{}\"", text.replace('"', "\"\""));
+    if xlsx {
+        let target = if out == "xhsctl-export.csv" {
+            "xhsctl-export.xlsx"
+        } else {
+            out
+        };
+        let mut notes_sheet = Sheet::new("Notes");
+        notes_sheet.push_row(vec![
+            "note_id".into(),
+            "title".into(),
+            "user_id".into(),
+            "user_name".into(),
+            "updated_at".into(),
+            "liked".into(),
+            "collected".into(),
+            "comment".into(),
+            "share".into(),
+            "latest_ts".into(),
+        ]);
+        let mut series_sheet = Sheet::new("Series");
+        if series {
+            series_sheet.push_row(vec![
+                "note_id".into(),
+                "title".into(),
+                "user_id".into(),
+                "user_name".into(),
+                "ts".into(),
+                "liked".into(),
+                "collected".into(),
+                "comment".into(),
+                "share".into(),
+            ]);
+        }
+        let mut sample_total = 0usize;
+        for note in &notes {
+            let latest = db.latest_metrics(&note.note_id).map_err(db_err)?;
+            let (liked, collected, comment, share, ts) = latest.map_or((0, 0, 0, 0, 0), |point| {
+                (
+                    point.liked,
+                    point.collected,
+                    point.comment,
+                    point.share,
+                    point.ts,
+                )
+            });
+            notes_sheet.push_row(vec![
+                Cell::from(note.note_id.as_str()),
+                Cell::from(note.title.as_str()),
+                Cell::from(note.user_id.as_str()),
+                Cell::from(note.user_name.as_str()),
+                Cell::Int(note.updated_at),
+                Cell::Int(liked),
+                Cell::Int(collected),
+                Cell::Int(comment),
+                Cell::Int(share),
+                Cell::Int(ts),
+            ]);
+            if series {
+                let points = db.metrics_between(&note.note_id, 0).map_err(db_err)?;
+                for point in points {
+                    sample_total += 1;
+                    series_sheet.push_row(vec![
+                        Cell::from(note.note_id.as_str()),
+                        Cell::from(note.title.as_str()),
+                        Cell::from(note.user_id.as_str()),
+                        Cell::from(note.user_name.as_str()),
+                        Cell::Int(point.ts),
+                        Cell::Int(point.liked),
+                        Cell::Int(point.collected),
+                        Cell::Int(point.comment),
+                        Cell::Int(point.share),
+                    ]);
+                }
+            }
+        }
+        let mut workbook = Workbook::new().with_sheet(notes_sheet);
+        if series {
+            workbook = workbook.with_sheet(series_sheet);
+        }
+        std::fs::write(target, workbook.to_bytes())
+            .map_err(|err| CtlError::new(ErrorKind::Failure, format!("写导出文件失败: {err}")))?;
+        let rows = notes.len() + sample_total;
+        return Ok((
+            json!({
+                "out": target,
+                "rows": rows,
+                "format": "xlsx",
+                "series": series,
+                "notes_rows": notes.len(),
+                "series_rows": sample_total,
+            }),
+            json!({"count": rows}),
+        ));
+    }
     if json_format {
         let mut note_values = Vec::with_capacity(notes.len());
         let mut sample_total = 0usize;
@@ -3495,18 +3616,21 @@ async fn cmd_collect(action: CollectAction) -> Result<(Value, Value), CtlError> 
             note,
             out,
             with_media,
-        } => collect_note(&note, &out, with_media).await,
+            xlsx,
+        } => collect_note(&note, &out, with_media, xlsx).await,
         CollectAction::User {
             url,
             out,
             limit,
             with_media,
+            xlsx,
         } => {
             collect_user(
                 &url,
                 &out,
                 limit.unwrap_or(20).clamp(1, MAX_ITEMS_LIMIT),
                 with_media,
+                xlsx,
             )
             .await
         }
@@ -3515,23 +3639,39 @@ async fn cmd_collect(action: CollectAction) -> Result<(Value, Value), CtlError> 
             out,
             limit,
             with_media,
-        } => collect_search(&keyword, &out, limit.clamp(1, MAX_ITEMS_LIMIT), with_media).await,
+            xlsx,
+        } => {
+            collect_search(
+                &keyword,
+                &out,
+                limit.clamp(1, MAX_ITEMS_LIMIT),
+                with_media,
+                xlsx,
+            )
+            .await
+        }
     }
 }
 
-async fn collect_note(note: &str, out: &str, with_media: bool) -> Result<(Value, Value), CtlError> {
+async fn collect_note(
+    note: &str,
+    out: &str,
+    with_media: bool,
+    xlsx: bool,
+) -> Result<(Value, Value), CtlError> {
     let (note_id, token, _source) = resolve_note_ref(note, None)?;
     let item = json!({"id": note_id, "xsec_token": token});
     let mut api = load_api()?;
     let root = Path::new(out);
-    let (rows, csv_path) =
-        collect_items(&mut api, &[item], root, with_media, "notes.csv", None).await?;
+    let (rows, csv_path, xlsx_path) =
+        collect_items(&mut api, &[item], root, with_media, xlsx, "notes.csv", None).await?;
     let count = rows.len();
     Ok((
         json!({
             "kind": "note",
             "out": root.display().to_string(),
             "csv": csv_path.display().to_string(),
+            "xlsx": xlsx_path.map(|path| path.display().to_string()),
             "items": rows,
         }),
         json!({"count": count}),
@@ -3543,6 +3683,7 @@ async fn collect_user(
     out: &str,
     max: usize,
     with_media: bool,
+    xlsx: bool,
 ) -> Result<(Value, Value), CtlError> {
     let (user_id, _) = parse_note_url(url);
     if user_id.is_empty() {
@@ -3574,11 +3715,12 @@ async fn collect_user(
     let truncated = collected.truncated;
     let items: Vec<Value> = collected.items.into_iter().take(max).collect();
     let root = Path::new(out);
-    let (rows, csv_path) = collect_items(
+    let (rows, csv_path, xlsx_path) = collect_items(
         &mut api,
         &items,
         root,
         with_media,
+        xlsx,
         "notes.csv",
         Some((&user_id, &nickname)),
     )
@@ -3591,6 +3733,7 @@ async fn collect_user(
             "user_name": nickname,
             "out": root.display().to_string(),
             "csv": csv_path.display().to_string(),
+            "xlsx": xlsx_path.map(|path| path.display().to_string()),
             "items": rows,
         }),
         json!({"count": count, "truncated": truncated}),
@@ -3602,6 +3745,7 @@ async fn collect_search(
     out: &str,
     max: usize,
     with_media: bool,
+    xlsx: bool,
 ) -> Result<(Value, Value), CtlError> {
     let params = SearchNoteParams::new(keyword);
     let mut api = load_api()?;
@@ -3615,8 +3759,8 @@ async fn collect_search(
     let truncated = collected.truncated;
     let items = dedupe_note_items(&collected.items);
     let root = Path::new(out);
-    let (rows, csv_path) =
-        collect_items(&mut api, &items, root, with_media, "notes.csv", None).await?;
+    let (rows, csv_path, xlsx_path) =
+        collect_items(&mut api, &items, root, with_media, xlsx, "notes.csv", None).await?;
     let count = rows.len();
     Ok((
         json!({
@@ -3624,6 +3768,7 @@ async fn collect_search(
             "keyword": keyword,
             "out": root.display().to_string(),
             "csv": csv_path.display().to_string(),
+            "xlsx": xlsx_path.map(|path| path.display().to_string()),
             "items": rows,
         }),
         json!({"count": count, "truncated": truncated}),
@@ -3639,9 +3784,10 @@ async fn collect_items(
     items: &[Value],
     root: &Path,
     with_media: bool,
+    xlsx: bool,
     csv_name: &str,
     fallback: Option<(&str, &str)>,
-) -> Result<(Vec<Value>, PathBuf), CtlError> {
+) -> Result<(Vec<Value>, PathBuf, Option<PathBuf>), CtlError> {
     std::fs::create_dir_all(root)
         .map_err(|err| CtlError::new(ErrorKind::Failure, format!("创建输出目录失败: {err}")))?;
     let mut rows = Vec::new();
@@ -3649,7 +3795,7 @@ async fn collect_items(
     let budget = api.budget_store.clone();
     for item in items {
         let note_id = note_item_id(item);
-        let title = note_item_title(item);
+        let mut title = note_item_title(item);
         let (mut user_id, mut user_name) = note_item_user(item);
         if let Some((fallback_id, fallback_name)) = fallback {
             if user_id.is_empty() {
@@ -3678,6 +3824,17 @@ async fn collect_items(
         }
         let summary = extract_note_summary(&detail_value)
             .or_else(|| extract_note_summary(&json!({"items": [item]})));
+        if let Some(detail) = &summary {
+            if title.is_empty() {
+                title.clone_from(&detail.title);
+            }
+            if user_id.is_empty() {
+                user_id.clone_from(&detail.user_id);
+            }
+            if user_name.is_empty() {
+                user_name.clone_from(&detail.user_name);
+            }
+        }
         let (liked, collected_count, comment, share) = summary
             .as_ref()
             .map_or((0, 0, 0, 0), |s| (s.liked, s.collected, s.comment, s.share));
@@ -3816,7 +3973,42 @@ async fn collect_items(
     }
     std::fs::write(&csv_path, csv)
         .map_err(|err| CtlError::new(ErrorKind::Failure, format!("写 CSV 失败: {err}")))?;
-    Ok((rows, csv_path))
+    let xlsx_path = if xlsx {
+        let path = root.join(Path::new(csv_name).with_extension("xlsx"));
+        let mut sheet = Sheet::new("Notes");
+        sheet.push_row(vec![
+            "note_id".into(),
+            "title".into(),
+            "user_id".into(),
+            "user_name".into(),
+            "liked".into(),
+            "collected".into(),
+            "comment".into(),
+            "share".into(),
+            "link".into(),
+            "dir".into(),
+        ]);
+        for row in &rows {
+            sheet.push_row(vec![
+                Cell::from(row["note_id"].as_str().unwrap_or_default()),
+                Cell::from(row["title"].as_str().unwrap_or_default()),
+                Cell::from(row["user_id"].as_str().unwrap_or_default()),
+                Cell::from(row["user_name"].as_str().unwrap_or_default()),
+                Cell::Int(row["liked"].as_i64().unwrap_or(0)),
+                Cell::Int(row["collected"].as_i64().unwrap_or(0)),
+                Cell::Int(row["comment"].as_i64().unwrap_or(0)),
+                Cell::Int(row["share"].as_i64().unwrap_or(0)),
+                Cell::from(row["link"].as_str().unwrap_or_default()),
+                Cell::from(row["dir"].as_str().unwrap_or_default()),
+            ]);
+        }
+        std::fs::write(&path, Workbook::new().with_sheet(sheet).to_bytes())
+            .map_err(|err| CtlError::new(ErrorKind::Failure, format!("写 XLSX 失败: {err}")))?;
+        Some(path)
+    } else {
+        None
+    };
+    Ok((rows, csv_path, xlsx_path))
 }
 
 async fn cmd_download(url: &str, out: &str) -> Result<(Value, Value), CtlError> {

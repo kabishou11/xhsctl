@@ -712,6 +712,15 @@ enum CollectAction {
         /// 不抓取每条笔记详情（更快、更省预算；列表条目信息直接归档；与 --with-media 互斥）
         #[arg(long)]
         no_detail: bool,
+        /// 排序：0 综合 1 最新 2 最多点赞 3 最多评论 4 最多收藏
+        #[arg(long, default_value_t = 0)]
+        sort: i64,
+        /// 时间范围：0 不限 1 一天内 2 一周内 3 半年内
+        #[arg(long, default_value_t = 0)]
+        note_time: i64,
+        /// 笔记类型：0 不限 1 视频 2 普通
+        #[arg(long, default_value_t = 0)]
+        note_type: i64,
     },
 }
 
@@ -4757,6 +4766,9 @@ async fn cmd_collect(action: CollectAction) -> Result<(Value, Value), CtlError> 
             with_media,
             xlsx,
             no_detail,
+            sort,
+            note_time,
+            note_type,
         } => {
             if no_detail && with_media {
                 return Err(CtlError::new(
@@ -4771,6 +4783,9 @@ async fn cmd_collect(action: CollectAction) -> Result<(Value, Value), CtlError> 
                 with_media,
                 xlsx,
                 !no_detail,
+                sort,
+                note_time,
+                note_type,
             )
             .await
         }
@@ -4819,9 +4834,13 @@ async fn collect_user(
     xlsx: bool,
     fetch_detail: bool,
 ) -> Result<(Value, Value), CtlError> {
-    let (user_id, _) = parse_note_url(url);
+    let url = normalize_user_ref(url);
+    let (user_id, _) = parse_note_url(&url);
     if user_id.is_empty() {
-        return Err(CtlError::new(ErrorKind::Usage, "无法从链接解析 user_id"));
+        return Err(CtlError::new(
+            ErrorKind::Usage,
+            "无法从链接解析 user_id（可传主页链接、分享文案或 user_id）",
+        ));
     }
     let mut api = load_api()?;
     let info = api
@@ -4840,7 +4859,7 @@ async fn collect_user(
         .to_owned();
     api.aggregate_limits.max_items = max;
     let collected = api
-        .get_user_all_notes(url)
+        .get_user_all_notes(&url)
         .await
         .map_err(|err| api_err(&err))?;
     if !collected.success {
@@ -4875,6 +4894,10 @@ async fn collect_user(
     ))
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "批量采集搜索参数（媒体/表格/详情/排序/时间/类型）集中传递"
+)]
 async fn collect_search(
     keyword: &str,
     out: &str,
@@ -4882,8 +4905,19 @@ async fn collect_search(
     with_media: bool,
     xlsx: bool,
     fetch_detail: bool,
+    sort: i64,
+    note_time: i64,
+    note_type: i64,
 ) -> Result<(Value, Value), CtlError> {
-    let params = SearchNoteParams::new(keyword);
+    let sort = sort.clamp(0, 4);
+    let note_time = note_time.clamp(0, 3);
+    let note_type = note_type.clamp(0, 2);
+    let params = SearchNoteParams {
+        sort_type_choice: sort,
+        note_time,
+        note_type,
+        ..SearchNoteParams::new(keyword)
+    };
     let mut api = load_api()?;
     let collected = api
         .search_some_note(&params, max)
@@ -4911,6 +4945,7 @@ async fn collect_search(
         json!({
             "kind": "search",
             "keyword": keyword,
+            "filters": {"sort": sort, "note_time": note_time, "note_type": note_type},
             "out": root.display().to_string(),
             "csv": csv_path.display().to_string(),
             "xlsx": xlsx_path.map(|path| path.display().to_string()),

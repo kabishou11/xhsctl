@@ -50,7 +50,7 @@ xhsctl topic calendar --days 30 --md calendar.md  # 内容日历：未来 30 天
 xhsctl benchmark add https://www.xiaohongshu.com/user/profile/<user_id> --name "对标A" --tags 户外
 xhsctl benchmark analyze <user_url|user_id> --limit 30 --md bench.md  # 只读对标分析：互动分布/标题词频/代表笔记 + Markdown 简报
 xhsctl collect search "露营装备" --limit 10 --out ./collect   # 目录 + info.json + detail.txt + note.md + CSV（--xlsx 另写 notes.xlsx）
-xhsctl collect search "露营装备" --no-detail --out ./fast     # 跳过逐条详情请求，快速导出列表（省预算）
+xhsctl collect search "露营装备" --no-detail --sort 2 --note-time 2 --out ./fast  # 快速导出列表（支持排序/时间/类型筛选）
 xhsctl collect note 1 --out ./archive --with-media             # 单篇笔记归档（支持短序号/链接/note_id）
 
 # 数据追踪与复盘

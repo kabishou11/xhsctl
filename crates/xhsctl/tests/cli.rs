@@ -1143,6 +1143,10 @@ fn mock_collect_fast_mode_skips_detail_requests() {
             "2",
             "--no-detail",
             "--xlsx",
+            "--sort",
+            "2",
+            "--note-time",
+            "2",
             "--out",
             &out,
         ],
@@ -1150,6 +1154,8 @@ fn mock_collect_fast_mode_skips_detail_requests() {
         &env,
     );
     assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["filters"]["sort"], 2, "{json}");
+    assert_eq!(json["data"]["filters"]["note_time"], 2, "{json}");
     let items = json["data"]["items"].as_array().expect("items");
     assert_eq!(items.len(), 2);
     assert_eq!(items[0]["title"], "咖啡探店指南");
@@ -1225,11 +1231,32 @@ fn mock_share_text_and_short_link_refs() {
     assert_eq!(json["data"]["tracked"], true);
     assert_eq!(json["data"]["note_id"], "note-3");
 
-    // 4) user / benchmark 接受含用户主页链接的分享文案
+    // 4) user / collect user / benchmark 接受含用户主页链接的分享文案
     let user_text = "推荐关注 https://www.xiaohongshu.com/user/profile/u1 的主页";
     let (code, json, _) = run_env(&["--format", "json", "user", user_text], &home, &env);
     assert_eq!(code, 0, "{json}");
     assert_eq!(json["data"]["user_id"], "u1");
+    let collect_user_out = format!("{home}/collect-user-share");
+    let (code, json, _) = run_env(
+        &[
+            "--format",
+            "json",
+            "collect",
+            "user",
+            user_text,
+            "--no-detail",
+            "--limit",
+            "2",
+            "--out",
+            &collect_user_out,
+        ],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["kind"], "user");
+    assert_eq!(json["data"]["user_id"], "u1");
+    assert_eq!(json["data"]["items"].as_array().expect("items").len(), 2);
     let (code, json, _) = run_env(
         &[
             "--format",

@@ -890,3 +890,34 @@ fn creator_history_empty_and_login_cookie_validation() {
     assert_eq!(code, 3);
     assert_eq!(json["error"]["kind"], "not-logged-in");
 }
+
+#[test]
+fn interaction_commands_require_login() {
+    let home = temp_home();
+    for args in [
+        vec!["--format", "json", "notify", "unread"],
+        vec!["--format", "json", "notify", "mentions"],
+        vec!["--format", "json", "notify", "inbox"],
+        vec!["--format", "json", "im", "inbox"],
+        vec!["--format", "json", "im", "chats"],
+        vec![
+            "--format",
+            "json",
+            "live",
+            "listen",
+            "123",
+            "--seconds",
+            "1",
+        ],
+        vec![
+            "--format",
+            "json",
+            "comments",
+            "https://www.xiaohongshu.com/explore/abc?xsec_token=t",
+        ],
+    ] {
+        let (code, json, _) = run(&args, &home);
+        assert_eq!(code, 3, "{args:?} 未登录应退出 3");
+        assert_eq!(json["error"]["kind"], "not-logged-in", "{args:?}");
+    }
+}

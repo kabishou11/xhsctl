@@ -194,6 +194,10 @@ fn round1(value: f64) -> f64 {
     (value * 10.0).round() / 10.0
 }
 
+fn round4(value: f64) -> f64 {
+    (value * 10_000.0).round() / 10_000.0
+}
+
 /// 标题词频停用词（过于泛化的片段，不参与选题关键词统计）。
 const STOP_WORDS: &[&str] = &[
     "什么",
@@ -285,6 +289,126 @@ pub fn analyze_notes(items: &[Value]) -> Value {
         "comment": count_stats(comments),
         "share": count_stats(shares),
         "top_words": top_words,
+    })
+}
+
+/// 评论只读聚合：一级 / 二级条数、作者回复率、高频词与「待回复清单」（只读，不发回复）。
+///
+/// `author_id` 为笔记作者 user_id；为空时无法判断作者回复与待回复，只输出词频与计数。
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "评论条数为 usize 级，转 f64 计算比例精度足够"
+)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "评论文本聚合与待回复清单生成集中在一处"
+)]
+#[must_use]
+pub fn analyze_comments(items: &[Value], author_id: &str) -> Value {
+    let mut top_total = 0usize;
+    let mut sub_total = 0usize;
+    let mut author_replied_count = 0usize;
+    let mut pending: Vec<Value> = Vec::new();
+    let mut words: HashMap<String, usize> = HashMap::new();
+    let mut authors: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for comment in items {
+        top_total += 1;
+        let content = comment
+            .get("content")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        for token in tokenize_title(content) {
+            if STOP_WORDS.contains(&token.as_str()) {
+                continue;
+            }
+            *words.entry(token).or_insert(0) += 1;
+        }
+        let user = comment.get("user_info").unwrap_or(comment);
+        let commenter_id = user
+            .get("user_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let commenter_name = user
+            .get("nickname")
+            .or_else(|| user.get("name"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        if !commenter_id.is_empty() {
+            authors.insert(commenter_id.clone());
+        }
+        let subs = comment
+            .get("sub_comments")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        sub_total += subs.len();
+        let mut author_replied = false;
+        for sub in &subs {
+            let sub_user = sub.get("user_info").unwrap_or(sub);
+            let sub_id = sub_user
+                .get("user_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if !sub_id.is_empty() {
+                authors.insert(sub_id.to_owned());
+            }
+            if !author_id.is_empty() && sub_id == author_id {
+                author_replied = true;
+            }
+            let sub_content = sub
+                .get("content")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            for token in tokenize_title(sub_content) {
+                if STOP_WORDS.contains(&token.as_str()) {
+                    continue;
+                }
+                *words.entry(token).or_insert(0) += 1;
+            }
+        }
+        if author_replied {
+            author_replied_count += 1;
+        }
+        if !author_id.is_empty()
+            && commenter_id != author_id
+            && !author_replied
+            && pending.len() < 20
+        {
+            pending.push(json!({
+                "comment_id": comment.get("id").cloned().unwrap_or(Value::Null),
+                "content": content,
+                "user_id": commenter_id,
+                "user_name": commenter_name,
+                "like_count": comment.get("like_count").cloned().unwrap_or(json!(0)),
+                "sub_comment_count": comment
+                    .get("sub_comment_count")
+                    .cloned()
+                    .unwrap_or(json!(subs.len())),
+            }));
+        }
+    }
+    let mut word_pairs: Vec<(String, usize)> = words.into_iter().collect();
+    word_pairs.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    word_pairs.truncate(20);
+    let top_words: Vec<Value> = word_pairs
+        .into_iter()
+        .map(|(word, count)| json!({"word": word, "count": count}))
+        .collect();
+    let reply_rate = if !author_id.is_empty() && top_total > 0 {
+        Some(round4(author_replied_count as f64 / top_total as f64))
+    } else {
+        None
+    };
+    json!({
+        "top_comments": top_total,
+        "sub_comments": sub_total,
+        "authors": authors.len(),
+        "author_replied": author_replied_count,
+        "author_reply_rate": reply_rate,
+        "top_words": top_words,
+        "pending_replies": pending,
     })
 }
 
@@ -491,6 +615,54 @@ mod tests {
         let deduped = dedupe_note_items(&items);
         assert_eq!(deduped.len(), 3, "n1 重复去掉一条，无 ID 保留");
         assert_eq!(note_item_title(&deduped[1]), "标题二");
+    }
+
+    #[test]
+    fn comment_analysis_reply_rate_and_pending() {
+        let items = vec![
+            json!({
+                "id": "c1",
+                "content": "咖啡机怎么选 求推荐",
+                "like_count": 5,
+                "sub_comment_count": 1,
+                "user_info": {"user_id": "u2", "nickname": "读者A"},
+                "sub_comments": [
+                    {"content": "看预算选", "user_info": {"user_id": "author", "nickname": "作者"}}
+                ]
+            }),
+            json!({
+                "id": "c2",
+                "content": "豆子哪里买",
+                "like_count": 2,
+                "sub_comment_count": 0,
+                "user_info": {"user_id": "u3", "nickname": "读者B"},
+                "sub_comments": []
+            }),
+            json!({
+                "id": "c3",
+                "content": "作者自己补充",
+                "user_info": {"user_id": "author", "nickname": "作者"},
+                "sub_comments": []
+            }),
+        ];
+        let analysis = analyze_comments(&items, "author");
+        assert_eq!(analysis["top_comments"], 3);
+        assert_eq!(analysis["sub_comments"], 1);
+        assert_eq!(analysis["author_replied"], 1);
+        assert_eq!(analysis["author_reply_rate"], 0.3333);
+        assert_eq!(analysis["authors"], 3);
+        let pending = analysis["pending_replies"].as_array().expect("pending");
+        assert_eq!(
+            pending.len(),
+            1,
+            "只有 c2 待回复（c1 已回复、c3 是作者自己）"
+        );
+        assert_eq!(pending[0]["comment_id"], "c2");
+        assert_eq!(pending[0]["user_id"], "u3");
+        // 未知作者时不产 pending 且 reply_rate 为 null
+        let analysis = analyze_comments(&items, "");
+        assert_eq!(analysis["author_reply_rate"], Value::Null);
+        assert_eq!(analysis["pending_replies"].as_array().expect("p").len(), 0);
     }
 
     #[test]

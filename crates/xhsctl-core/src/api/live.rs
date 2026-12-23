@@ -23,6 +23,34 @@ use crate::profile::Endpoints;
 use crate::session::now_ms;
 use crate::sign::xs::WebSsk;
 
+/// 捕获参数型消息域接口的路径常量（12 个具名封装共用）。
+pub mod im_paths {
+    /// `voice_convert`（GET）
+    pub const VOICE_CONVERT: &str = "/api/im/web/voice_convert";
+    /// `get_all_offline_messages`（GET）
+    pub const ALL_OFFLINE_MESSAGES: &str = "/api/im/web/v2/messages/offline";
+    /// `get_group_message_history`（GET）
+    pub const GROUP_MESSAGE_HISTORY: &str = "/api/im/web/red/group/messages/history";
+    /// `get_message_location_list`（GET）
+    pub const MESSAGE_LOCATION_LIST: &str = "/api/im/web/v2/messages/location/list";
+    /// `get_stick_top_messages`（GET）
+    pub const STICK_TOP_MESSAGES: &str = "/api/im/web/v1/group/stick_top/messages";
+    /// `delete_message`（GET）
+    pub const DELETE_MESSAGE: &str = "/api/sns/v6/message/web/delete_msg";
+    /// `report_offline_message_ack`（POST）
+    pub const REPORT_OFFLINE_MESSAGE_ACK: &str = "/api/im/web/v2/messages/ack";
+    /// `revoke_message`（POST）
+    pub const REVOKE_MESSAGE: &str = "/api/im/web/messages/revoke";
+    /// `revoke_group_all_message`（POST）
+    pub const REVOKE_GROUP_ALL_MESSAGE: &str = "/api/im/web/v1/group/remove_all_message";
+    /// `report_total_unread`（POST）
+    pub const REPORT_TOTAL_UNREAD: &str = "/api/im/web/v2/messages/total_unread";
+    /// `report_message_location_read`（POST）
+    pub const REPORT_MESSAGE_LOCATION_READ: &str = "/api/im/web/v2/messages/location/read";
+    /// `delete_personal_emoji`（POST）
+    pub const DELETE_PERSONAL_EMOJI: &str = "/api/im/web/v1/smiles/delete";
+}
+
 /// 直播/私信 HTTP 客户端。
 pub struct LiveApi {
     /// 复用的 PC 客户端（消息域请求、限流、传输、鉴权）。
@@ -980,9 +1008,12 @@ impl LiveApi {
 
     /// `add_personal_emoji`：POST 表单（`urlencode(doseq=True)`）。
     ///
+    /// 写操作：按合规约定仅库内保留，CLI / MCP 不暴露。
+    ///
     /// # Errors
     /// `params` 不是非空对象。
-    pub async fn add_personal_emoji(&mut self, params: &Value) -> Result<Value, ApiError> {
+    #[allow(dead_code, reason = "写门：仅库内保留，CLI / MCP 不暴露")]
+    pub(crate) async fn add_personal_emoji(&mut self, params: &Value) -> Result<Value, ApiError> {
         let Some(map) = params.as_object().filter(|map| !map.is_empty()) else {
             return Err(ApiError::Api(
                 "captured params must be a non-empty mapping".to_owned(),
@@ -1009,6 +1040,150 @@ impl LiveApi {
             )],
         )
         .await
+    }
+
+    // ---------- 捕获参数型消息域接口（12 个具名封装） ----------
+
+    /// `voice_convert(params)`：GET `/api/im/web/voice_convert?`（捕获参数原样透传）。
+    ///
+    /// # Errors
+    /// `params` 不是非空对象或传输失败。
+    #[allow(dead_code, reason = "捕获参数型接口：库内具名封装，CLI / MCP 暂不暴露")]
+    pub(crate) async fn voice_convert(&mut self, params: &Value) -> Result<Value, ApiError> {
+        self.im_get_captured(im_paths::VOICE_CONVERT, params).await
+    }
+
+    /// `get_all_offline_messages(params)`：GET `/api/im/web/v2/messages/offline?`。
+    ///
+    /// # Errors
+    /// `params` 不是非空对象或传输失败。
+    #[allow(dead_code, reason = "捕获参数型接口：库内具名封装，CLI / MCP 暂不暴露")]
+    pub(crate) async fn get_all_offline_messages(
+        &mut self,
+        params: &Value,
+    ) -> Result<Value, ApiError> {
+        self.im_get_captured(im_paths::ALL_OFFLINE_MESSAGES, params)
+            .await
+    }
+
+    /// `get_group_message_history(params)`：GET `/api/im/web/red/group/messages/history?`。
+    ///
+    /// # Errors
+    /// `params` 不是非空对象或传输失败。
+    #[allow(dead_code, reason = "捕获参数型接口：库内具名封装，CLI / MCP 暂不暴露")]
+    pub(crate) async fn get_group_message_history(
+        &mut self,
+        params: &Value,
+    ) -> Result<Value, ApiError> {
+        self.im_get_captured(im_paths::GROUP_MESSAGE_HISTORY, params)
+            .await
+    }
+
+    /// `get_message_location_list(params)`：GET `/api/im/web/v2/messages/location/list?`。
+    ///
+    /// # Errors
+    /// `params` 不是非空对象或传输失败。
+    #[allow(dead_code, reason = "捕获参数型接口：库内具名封装，CLI / MCP 暂不暴露")]
+    pub(crate) async fn get_message_location_list(
+        &mut self,
+        params: &Value,
+    ) -> Result<Value, ApiError> {
+        self.im_get_captured(im_paths::MESSAGE_LOCATION_LIST, params)
+            .await
+    }
+
+    /// `get_stick_top_messages(params)`：GET `/api/im/web/v1/group/stick_top/messages?`。
+    ///
+    /// # Errors
+    /// `params` 不是非空对象或传输失败。
+    #[allow(dead_code, reason = "捕获参数型接口：库内具名封装，CLI / MCP 暂不暴露")]
+    pub(crate) async fn get_stick_top_messages(
+        &mut self,
+        params: &Value,
+    ) -> Result<Value, ApiError> {
+        self.im_get_captured(im_paths::STICK_TOP_MESSAGES, params)
+            .await
+    }
+
+    /// `delete_message(params)`：GET `/api/sns/v6/message/web/delete_msg?`（写操作）。
+    ///
+    /// # Errors
+    /// `params` 不是非空对象或传输失败。
+    #[allow(dead_code, reason = "写门：仅库内保留，CLI / MCP 不暴露")]
+    pub(crate) async fn delete_message(&mut self, params: &Value) -> Result<Value, ApiError> {
+        self.im_get_captured(im_paths::DELETE_MESSAGE, params).await
+    }
+
+    /// `report_offline_message_ack(params)`：POST `/api/im/web/v2/messages/ack`（写操作）。
+    ///
+    /// # Errors
+    /// `params` 不是非空对象或传输失败。
+    #[allow(dead_code, reason = "写门：仅库内保留，CLI / MCP 不暴露")]
+    pub(crate) async fn report_offline_message_ack(
+        &mut self,
+        params: &Value,
+    ) -> Result<Value, ApiError> {
+        self.im_post_captured(im_paths::REPORT_OFFLINE_MESSAGE_ACK, params, true)
+            .await
+    }
+
+    /// `revoke_message(params)`：POST `/api/im/web/messages/revoke`（写操作）。
+    ///
+    /// # Errors
+    /// `params` 不是非空对象或传输失败。
+    #[allow(dead_code, reason = "写门：仅库内保留，CLI / MCP 不暴露")]
+    pub(crate) async fn revoke_message(&mut self, params: &Value) -> Result<Value, ApiError> {
+        self.im_post_captured(im_paths::REVOKE_MESSAGE, params, false)
+            .await
+    }
+
+    /// `revoke_group_all_message(params)`：POST `/api/im/web/v1/group/remove_all_message`（写操作）。
+    ///
+    /// # Errors
+    /// `params` 不是非空对象或传输失败。
+    #[allow(dead_code, reason = "写门：仅库内保留，CLI / MCP 不暴露")]
+    pub(crate) async fn revoke_group_all_message(
+        &mut self,
+        params: &Value,
+    ) -> Result<Value, ApiError> {
+        self.im_post_captured(im_paths::REVOKE_GROUP_ALL_MESSAGE, params, false)
+            .await
+    }
+
+    /// `report_total_unread(params)`：POST `/api/im/web/v2/messages/total_unread`（写操作）。
+    ///
+    /// # Errors
+    /// `params` 不是非空对象或传输失败。
+    #[allow(dead_code, reason = "写门：仅库内保留，CLI / MCP 不暴露")]
+    pub(crate) async fn report_total_unread(&mut self, params: &Value) -> Result<Value, ApiError> {
+        self.im_post_captured(im_paths::REPORT_TOTAL_UNREAD, params, true)
+            .await
+    }
+
+    /// `report_message_location_read(params)`：POST `/api/im/web/v2/messages/location/read`（写操作）。
+    ///
+    /// # Errors
+    /// `params` 不是非空对象或传输失败。
+    #[allow(dead_code, reason = "写门：仅库内保留，CLI / MCP 不暴露")]
+    pub(crate) async fn report_message_location_read(
+        &mut self,
+        params: &Value,
+    ) -> Result<Value, ApiError> {
+        self.im_post_captured(im_paths::REPORT_MESSAGE_LOCATION_READ, params, true)
+            .await
+    }
+
+    /// `delete_personal_emoji(params)`：POST `/api/im/web/v1/smiles/delete`（写操作）。
+    ///
+    /// # Errors
+    /// `params` 不是非空对象或传输失败。
+    #[allow(dead_code, reason = "写门：仅库内保留，CLI / MCP 不暴露")]
+    pub(crate) async fn delete_personal_emoji(
+        &mut self,
+        params: &Value,
+    ) -> Result<Value, ApiError> {
+        self.im_post_captured(im_paths::DELETE_PERSONAL_EMOJI, params, false)
+            .await
     }
 
     /// `send_captured_short_link_message`。

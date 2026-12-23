@@ -17,8 +17,8 @@ use xhsctl_core::analytics::{assign_ranks, note_report};
 use xhsctl_core::api::{
     ApiError, ApiResult, AuthError, CreatorApi, CreatorLoginClient, CreatorLoginError,
     CreatorProfile, CreatorUserInfo, LiveApi, MAX_ITEMS_LIMIT, PcApi, PcAuth, PcAuthInput,
-    PcLoginClient, PgyClient, PostNoteInput, QfClient, SearchNoteParams, TrendingQueriesParams,
-    no_water_img_url, parse_note_url,
+    PcLoginClient, PgyClient, PostNoteInput, PushClient, QfClient, SearchNoteParams,
+    TrendingQueriesParams, no_water_img_url, parse_note_url,
 };
 use xhsctl_core::db::{Db, MetricPoint, NewPublish, TrackedNote};
 use xhsctl_core::download::{DownloadLimits, download_media_to_dir_with};
@@ -26,8 +26,8 @@ use xhsctl_core::error::{CtlError, ErrorKind};
 use xhsctl_core::http::HostCookieStore;
 use xhsctl_core::http::cookies::cookie_header;
 use xhsctl_core::model::{
-    analyze_notes, dedupe_note_items, extract_note_summary, extract_xhscdn_urls, note_item_id,
-    note_item_title, note_item_user, note_item_xsec_token, sanitize_segment,
+    analyze_comments, analyze_notes, dedupe_note_items, extract_note_summary, extract_xhscdn_urls,
+    note_item_id, note_item_title, note_item_user, note_item_xsec_token, sanitize_segment,
 };
 use xhsctl_core::publish_check::{ImageInfo, PublishCheckInput, VideoInfo, check_publish};
 use xhsctl_core::session::now_ms;
@@ -212,6 +212,48 @@ enum LiveAction {
         /// 直播间 ID
         room_id: String,
     },
+    /// 直播间只读监听（接收弹幕/礼物/进场事件，不发任何消息；有界时长）
+    Listen {
+        /// 直播间 ID
+        room_id: String,
+        /// 监听秒数（上限 300）
+        #[arg(long, default_value_t = 30)]
+        seconds: u64,
+        /// 最多记录事件数（默认 200，上限 500）
+        #[arg(long)]
+        max_events: Option<usize>,
+    },
+}
+
+/// 通知只读子命令（@ / 赞藏 / 新关注 / 待处理清单）。
+#[derive(Subcommand)]
+enum NotifyAction {
+    /// 未读计数（unread_count）
+    Unread,
+    /// @ 我的提醒
+    Mentions {
+        /// 最多返回条数（默认 50，上限 500）
+        #[arg(long)]
+        limit: Option<usize>,
+    },
+    /// 赞与收藏
+    Likes {
+        /// 最多返回条数（默认 50，上限 500）
+        #[arg(long)]
+        limit: Option<usize>,
+    },
+    /// 新增关注
+    Connections {
+        /// 最多返回条数（默认 50，上限 500）
+        #[arg(long)]
+        limit: Option<usize>,
+    },
+    /// 待处理清单（未读计数 + @ 提醒 + 私信未读会话聚合，只读）
+    Inbox {
+        /// 每类最多条数（默认 20，上限 500）
+        #[arg(long)]
+        limit: Option<usize>,
+    },
 }
 
 /// 私信（IM）子命令。
@@ -244,6 +286,12 @@ enum ImAction {
         /// 每页条数
         #[arg(long, default_value_t = 200)]
         size: i64,
+    },
+    /// 未读聚合 + 待处理会话清单（只读）
+    Inbox {
+        /// 最多返回条数（默认 20，上限 500）
+        #[arg(long)]
+        limit: Option<usize>,
     },
     /// 发送一条私信（写操作：需要 --yes，单次执行并写审计）
     Send {
@@ -627,6 +675,19 @@ enum Command {
         #[arg(long)]
         users: bool,
     },
+    /// 评论只读聚合：高频词、作者回复率、待回复清单
+    Comments {
+        /// 笔记链接（含 xsec_token）
+        url: String,
+        /// 最多拉取一级评论条数（默认 100，上限 500）
+        #[arg(long)]
+        limit: Option<usize>,
+    },
+    /// 通知只读：unread / mentions / likes / connections / inbox
+    Notify {
+        #[command(subcommand)]
+        action: NotifyAction,
+    },
     /// 笔记详情（--comments 拉评论，可配合 --limit）
     Note {
         /// 笔记链接（含 xsec_token）
@@ -985,6 +1046,8 @@ async fn run(cli: Cli) -> Result<(Value, Value), CtlError> {
             })
             .await
         }
+        Command::Comments { url, limit } => cmd_comments(&url, limit).await,
+        Command::Notify { action } => cmd_notify(action).await,
         Command::Note {
             url,
             comments,
@@ -4058,6 +4121,14 @@ fn cmd_asset(action: &AssetAction) -> Result<(Value, Value), CtlError> {
 }
 
 async fn cmd_live(action: LiveAction) -> Result<(Value, Value), CtlError> {
+    if let LiveAction::Listen {
+        room_id,
+        seconds,
+        max_events,
+    } = action
+    {
+        return cmd_live_listen(&room_id, seconds, max_events).await;
+    }
     let mut live = LiveApi { pc: load_api()? };
     let data = match action {
         LiveAction::Categories => live.list_categories().await,
@@ -4077,9 +4148,340 @@ async fn cmd_live(action: LiveAction) -> Result<(Value, Value), CtlError> {
             .await
         }
         LiveAction::Room { room_id } => live.current_room_info(&room_id, None, "web_live", 1).await,
+        LiveAction::Listen { .. } => unreachable!("listen 已在前面处理"),
     }
     .map_err(|err| api_err(&err))?;
     Ok((data, json!({})))
+}
+
+fn push_event_kind(event: &Value) -> String {
+    if let Some(room) = event
+        .get("decoded")
+        .and_then(|d| d.get("room"))
+        .and_then(Value::as_array)
+        && !room.is_empty()
+    {
+        let kinds: Vec<&str> = room
+            .iter()
+            .filter_map(|item| item.get("event_type").and_then(Value::as_str))
+            .collect();
+        if !kinds.is_empty() {
+            return kinds.join("+");
+        }
+        return "room".to_owned();
+    }
+    if event.get("decoded").and_then(|d| d.get("im")).is_some() {
+        return "im".to_owned();
+    }
+    event
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("other")
+        .to_owned()
+}
+
+async fn cmd_live_listen(
+    room_id: &str,
+    seconds: u64,
+    max_events: Option<usize>,
+) -> Result<(Value, Value), CtlError> {
+    if room_id.trim().is_empty() {
+        return Err(CtlError::new(ErrorKind::Usage, "room_id 不能为空"));
+    }
+    let seconds = seconds.clamp(1, 300);
+    let max_events = max_events.unwrap_or(200).clamp(1, 500);
+    let PcApi { auth, .. } = load_api()?;
+    let mut push = PushClient::from_auth_storage(auth, None).map_err(|err| {
+        CtlError::new(ErrorKind::Failure, format!("直播监听初始化失败: {err}"))
+            .with_hint("需要 RWP 登录令牌：重新运行 xhsctl login 扫码登录后再试")
+    })?;
+    push.connect(Some(room_id))
+        .await
+        .map_err(|err| CtlError::new(ErrorKind::Failure, format!("直播监听连接失败: {err}")))?;
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    let mut events = Vec::new();
+    let mut counts = serde_json::Map::new();
+    let mut total_events = 0usize;
+    while events.len() < max_events {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            break;
+        };
+        match tokio::time::timeout(remaining, push.next_event()).await {
+            Err(_) | Ok(Ok(None)) => break,
+            Ok(Ok(Some(event))) => {
+                total_events += 1;
+                let kind = push_event_kind(&event);
+                let next = counts.get(&kind).and_then(Value::as_u64).unwrap_or(0) + 1;
+                counts.insert(kind.clone(), json!(next));
+                if events.len() < max_events {
+                    events.push(json!({
+                        "received_at": now_ms(),
+                        "kind": kind,
+                        "event": event,
+                    }));
+                }
+            }
+            Ok(Err(err)) => {
+                push.close().await;
+                return Err(CtlError::new(
+                    ErrorKind::Failure,
+                    format!("直播监听中断: {err}"),
+                ));
+            }
+        }
+    }
+    push.close().await;
+    let count = events.len();
+    Ok((
+        json!({
+            "room_id": room_id,
+            "seconds": seconds,
+            "read_only": true,
+            "total_events": total_events,
+            "counts": Value::Object(counts),
+            "events": events,
+        }),
+        json!({"count": count}),
+    ))
+}
+
+async fn cmd_comments(url: &str, limit: Option<usize>) -> Result<(Value, Value), CtlError> {
+    let (note_id, xsec_token) = parse_note_url(url);
+    if note_id.is_empty() {
+        return Err(CtlError::new(ErrorKind::Usage, "无法从链接解析 note_id"));
+    }
+    let mut api = load_api()?;
+    let detail = api
+        .get_note_info(&note_id, &xsec_token, "pc_search")
+        .await
+        .map_err(|err| api_err(&err))?;
+    ensure_success(&detail)?;
+    let author_id = extract_note_summary(detail.data())
+        .map(|summary| summary.user_id)
+        .unwrap_or_default();
+    let max_items = limit.unwrap_or(100).clamp(1, MAX_ITEMS_LIMIT);
+    api.aggregate_limits.max_items = max_items;
+    let collected = api
+        .get_note_all_comment(&note_id, &xsec_token)
+        .await
+        .map_err(|err| api_err(&err))?;
+    if !collected.success {
+        return Err(CtlError::new(ErrorKind::Failure, collected.msg));
+    }
+    let analysis = analyze_comments(&collected.items, &author_id);
+    let count = collected.items.len();
+    Ok((
+        json!({
+            "note_id": note_id,
+            "author_id": author_id,
+            "analysis": analysis,
+        }),
+        json!({"count": count, "limit": max_items, "truncated": collected.truncated}),
+    ))
+}
+
+async fn cmd_notify_list(kind: &str, limit: Option<usize>) -> Result<(Value, Value), CtlError> {
+    let max_items = limit.unwrap_or(50).clamp(1, MAX_ITEMS_LIMIT);
+    let mut api = load_api()?;
+    api.aggregate_limits.max_items = max_items;
+    let collected = match kind {
+        "mentions" => api.get_all_metions().await,
+        "likes" => api.get_all_likes_and_collects().await,
+        _ => api.get_all_new_connections().await,
+    }
+    .map_err(|err| api_err(&err))?;
+    if !collected.success {
+        return Err(CtlError::new(ErrorKind::Failure, collected.msg));
+    }
+    let count = collected.items.len();
+    Ok((
+        json!({"kind": kind, "items": collected.items}),
+        json!({"count": count, "limit": max_items, "truncated": collected.truncated}),
+    ))
+}
+
+fn extract_value_list(value: &Value, keys: &[&str]) -> Vec<Value> {
+    if let Some(map) = value.as_object() {
+        for key in keys {
+            if let Some(list) = map.get(*key).and_then(Value::as_array) {
+                return list.clone();
+            }
+        }
+        if let Some(inner) = map.get("data") {
+            if let Some(list) = inner.as_array() {
+                return list.clone();
+            }
+            if let Some(inner_map) = inner.as_object() {
+                for key in keys {
+                    if let Some(list) = inner_map.get(*key).and_then(Value::as_array) {
+                        return list.clone();
+                    }
+                }
+            }
+        }
+    }
+    if let Some(list) = value.as_array() {
+        return list.clone();
+    }
+    Vec::new()
+}
+
+fn chat_unread_count(item: &Value) -> i64 {
+    for key in [
+        "unread",
+        "unread_count",
+        "unreadCount",
+        "unread_num",
+        "red_dot",
+    ] {
+        if let Some(count) = item.get(key).and_then(Value::as_i64) {
+            return count;
+        }
+    }
+    0
+}
+
+async fn cmd_notify_inbox(limit: Option<usize>) -> Result<(Value, Value), CtlError> {
+    let max_items = limit.unwrap_or(20).clamp(1, MAX_ITEMS_LIMIT);
+    let mut api = load_api()?;
+    let unread = api
+        .get_unread_message()
+        .await
+        .map_err(|err| api_err(&err))?;
+    ensure_success(&unread)?;
+    api.aggregate_limits.max_items = max_items;
+    let mentions = api.get_all_metions().await.map_err(|err| api_err(&err))?;
+    let likes = api
+        .get_all_likes_and_collects()
+        .await
+        .map_err(|err| api_err(&err))?;
+    let connections = api
+        .get_all_new_connections()
+        .await
+        .map_err(|err| api_err(&err))?;
+    let mut pending = Vec::new();
+    for item in mentions.items.iter().take(max_items) {
+        pending.push(json!({"source": "mention", "item": item}));
+    }
+    let mut live = LiveApi { pc: load_api()? };
+    let im_unread = live.get_unread().await.map_err(|err| api_err(&err))?;
+    let im_chats = live
+        .get_chats(100, true, 0, "pc")
+        .await
+        .map_err(|err| api_err(&err))?;
+    let chat_items = extract_value_list(&im_chats, &["items", "chats", "data"]);
+    let unread_chats: Vec<Value> = chat_items
+        .into_iter()
+        .filter(|item| chat_unread_count(item) > 0)
+        .take(max_items)
+        .collect();
+    for item in &unread_chats {
+        pending.push(json!({"source": "im", "item": item}));
+    }
+    let pending_count = pending.len();
+    Ok((
+        json!({
+            "unread_count": unread.data(),
+            "notifications": {
+                "mentions": {
+                    "count": mentions.items.len(),
+                    "truncated": mentions.truncated,
+                    "ok": mentions.success,
+                    "msg": mentions.msg,
+                    "items": mentions.items,
+                },
+                "likes": {
+                    "count": likes.items.len(),
+                    "truncated": likes.truncated,
+                    "ok": likes.success,
+                    "msg": likes.msg,
+                    "items": likes.items,
+                },
+                "connections": {
+                    "count": connections.items.len(),
+                    "truncated": connections.truncated,
+                    "ok": connections.success,
+                    "msg": connections.msg,
+                    "items": connections.items,
+                },
+            },
+            "im": {
+                "unread": im_unread,
+                "unread_chats": unread_chats.len(),
+                "pending_chats": unread_chats,
+            },
+            "pending": pending,
+            "pending_count": pending_count,
+        }),
+        json!({"count": pending_count}),
+    ))
+}
+
+async fn cmd_notify(action: NotifyAction) -> Result<(Value, Value), CtlError> {
+    match action {
+        NotifyAction::Unread => {
+            let mut api = load_api()?;
+            let result = api
+                .get_unread_message()
+                .await
+                .map_err(|err| api_err(&err))?;
+            ensure_success(&result)?;
+            Ok((result.data().clone(), json!({})))
+        }
+        NotifyAction::Mentions { limit } => cmd_notify_list("mentions", limit).await,
+        NotifyAction::Likes { limit } => cmd_notify_list("likes", limit).await,
+        NotifyAction::Connections { limit } => cmd_notify_list("connections", limit).await,
+        NotifyAction::Inbox { limit } => cmd_notify_inbox(limit).await,
+    }
+}
+
+fn normalize_im_items(data: Value, keys: &[&str]) -> Value {
+    let mut data = data;
+    let rename = |map: &mut serde_json::Map<String, Value>| {
+        if map.contains_key("items") {
+            return;
+        }
+        for key in keys {
+            if map.contains_key(*key) {
+                if let Some(value) = map.shift_remove(*key) {
+                    map.insert("items".to_owned(), value);
+                }
+                break;
+            }
+        }
+    };
+    if let Some(map) = data.as_object_mut() {
+        rename(map);
+        if let Some(inner) = map.get_mut("data").and_then(Value::as_object_mut) {
+            rename(inner);
+        }
+    }
+    data
+}
+
+async fn cmd_im_inbox(limit: Option<usize>) -> Result<(Value, Value), CtlError> {
+    let max_items = limit.unwrap_or(20).clamp(1, MAX_ITEMS_LIMIT);
+    let mut live = LiveApi { pc: load_api()? };
+    let unread = live.get_unread().await.map_err(|err| api_err(&err))?;
+    let chats = live
+        .get_chats(100, true, 0, "pc")
+        .await
+        .map_err(|err| api_err(&err))?;
+    let chat_items = extract_value_list(&chats, &["items", "chats", "data"]);
+    let mut pending: Vec<Value> = chat_items
+        .into_iter()
+        .filter(|item| chat_unread_count(item) > 0)
+        .collect();
+    pending.truncate(max_items);
+    let count = pending.len();
+    Ok((
+        json!({
+            "unread": normalize_im_items(unread, &["chats", "messages", "list", "items"]),
+            "pending": pending,
+            "pending_count": count,
+        }),
+        json!({"count": count}),
+    ))
 }
 
 async fn cmd_im(action: ImAction) -> Result<(Value, Value), CtlError> {
@@ -4141,16 +4543,33 @@ async fn cmd_im(action: ImAction) -> Result<(Value, Value), CtlError> {
         }
         return Ok((result, json!({})));
     }
+    if let ImAction::Inbox { limit } = action {
+        return cmd_im_inbox(limit).await;
+    }
     let mut live = LiveApi { pc: load_api()? };
     let data = match action {
-        ImAction::Chats { limit, page } => live.get_chats(limit, true, page, "pc").await,
-        ImAction::History { user_id, limit } => {
-            live.get_message_history(&user_id, 0, 0, limit).await
-        }
-        ImAction::Unread => live.get_unread().await,
-        ImAction::Following { page, size } => live.get_following(page, size).await,
-        ImAction::Send { .. } => unreachable!("send 已在前面处理"),
+        ImAction::Chats { limit, page } => live
+            .get_chats(limit, true, page, "pc")
+            .await
+            .map(|data| normalize_im_items(data, &["chats", "items"])),
+        ImAction::History { user_id, limit } => live
+            .get_message_history(&user_id, 0, 0, limit)
+            .await
+            .map(|data| normalize_im_items(data, &["messages", "items"])),
+        ImAction::Unread => live
+            .get_unread()
+            .await
+            .map(|data| normalize_im_items(data, &["chats", "messages", "list", "items"])),
+        ImAction::Following { page, size } => live
+            .get_following(page, size)
+            .await
+            .map(|data| normalize_im_items(data, &["users", "list", "items"])),
+        ImAction::Inbox { .. } | ImAction::Send { .. } => unreachable!("已在前面处理"),
     }
     .map_err(|err| api_err(&err))?;
-    Ok((data, json!({})))
+    let count = data
+        .get("items")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    Ok((data, json!({"count": count})))
 }

@@ -873,6 +873,122 @@ pub fn parse_note_url(note_url: &str) -> (String, String) {
     parse_user_url(note_url)
 }
 
+/// 从文本（如小红书分享文案）中提取第一个 URL；找不到返回空串。
+#[must_use]
+pub fn extract_first_url(text: &str) -> String {
+    let http = text.find("http://");
+    let https = text.find("https://");
+    let start = match (http, https) {
+        (Some(a), Some(b)) => a.min(b),
+        (Some(a), None) | (None, Some(a)) => a,
+        (None, None) => return String::new(),
+    };
+    let rest = &text[start..];
+    let end = rest
+        .find(|ch: char| !ch.is_ascii_graphic())
+        .unwrap_or(rest.len());
+    let mut candidate = &rest[..end];
+    while let Some(last) = candidate.chars().last() {
+        if matches!(
+            last,
+            '.' | ',' | ';' | '!' | ')' | ']' | '}' | '>' | '"' | '\'' | '`'
+        ) {
+            candidate = &candidate[..candidate.len() - last.len_utf8()];
+        } else {
+            break;
+        }
+    }
+    candidate.to_owned()
+}
+
+/// 是否为 `xhslink.com` 短链。
+#[must_use]
+pub fn is_short_link(url: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(url) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let host = host.to_ascii_lowercase();
+    host == "xhslink.com" || host.ends_with(".xhslink.com")
+}
+
+/// 解析 `xhslink.com` 短链：跟随官方 302 跳转返回目标 URL（不携带 Cookie）。
+///
+/// 短链服务只返回跳转地址；调用方负责限流/风控守卫与解析目标链接。
+pub async fn resolve_short_link(url: &str) -> Result<String, ApiError> {
+    let release = crate::profile::PcReleaseProfile::v6_57_6();
+    let http = WireClient::new(&release.tls_emulation)
+        .map_err(|err| ApiError::Transport(err.to_string()))?;
+    let request = WireRequest {
+        method: "GET".to_owned(),
+        url: url.to_owned(),
+        headers: vec![
+            ("user-agent".to_owned(), release.user_agent.clone()),
+            (
+                "accept".to_owned(),
+                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8".to_owned(),
+            ),
+        ],
+        body: None,
+        timeout: Some(REQUEST_TIMEOUT),
+    };
+    let response = http
+        .execute(&request)
+        .await
+        .map_err(|err| ApiError::Transport(err.to_string()))?;
+    if (300..=399).contains(&response.status)
+        && let Some(location) = response
+            .header("location")
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    {
+        if location.starts_with("http://") || location.starts_with("https://") {
+            return Ok(location.to_owned());
+        }
+        if let Some(rest) = location.strip_prefix("//") {
+            return Ok(format!("https:{rest}"));
+        }
+        if location.starts_with('/')
+            && let Ok(parsed) = url::Url::parse(url)
+        {
+            let host = parsed.host_str().unwrap_or_default();
+            return Ok(format!("{}://{host}{location}", parsed.scheme()));
+        }
+    }
+    // 少数情况下短链返回 200 + HTML 内嵌目标地址：兜底提取含 explore / discovery 的链接
+    let body = String::from_utf8_lossy(&response.body);
+    for marker in [
+        "xiaohongshu.com/explore/",
+        "xiaohongshu.com/discovery/item/",
+    ] {
+        if body.contains(marker) {
+            let candidate = extract_first_url(&body);
+            if candidate.contains(marker) {
+                return Ok(candidate);
+            }
+            // 页面里可能先出现静态资源 URL；从 marker 位置反推 http 前缀
+            if let Some(position) = body.find(marker) {
+                let head = &body[..position];
+                if let Some(start) = head.rfind("http") {
+                    let rest = &body[start..];
+                    let end = rest
+                        .find(|ch: char| !ch.is_ascii_graphic())
+                        .unwrap_or(rest.len());
+                    return Ok(rest[..end]
+                        .trim_end_matches(['.', ',', ';', ')', ']', '>', '"', '\''])
+                        .to_owned());
+                }
+            }
+        }
+    }
+    Err(ApiError::Api(format!(
+        "短链未返回跳转地址（HTTP {}）",
+        response.status
+    )))
+}
+
 /// 用户链接 → `(user_id, xsec_token)`：`user_id` 取路径末段，`xsec_token` 取 query 的
 /// 最后一个同名值（对应上游 `urlparse` + `_get_query_params` 的语义）。
 fn parse_user_url(user_url: &str) -> (String, String) {
@@ -2821,6 +2937,31 @@ mod extra_tests {
             Some("https://sns-video.xhscdn.com/abc.mp4")
         );
         assert_eq!(extract_og_video("<html></html>"), None);
+    }
+
+    #[test]
+    fn share_text_url_and_short_link_detection() {
+        assert_eq!(
+            extract_first_url(
+                "74 咖啡探店指南 http://xhslink.com/a/short，复制本条信息，打开【小红书】App查看精彩内容！"
+            ),
+            "http://xhslink.com/a/short"
+        );
+        assert_eq!(
+            extract_first_url("看看这个 <https://www.xiaohongshu.com/explore/n1?xsec_token=tok>。"),
+            "https://www.xiaohongshu.com/explore/n1?xsec_token=tok"
+        );
+        assert_eq!(
+            extract_first_url("plain text https://example.com/a?b=1, next"),
+            "https://example.com/a?b=1"
+        );
+        assert_eq!(extract_first_url("没有链接"), "");
+        assert!(is_short_link("http://xhslink.com/a/short"));
+        assert!(is_short_link("https://www.xhslink.com/a/short"));
+        assert!(!is_short_link(
+            "https://www.xiaohongshu.com/explore/n1?xsec_token=tok"
+        ));
+        assert!(!is_short_link("not a url"));
     }
 
     #[test]

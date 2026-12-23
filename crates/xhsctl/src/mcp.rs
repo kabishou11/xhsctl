@@ -658,21 +658,18 @@ fn apply_controls(mut data: Value, args: &JsonObject) -> Value {
     data
 }
 
-fn note_ref(args: &JsonObject) -> Result<(String, String), CtlError> {
-    let (note_id, mut token) = if let Some(url) = get_str(args, "url") {
-        let (note_id, token) = parse_note_url(&url);
-        if note_id.is_empty() {
-            return Err(CtlError::new(ErrorKind::Usage, "无法从 url 解析 note_id"));
-        }
-        (note_id, get_str(args, "xsec_token").unwrap_or(token))
-    } else {
-        let note_id = get_str(args, "note_id")
-            .ok_or_else(|| CtlError::new(ErrorKind::Usage, "需要 url 或 note_id"))?;
-        (note_id, get_str(args, "xsec_token").unwrap_or_default())
-    };
-    if token.is_empty() {
-        token = crate::cached_xsec_token(&note_id).unwrap_or_default();
+async fn note_ref(args: &JsonObject) -> Result<(String, String), CtlError> {
+    if let Some(url) = get_str(args, "url") {
+        let explicit = get_str(args, "xsec_token");
+        let (note_id, token, _source) = crate::resolve_note_ref(&url, explicit.as_deref()).await?;
+        return Ok((note_id, token));
     }
+    let note_id = get_str(args, "note_id")
+        .ok_or_else(|| CtlError::new(ErrorKind::Usage, "需要 url 或 note_id"))?;
+    let token = get_str(args, "xsec_token")
+        .filter(|token| !token.is_empty())
+        .or_else(|| crate::cached_xsec_token(&note_id))
+        .unwrap_or_default();
     Ok((note_id, token))
 }
 
@@ -681,7 +678,8 @@ fn user_ref(args: &JsonObject) -> Result<String, CtlError> {
         return Ok(user_id);
     }
     if let Some(url) = get_str(args, "url") {
-        let (user_id, _) = parse_note_url(&url);
+        let normalized = crate::normalize_user_ref(&url);
+        let (user_id, _) = parse_note_url(&normalized);
         if !user_id.is_empty() {
             return Ok(user_id);
         }
@@ -862,7 +860,7 @@ async fn dispatch_search_suggest(args: &JsonObject) -> Result<Value, CtlError> {
 }
 
 async fn dispatch_get_note(args: &JsonObject) -> Result<Value, CtlError> {
-    let (note_id, mut xsec_token) = note_ref(args)?;
+    let (note_id, mut xsec_token) = note_ref(args).await?;
     let mut api = load_api()?;
     if xsec_token.is_empty() {
         xsec_token = api
@@ -880,7 +878,7 @@ async fn dispatch_get_note(args: &JsonObject) -> Result<Value, CtlError> {
 }
 
 async fn dispatch_get_note_comments(args: &JsonObject) -> Result<Value, CtlError> {
-    let (note_id, mut xsec_token) = note_ref(args)?;
+    let (note_id, mut xsec_token) = note_ref(args).await?;
     let limit = get_usize(args, "limit").unwrap_or(100).clamp(1, 500);
     let mut api = load_api()?;
     if xsec_token.is_empty() {
@@ -974,7 +972,7 @@ async fn dispatch_get_notifications() -> Result<Value, CtlError> {
 }
 
 async fn dispatch_download_note(args: &JsonObject) -> Result<Value, CtlError> {
-    let (note_id, mut xsec_token) = note_ref(args)?;
+    let (note_id, mut xsec_token) = note_ref(args).await?;
     let mut api = load_api()?;
     if xsec_token.is_empty() {
         xsec_token = api
@@ -1135,7 +1133,7 @@ async fn dispatch_creator_me() -> Result<Value, CtlError> {
 }
 
 async fn dispatch_comment_analysis(args: &JsonObject) -> Result<Value, CtlError> {
-    let (note_id, xsec_token) = note_ref(args)?;
+    let (note_id, xsec_token) = note_ref(args).await?;
     let limit = get_usize(args, "limit");
     let (data, _) =
         crate::comments_analysis_data(&note_id, &xsec_token, "pc_search", limit).await?;

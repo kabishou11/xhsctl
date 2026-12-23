@@ -878,6 +878,61 @@ fn asset_library_add_list_remove() {
 }
 
 #[test]
+fn mock_share_text_and_short_link_refs() {
+    let home = temp_home();
+    let server = common::MockServer::start();
+    common::write_mock_session(&home);
+    let endpoints = server.endpoints_json();
+    let env = [("XHSCTL_TEST_ENDPOINTS", endpoints.as_str())];
+
+    // 1) 整段分享文案 + xhslink 短链 → 解析 302 → 笔记详情
+    let share_text =
+        "74 咖啡探店指南 http://xhslink.com/a/short，复制本条信息，打开【小红书】App查看精彩内容！";
+    let (code, json, _) = run_env(&["--format", "json", "note", share_text], &home, &env);
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["items"][0]["id"], "note-3");
+    let requests = server.requests();
+    assert!(
+        requests.iter().any(|line| line == "GET /a/short"),
+        "应请求短链地址: {requests:?}"
+    );
+
+    // 2) 整段分享文案 + 直链（带 xsec_token 与 xsec_source）
+    let direct = "看看这个 https://www.xiaohongshu.com/explore/note-1?xsec_token=tok-1&xsec_source=pc_share 不错";
+    let (code, json, _) = run_env(&["--format", "json", "comments", direct], &home, &env);
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["note_id"], "note-1");
+
+    // 3) track 也接受分享文案 + 短链，并写入指标库
+    let (code, json, _) = run_env(&["--format", "json", "track", share_text], &home, &env);
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["tracked"], true);
+    assert_eq!(json["data"]["note_id"], "note-3");
+
+    // 4) user / benchmark 接受含用户主页链接的分享文案
+    let user_text = "推荐关注 https://www.xiaohongshu.com/user/profile/u1 的主页";
+    let (code, json, _) = run_env(&["--format", "json", "user", user_text], &home, &env);
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["user_id"], "u1");
+    let (code, json, _) = run_env(
+        &[
+            "--format",
+            "json",
+            "benchmark",
+            "analyze",
+            user_text,
+            "--limit",
+            "2",
+        ],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["user_id"], "u1");
+    assert_eq!(json["data"]["analysis"]["count"], 2);
+}
+
+#[test]
 fn mock_benchmark_analyze_end_to_end() {
     let home = temp_home();
     let server = common::MockServer::start();

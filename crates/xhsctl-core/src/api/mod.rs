@@ -25,8 +25,8 @@ pub use creator_login::{
 pub use live::LiveApi;
 pub use pc::{
     AggregateLimits, ApiError, ApiResult, Collected, HomefeedParams, MAX_ITEMS_LIMIT, PcApi,
-    RequestBody, SearchNoteParams, SignFormat, TrendingQueriesParams, fetch_note_video_url,
-    no_water_img_url, parse_note_url,
+    RequestBody, SearchNoteParams, SignFormat, TrendingQueriesParams, extract_first_url,
+    fetch_note_video_url, is_short_link, no_water_img_url, parse_note_url, resolve_short_link,
 };
 pub use pc_auth::{AuthError, LoginSource, PcAuth, PcAuthInput};
 pub use pc_login::{PcLoginClient, PcLoginError, WebsectigaRuntime};

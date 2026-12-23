@@ -68,7 +68,7 @@ xhsctl im inbox --limit 20                          # 私信未读会话 + 待�
 | 搜索（6 维筛选） | `xhsctl search "关键词" [--sort 0..4] [--note-type 0..2] [--note-time 0..3] [--note-range 0..3] [--distance 0..2] [--geo JSON] [--limit N]` |
 | 搜索用户 / 联想 / onebox / 筛选 | `search "词" --users`、`discover onebox "词"`、`discover filter "词" --search-id <id>` |
 | 笔记与评论 | `note <url|note_id|短序号>`、`note ... --comments --limit 100`、`comments <url|note_id|短序号>`、`sub-comments <引用> <comment_id>` |
-| 用户 | `user <url|user_id|me>`（`--notes` / `--likes` / `--collects`，`--limit`）；数据接口 406 时可加全局 `--sign-format xyw` |
+| 用户 | `user <url|user_id|me>`（也接受含主页链接的分享文案；`--notes` / `--likes` / `--collects`，`--limit`）；数据接口 406 时可加全局 `--sign-format xyw` |
 | 发现 | `discover trending` / `channels` / `board <user_id>` / `dqa <source>` / `suggest "关键词"` |
 | 选题与对标 | `research "词" --save [--md file]`、`topic add|list|update|remove`、`benchmark add|list|remove`、`benchmark analyze <user> [--limit N]`（只读互动分布/词频/代表笔记）；`overview` 展示待发选题；`creator publish --topic-id` 成功后回写选题为已发布 |
 | 蒲公英 / 千帆（只读） | `pgy categories|users|user|fans|fans-history|notes|self-info`、`qf categories|users|user|cooperation|shop|item|fans` |
@@ -93,6 +93,7 @@ xhsctl im inbox --limit 20                          # 私信未读会话 + 待�
 
 - 基础：`xhs_status` · `xhs_doctor` · `xhs_risk_status` · `xhs_get_me` · `xhs_download_note`
 - 搜索与发现：`xhs_search_notes` · `xhs_search_users` · `xhs_search_suggest` · `xhs_search_filter` · `xhs_get_trending`
+- 笔记引用输入：`note` / `comments` / `sub-comments` / `track` / `download` / `collect note` 与 MCP 笔记工具都接受整段分享文案与 `xhslink.com` 短链（自动提取 URL、跟随官方 302、解析 `xsec_token`/`xsec_source`；短链请求计入限流/日预算并受风控守卫约束）。
 - 笔记与用户：`xhs_get_note` · `xhs_get_note_comments` · `xhs_comment_analysis` · `xhs_get_user` · `xhs_get_user_notes` · `xhs_get_user_likes` · `xhs_get_user_collects` · `xhs_get_feed`
 - 调研与运营：`xhs_research` · `xhs_list_tracked` · `xhs_report` · `xhs_audit_list` · `xhs_list_topics` · `xhs_list_benchmarks` · `xhs_list_assets` · `xhs_list_publish_history` · `xhs_analyze_user` · `xhs_publish_preview`
 - 通知与创作：`xhs_get_notifications` · `xhs_get_notifications_detail` · `xhs_get_inbox` · `xhs_get_creator_me` · `xhs_get_creator_notes` · `xhs_get_creator_topics`

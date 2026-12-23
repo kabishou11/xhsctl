@@ -18,7 +18,8 @@ use xhsctl_core::api::{
     ApiError, ApiResult, AuthError, CreatorApi, CreatorLoginClient, CreatorLoginError,
     CreatorProfile, CreatorUserInfo, LiveApi, MAX_ITEMS_LIMIT, PcApi, PcAuth, PcAuthInput,
     PcLoginClient, PgyClient, PostNoteInput, PushClient, QfClient, SearchNoteParams, SignFormat,
-    TrendingQueriesParams, UploadMediaResult, no_water_img_url, parse_note_url,
+    TrendingQueriesParams, UploadMediaResult, extract_first_url, is_short_link, no_water_img_url,
+    parse_note_url, resolve_short_link,
 };
 use xhsctl_core::db::{Db, MetricPoint, NewPublish, TrackedNote};
 use xhsctl_core::download::{DownloadLimits, download_media_to_dir_with};
@@ -2328,7 +2329,7 @@ async fn cmd_note(
     comments: bool,
     limit: Option<usize>,
 ) -> Result<(Value, Value), CtlError> {
-    let (note_id, token, source) = resolve_note_ref(url, None)?;
+    let (note_id, token, source) = resolve_note_ref(url, None).await?;
     let mut api = load_api()?;
     let (xsec_token, xsec_source) = ensure_note_token(&mut api, &note_id, token, source).await?;
     if comments {
@@ -2362,6 +2363,12 @@ async fn cmd_user(
     collects: bool,
     limit: Option<usize>,
 ) -> Result<(Value, Value), CtlError> {
+    let extracted = extract_first_url(url);
+    let url = if extracted.is_empty() {
+        url
+    } else {
+        extracted.as_str()
+    };
     let modes = usize::from(notes) + usize::from(likes) + usize::from(collects);
     if modes > 1 {
         return Err(CtlError::new(
@@ -2540,7 +2547,70 @@ fn save_recent_index(items: &[Value], xsec_source: &str) {
 /// 解析笔记引用：短序号（最近列表第 N 条，1-based）/ 链接 / 裸 note_id。
 ///
 /// 返回 `(note_id, xsec_token, xsec_source)`；token 缺省时依次回退最近列表索引与已追踪笔记。
-fn resolve_note_ref(
+fn short_link_endpoint_override() -> Option<String> {
+    let raw = std::env::var("XHSCTL_TEST_ENDPOINTS").ok()?;
+    if raw.trim().is_empty() {
+        return None;
+    }
+    let value: Value = serde_json::from_str(&raw).ok()?;
+    let base = value
+        .get("short_link")
+        .and_then(Value::as_str)?
+        .trim_end_matches('/');
+    (!base.is_empty()).then(|| base.to_owned())
+}
+
+/// 解析 `xhslink.com` 短链为真实目标链接（计入限流/日预算，受风控守卫约束）。
+async fn resolve_short_link_ref(url: &str) -> Result<String, CtlError> {
+    check_risk_guard()?;
+    let target = if let Some(base) = short_link_endpoint_override() {
+        url.find("xhslink.com").map_or_else(
+            || url.to_owned(),
+            |pos| format!("{base}{}", &url[pos + "xhslink.com".len()..]),
+        )
+    } else {
+        url.to_owned()
+    };
+    let mut limiter =
+        xhsctl_core::policy::RateLimiter::new(xhsctl_core::policy::RateLimitConfig::default());
+    let budget = BudgetStore::default_location();
+    budget.restore_into(&mut limiter);
+    if let Err(err) = limiter.acquire().await {
+        return Err(CtlError::new(ErrorKind::RateLimited, err.to_string()));
+    }
+    budget.persist(&limiter);
+    let location = resolve_short_link(&target)
+        .await
+        .map_err(|err| api_err(&err))?;
+    let location = extract_first_url(&location);
+    if location.is_empty() {
+        return Err(CtlError::new(ErrorKind::Failure, "短链跳转地址无法解析"));
+    }
+    Ok(location)
+}
+
+fn xsec_source_from_url(url: &str) -> String {
+    url.find("xsec_source=")
+        .map(|start| {
+            let rest = &url[start + "xsec_source=".len()..];
+            rest.split(['&', '#']).next().unwrap_or_default().to_owned()
+        })
+        .filter(|source| !source.is_empty())
+        .unwrap_or_else(|| "pc_search".to_owned())
+}
+
+/// 用户引用归一化：从分享文案中提取 URL，否则保留原输入。
+pub(crate) fn normalize_user_ref(input: &str) -> String {
+    let extracted = extract_first_url(input);
+    if extracted.is_empty() {
+        input.trim().to_owned()
+    } else {
+        extracted
+    }
+}
+
+/// 解析笔记引用：支持短序号、note_id、分享链接、整段分享文案与 `xhslink.com` 短链。
+pub(crate) async fn resolve_note_ref(
     input: &str,
     explicit_token: Option<&str>,
 ) -> Result<(String, String, String), CtlError> {
@@ -2548,6 +2618,12 @@ fn resolve_note_ref(
     if input.is_empty() {
         return Err(CtlError::new(ErrorKind::Usage, "笔记引用不能为空"));
     }
+    let extracted = extract_first_url(input);
+    let input = if extracted.is_empty() {
+        input
+    } else {
+        extracted.as_str()
+    };
     if input.chars().all(|ch| ch.is_ascii_digit()) {
         let index = input.parse::<usize>().unwrap_or(0);
         let entries = IndexStore::default_location().load().map_err(store_err)?;
@@ -2575,6 +2651,13 @@ fn resolve_note_ref(
         };
         return Ok((entry.note_id.clone(), token, source));
     }
+    let resolved;
+    let input = if is_short_link(input) {
+        resolved = resolve_short_link_ref(input).await?;
+        resolved.as_str()
+    } else {
+        input
+    };
     let (parsed_id, url_token) = parse_note_url(input);
     let note_id = if !parsed_id.is_empty() {
         parsed_id
@@ -2583,13 +2666,13 @@ fn resolve_note_ref(
     } else {
         return Err(CtlError::new(
             ErrorKind::Usage,
-            "无法从链接解析 note_id（可传分享链接、note_id 或短序号）",
+            "无法从链接解析 note_id（可传分享文案、分享链接、短链、note_id 或短序号）",
         ));
     };
     let explicit = explicit_token
         .filter(|token| !token.is_empty())
         .map(ToOwned::to_owned);
-    let mut source = "pc_search".to_owned();
+    let mut source = xsec_source_from_url(input);
     let token = if let Some(token) = explicit {
         token
     } else if !url_token.is_empty() {
@@ -2598,10 +2681,11 @@ fn resolve_note_ref(
         if let Some(entry) = index_lookup_note(&note_id)
             && !entry.xsec_source.is_empty()
         {
-            source = entry.xsec_source;
+            source.clone_from(&entry.xsec_source);
         }
         token
     } else {
+        "pc_search".clone_into(&mut source);
         String::new()
     };
     Ok((note_id, token, source))
@@ -2632,7 +2716,7 @@ async fn cmd_track(
             "需要提供笔记链接，或用 --all 刷新全部已追踪笔记",
         ));
     };
-    let (note_id, token, source) = resolve_note_ref(url, None)?;
+    let (note_id, token, source) = resolve_note_ref(url, None).await?;
     let mut api = load_api()?;
     let (xsec_token, xsec_source) = ensure_note_token(&mut api, &note_id, token, source).await?;
     let result = api
@@ -3888,12 +3972,13 @@ pub(crate) async fn analyze_user_notes(
     user: &str,
     limit: Option<usize>,
 ) -> Result<(Value, Value), CtlError> {
-    let (user_id, _) = parse_note_url(user);
+    let user = normalize_user_ref(user);
+    let (user_id, _) = parse_note_url(&user);
     let user_id = if user_id.is_empty() {
         if user.starts_with("http") || user.contains('/') {
             return Err(CtlError::new(
                 ErrorKind::Usage,
-                "无法从链接解析 user_id（可传主页链接或 user_id）",
+                "无法从链接解析 user_id（可传主页链接、分享文案或 user_id）",
             ));
         }
         user.trim().to_owned()
@@ -3903,11 +3988,11 @@ pub(crate) async fn analyze_user_notes(
     if user_id.is_empty() {
         return Err(CtlError::new(
             ErrorKind::Usage,
-            "缺少 user_id（可传主页链接或 user_id）",
+            "缺少 user_id（可传主页链接、分享文案或 user_id）",
         ));
     }
     let profile_url = if user.starts_with("http") {
-        user.to_owned()
+        user
     } else {
         format!("https://www.xiaohongshu.com/user/profile/{user_id}")
     };
@@ -3978,11 +4063,12 @@ async fn cmd_benchmark(action: &BenchmarkAction) -> Result<(Value, Value), CtlEr
             note,
             tags,
         } => {
-            let user_id = if user.starts_with("http") {
-                let (parsed, _) = parse_note_url(user);
+            let user_ref = normalize_user_ref(user);
+            let user_id = if user_ref.starts_with("http") {
+                let (parsed, _) = parse_note_url(&user_ref);
                 parsed
             } else {
-                user.trim().to_owned()
+                user_ref
             };
             if user_id.is_empty() {
                 return Err(CtlError::new(
@@ -4250,7 +4336,7 @@ async fn collect_note(
     with_media: bool,
     xlsx: bool,
 ) -> Result<(Value, Value), CtlError> {
-    let (note_id, token, _source) = resolve_note_ref(note, None)?;
+    let (note_id, token, _source) = resolve_note_ref(note, None).await?;
     let item = json!({"id": note_id, "xsec_token": token});
     let mut api = load_api()?;
     let root = Path::new(out);
@@ -4619,7 +4705,7 @@ async fn collect_items(
 }
 
 async fn cmd_download(url: &str, out: &str) -> Result<(Value, Value), CtlError> {
-    let (note_id, token, source) = resolve_note_ref(url, None)?;
+    let (note_id, token, source) = resolve_note_ref(url, None).await?;
     let mut api = load_api()?;
     let (xsec_token, xsec_source) = ensure_note_token(&mut api, &note_id, token, source).await?;
     let result = api
@@ -6069,7 +6155,7 @@ pub(crate) async fn comments_analysis_data(
 }
 
 async fn cmd_comments(url: &str, limit: Option<usize>) -> Result<(Value, Value), CtlError> {
-    let (note_id, xsec_token, xsec_source) = resolve_note_ref(url, None)?;
+    let (note_id, xsec_token, xsec_source) = resolve_note_ref(url, None).await?;
     comments_analysis_data(&note_id, &xsec_token, &xsec_source, limit).await
 }
 
@@ -6081,7 +6167,7 @@ async fn cmd_sub_comments(
     if comment_id.trim().is_empty() {
         return Err(CtlError::new(ErrorKind::Usage, "comment_id 不能为空"));
     }
-    let (note_id, xsec_token, _source) = resolve_note_ref(note, None)?;
+    let (note_id, xsec_token, _source) = resolve_note_ref(note, None).await?;
     let max_items = limit.unwrap_or(100).clamp(1, MAX_ITEMS_LIMIT);
     let mut api = load_api()?;
     let mut cursor = String::new();

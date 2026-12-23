@@ -62,7 +62,7 @@ impl MockServer {
     pub fn endpoints_json(&self) -> String {
         let base = &self.base;
         format!(
-            r#"{{"api":"{base}","search":"{base}","security":"{base}","web":"{base}","login":"{base}","captcha":"{base}","sem":"{base}","creator_api":"{base}","live":"{base}","pgy":"{base}","upload":"{base}"}}"#
+            r#"{{"api":"{base}","search":"{base}","security":"{base}","web":"{base}","login":"{base}","captcha":"{base}","sem":"{base}","creator_api":"{base}","live":"{base}","pgy":"{base}","upload":"{base}","short_link":"{base}"}}"#
         )
     }
 
@@ -127,6 +127,11 @@ fn handle(stream: &mut TcpStream, hits: &Mutex<Vec<String>>, fail_note_submit: &
     hits.lock()
         .expect("hits 锁")
         .push(format!("{method} {path}"));
+    if path.split('?').next() == Some("/a/short") {
+        let response = "HTTP/1.1 302 Found\r\nlocation: https://www.xiaohongshu.com/explore/note-3?xsec_token=tok-3&xsec_source=pc_share\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+        let _ = stream.write_all(response.as_bytes());
+        return;
+    }
     let body_text = String::from_utf8_lossy(&body);
     let body_out = scripted(&path, &body_text, fail_note_submit.load(Ordering::SeqCst));
     let response = format!(

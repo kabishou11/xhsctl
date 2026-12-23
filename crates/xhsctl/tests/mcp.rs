@@ -308,6 +308,20 @@ fn mock_endpoints_tool_flow() {
         "投影后只保留指定字段"
     );
 
+    // xhs_get_note：url 可直接传整段分享文案（从文案中提取 URL + xsec_token）
+    client.send(&json!({
+        "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+        "params": {
+            "name": "xhs_get_note",
+            "arguments": {"url": "看看这篇 https://www.xiaohongshu.com/explore/note-1?xsec_token=tok-1 复制"}
+        }
+    }));
+    let note = client.read();
+    assert_eq!(note["result"]["isError"], false, "{note}");
+    let text = note["result"]["content"][0]["text"].as_str().expect("text");
+    let payload: Value = serde_json::from_str(text).expect("JSON");
+    assert_eq!(payload["items"][0]["id"], "note-1");
+
     // xhs_comment_analysis
     client.send(&json!({
         "jsonrpc": "2.0", "id": 4, "method": "tools/call",

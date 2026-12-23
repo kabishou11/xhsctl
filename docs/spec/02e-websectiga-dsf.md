@@ -59,7 +59,7 @@
 ### 2.2 CLI 的流程与门禁（`R/xhs_utils/xhs_core/js/websectiga_cli.js`）
 
 1. 从 **stdin 整体**读 UTF-8 文本，`JSON.parse(text || '{}')`（`:10-11`）。
-2. `sourceCode = String(input.code || '')`；门禁：`sourceCode.length < 1000` 或不匹配正则 `/\w+\(\)\(window,\{/` → 抛 `Error('invalid scripting JSVMP code')`（`:12-15`）。即程序必须形如 `xxx()(window,{…` 开头（obfuscator.io 风格的立即调用，首参为 `window`）。
+2. `sourceCode = String(input.code || '')`；门禁：`sourceCode.length < 1000` 或不匹配正则 `/\w+\(\)\(window,\{/` → 抛 `Error('invalid scripting JSVMP code')`（`:12-15`）。正则不带锚点，即程序文本中必须含有 `xxx()(window,{` 形态的片段（obfuscator.io 风格的立即调用，首参为 `window`）。
 3. 默认值：UA 缺省为 Chrome/**150** 字符串（`:16`）、`platform` 缺省 `'Win32'`（`:17`）、`pageUrl` 缺省 `https://www.xiaohongshu.com/explore?channel_id=homefeed_recommend`（`:18`）。两个调用方都显式传了 UA，所以缺省值在生产路径不生效。
 4. 构建伪装宿主（见 2.4），`env.init(...)`。
 5. `vm.runInThisContext(sourceCode, { filename: 'xhs-scripting-response.js', timeout: Number(input.timeoutMs || 10000) })`（`:205-208`）。

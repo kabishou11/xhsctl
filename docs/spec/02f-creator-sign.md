@@ -171,7 +171,7 @@ generate_request_params(auth, api, data='', method='POST', *,
 **设备标签如何进入签名**（`mns.js:156`, `:167-176`, `:195-200`；`sign.js:137`, `:144-154`）：
 
 - `deviceTag = 'nop'`（`0201` 冷启动）：包尾 16 字节 = `MD5(api) ⊕ vKey`，不执行 `_dsf`。
-- `deviceTag = 'a1'`（`0101`）：包尾 16 字节 = `_dsf(null, le64(now) ‖ MD5(api)) ⊕ vKey`，`_dsf` 来自服务端 DS 程序，在 `vm.runInNewContext` 中执行（详见 `02e`）。`vKey = version & 0xff`，`version` 是每次签名 `secrets.randbits(32)` 的随机 u32。
+- `deviceTag = 'a1'`（`0101`）：包尾 16 字节 = `_dsf(null, le64(now) ‖ MD5(api)) ⊕ vKey`，`_dsf` 来自服务端 DS 程序，在 `vm.runInNewContext` 中执行（详见 `02e-websectiga-dsf.md`）。`vKey = version & 0xff`，`version` 是每次签名 `secrets.randbits(32)` 的随机 u32。
 - 包尾前有 1 字节长度 `0x10`；`deviceTag` 本身以 `[长度][UTF-8 字节]` 写在包尾段之前。
 
 **档位门禁**（`runtime.py:26-32`, `:147-157`）：
@@ -181,7 +181,7 @@ generate_request_params(auth, api, data='', method='POST', *,
 | `0201` | `mns0201_` | 200 |
 | `0101` | `mns0101_` | 196 / 197 / 198 |
 
-不满足 → `RuntimeError(f'Creator signer gate failed: tier={tier}, prefix={x3[:12]}, len={len(x3)}')`。`x3` 是 `mns.js` 的输出：`0201` = XXTEA(自定义 DELTA `1013904243`，密钥 `utf8("e6483ca2a1eed5e3")`) + 自定义 base64；`0101` = 与固定密钥流逐字节异或 + 自定义 Base58（`mns.js:21-31`, `:238-245`, `:257-322`）。包的其余字段与 PC 相同，见 MNS 文档。
+不满足 → `RuntimeError(f'Creator signer gate failed: tier={tier}, prefix={x3[:12]}, len={len(x3)}')`。`x3` 是 `mns.js` 的输出：`0201` = XXTEA(自定义 DELTA `1013904243`，密钥 `utf8("e6483ca2a1eed5e3")`) + 自定义 base64；`0101` = 与固定密钥流逐字节异或 + 自定义 Base58（`mns.js:21-31`, `:238-245`, `:257-322`）。包的其余字段与 PC 相同，见 `02b-mns.md` §3。
 
 ### 3.5 `X-s` 信封（`sign.js:67-83`, `:172-189`）
 
@@ -219,7 +219,7 @@ Creator（`appId !== 'xhs-pc-web'`）**删除** `x5/x6/x7`（`:184-188`）。编
 | `x11` | `'normal'` |
 | `x12` | `dsl_pair` = `"<dsllt>;<dsl>"`，`dsl` 为空时写作 `undefined`（`state.py:598-601`） |
 
-`b1` 的生成本身见 b1 文档；Creator 侧要点：`current_b1(now, profile_name)` 按 profile 名缓存同一页面的 b1（`state.py:565-596`），登录页与笔记管理页各有 `b1Profiles`（`reference_profile.json:169-228`）。
+`b1` 的生成本身见 `02a-sign-core.md` §5；Creator 侧要点：`current_b1(now, profile_name)` 按 profile 名缓存同一页面的 b1（`state.py:565-596`），登录页与笔记管理页各有 `b1Profiles`（`reference_profile.json:169-228`）。
 
 ### 3.7 `profileData`（`R/xhs_utils/xhs_creator/js/profile.js`）
 
@@ -347,9 +347,9 @@ sign = MD5( "hIJXulBFYcGRQjrz" + value + hex(floor-ish(now_ms / 1000)) ) 的小�
 | `X-s` 信封 | `x0..x4` + `x5 = md5Full 的 hex`；有 `webSsk` 时再加 `x6/x7` | 仅 `x0..x4` | `sign.js:174-188` |
 | `X-S-Common` | 同结构 | 同结构；`x4 = '1.26.0'`，`x1 = '4.3.6'`，`x3 = 'ugc'` | `xs_common.js:58-74` |
 | `dsl_pair` | `"{dsllt};{dsl}"`，`dsl` 为空抛 `ValueError('_dsl 为空')` | `"{dsllt};{dsl or 'undefined'}"` | `xhs_pc/state.py:678-689`；`xhs_creator/state.py:598-601` |
-| DS 拉取 | `DsFetcher` 只取值；Referer `https://www.xiaohongshu.com/` | `DsFetcher('ugc')` 取 `(值, 程序全文)`；Referer `https://creator.xiaohongshu.com/` | 见 `02e` §3 |
+| DS 拉取 | `DsFetcher` 只取值；Referer `https://www.xiaohongshu.com/` | `DsFetcher('ugc')` 取 `(值, 程序全文)`；Referer `https://creator.xiaohongshu.com/` | 见 `02e-websectiga-dsf.md` §3 |
 | DS 刷新 | 300 s 缓存 | 300 s 缓存 + `now - dsllt ≥ 15 min` 时强制重取并重置 `dsllt` | `xhs_creator/auth.py:243-261` |
-| 参与 MQN 签名的 Cookie | `document_cookie`：去掉 `acw_tc, web_session, secure_session, id_token, customer-sso-sid, access-token-creator.xiaohongshu.com, galaxy_creator_session_id` | 整个 `cookie_map` 的 `'; '` 拼接（含登录态） | `xhs_pc/state.py:478-494`；`xhs_creator/params.py:302` |
+| 参与 MNS 签名的 Cookie | `document_cookie`：去掉 `acw_tc, web_session, secure_session, id_token, customer-sso-sid, access-token-creator.xiaohongshu.com, galaxy_creator_session_id` | 整个 `cookie_map` 的 `'; '` 拼接（含登录态） | `xhs_pc/state.py:478-494`；`xhs_creator/params.py:302` |
 | profileData `x57` | 同上 `document_cookie`；未提供时写 `ets={ets}; domain=.xiaohongshu.com; path=/; max-age=2592000` | 白名单顺序 `ets, a1, webId, gid, abRequestId, webBuild, xsecappid, websectiga, sec_poison_id, loadts` | `xhs_pc/js/profile.js:83-85`；`xhs_creator/state.py:21-24`, `:57-69` |
 | profileData `x83` | base64 解码 JSON，把 `d[idx] = i12Seed` 写入 `i12DynamicIndexes`（参考文件中为 `[]`，即不改）再编码 | 不处理 | `xhs_pc/js/profile.js:7`, `:21-25`, `:86-90`；PC `reference_profile.json:82-83` |
 | profileData `x84` | 用 `telemetryTemplate` 替换 `__TIME_ORIGIN__`（参考文件有模板） | 由 `buildTelemetry` 现拼（无模板） | `xhs_pc/js/profile.js:27-36`, `:91`；`xhs_creator/js/profile.js:16-38`, `:53` |
@@ -377,7 +377,7 @@ sign = MD5( "hIJXulBFYcGRQjrz" + value + hex(floor-ish(now_ms / 1000)) ) 的小�
 5. `q-sign-time` 与 `q-key-time` 是同一个 `"{秒};{秒}"` 串，起点取自 permit 请求的 `x-t` 而非当前时间。
 6. `X-t` 在 MNS 算完之后才采样；`X-S-Common.x9` 是有符号 32 位整数（会出现负号）。
 7. Creator 没有 `0301` 档位，也没有 `X-s` 的 `x5/x6/x7`。
-8. `0101` 档位的包尾必须来自服务端 `_dsf` 程序——这意味着 Rust 侧同样需要嵌入 JS 引擎（见 `02e`）。
+8. `0101` 档位的包尾必须来自服务端 `_dsf` 程序——这意味着 Rust 侧同样需要嵌入 JS 引擎（见 `02e-websectiga-dsf.md`）。
 9. 所有业务 XHR 不带 `sec-ch-ua*`；`authorization` 为空串是否要照搬请自行决定（参考实现如此）。
 10. 发布接口（带 `x-rap-param`）的头顺序在参考实现里未经排序校验，照搬时注意 3.1 末尾说明。
 

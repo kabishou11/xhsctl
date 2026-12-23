@@ -17,7 +17,7 @@
 ## 快速开始 / Quick start
 
 ```bash
-# 安装：下载 GitHub Releases 预编译包（已发布 tag 时可用）
+# 安装：下载 GitHub Releases 预编译包（已发布 tag 时可用；可用 XHSCTL_DOWNLOAD_BASE 指向镜像）
 curl -fsSL https://raw.githubusercontent.com/kabishou11/xhsctl/main/scripts/install.sh | bash
 
 # 或从源码构建（BoringSSL 需要 cmake）

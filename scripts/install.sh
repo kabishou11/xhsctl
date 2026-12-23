@@ -6,6 +6,8 @@ set -euo pipefail
 REPO="kabishou11/xhsctl"
 INSTALL_DIR="${XHSCTL_INSTALL_DIR:-$HOME/.local/bin}"
 VERSION="${XHSCTL_VERSION:-latest}"
+# 可覆盖下载基址（GitHub 访问慢时指向镜像/自建镜像，布局同 releases）
+BASE_URL="${XHSCTL_DOWNLOAD_BASE:-https://github.com/$REPO/releases}"
 
 os="$(uname -s | tr '[:upper:]' '[:lower:]')"
 arch="$(uname -m)"
@@ -18,9 +20,9 @@ case "$os-$arch" in
 esac
 
 if [ "$VERSION" = "latest" ]; then
-  url="https://github.com/$REPO/releases/latest/download/xhsctl-$target.tar.gz"
+  url="$BASE_URL/latest/download/xhsctl-$target.tar.gz"
 else
-  url="https://github.com/$REPO/releases/download/$VERSION/xhsctl-$target.tar.gz"
+  url="$BASE_URL/download/$VERSION/xhsctl-$target.tar.gz"
 fi
 
 tmp="$(mktemp -d)"
@@ -50,5 +52,5 @@ if [ ! -f "$binary" ]; then
 fi
 mkdir -p "$INSTALL_DIR"
 install -m 755 "$binary" "$INSTALL_DIR/xhsctl"
-echo "已安装到 $INSTALL_DIR/xhsctl（$target）"
+echo "已安装到 $INSTALL_DIR/xhsctl（${target}）"
 echo "提示：确保 $INSTALL_DIR 在 PATH 中；首次使用请运行 xhsctl login。"

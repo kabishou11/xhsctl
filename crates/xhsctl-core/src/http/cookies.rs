@@ -52,7 +52,7 @@ enum Scope {
 }
 
 /// 序号导出形态：`(scope, host, name)` 三元组列表。
-type OrderState = Vec<(String, String, String)>;
+pub type OrderState = Vec<(String, String, String)>;
 
 /// 有序 Cookie 存储。
 #[derive(Debug, Clone, Default)]
@@ -422,6 +422,15 @@ impl HostCookieStore {
                         .join("; "),
                 )
             })
+            .collect()
+    }
+
+    /// 每个 host 的 Cookie 名字列表（`state_snapshot` 用）。
+    #[must_use]
+    pub fn host_cookie_names(&self) -> IndexMap<String, Vec<String>> {
+        self.values
+            .iter()
+            .map(|(host, bucket)| (host.clone(), bucket.keys().cloned().collect()))
             .collect()
     }
 

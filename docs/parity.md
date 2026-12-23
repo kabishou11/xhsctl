@@ -22,6 +22,7 @@
 | 会话状态机：材料表 / tier 决策树 / 状态机 | `xhs_pc/state.py` | 测试通过 | 含 Creator 两档与路由 |
 | 会话状态机：b1 运行时模板 | `state.py` `B1RuntimeState` | 测试通过 | PC + Creator |
 | 会话状态机：`next_sign_context` | `state.py` | 测试通过 | PC + Creator |
+| 鉴权层：`PcAuth`（构造校验 / `acw_tc` 抽离 / 快照） | `xhs_pc/auth.py` `XHSPcAuth` | 测试通过 | 待接 `bootstrap`（user/me）与业务层 |
 | 参数装配：`generate_request_params` | `params.py` | 测试通过 | 校验/签名/头模板 |
 | 设备档案：`PcDeviceProfile` | `state.py` | 测试通过 | 构造 / 回写 / 命名 b1 缓存 |
 | 登录：PC 冷启动链（9 步） | `generate_init_cookies` | 测试通过 | 端到端 mock 服务端 |

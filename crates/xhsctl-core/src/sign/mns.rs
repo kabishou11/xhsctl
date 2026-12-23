@@ -141,6 +141,30 @@ impl Keystreams {
             mns_0101: base64::engine::general_purpose::STANDARD.decode(mns_0101)?,
         })
     }
+
+    /// 内嵌的线上密钥流（`data/mns_keystreams.json` 与 `data/mns_0101_keystream.json`）。
+    ///
+    /// 与上游 `xhs_core/js` 下的同名文件逐字节一致；`parse` 失败视为程序错误。
+    #[must_use]
+    pub fn embedded() -> Self {
+        static EMBEDDED: std::sync::LazyLock<Keystreams> = std::sync::LazyLock::new(|| {
+            fn read(name: &str) -> String {
+                let text = match name {
+                    "main" => include_str!("data/mns_keystreams.json"),
+                    _ => include_str!("data/mns_0101_keystream.json"),
+                };
+                let parsed: serde_json::Value = serde_json::from_str(text)
+                    .unwrap_or_else(|err| panic!("内嵌密钥流 {name} 损坏: {err}"));
+                parsed["b64"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("内嵌密钥流 {name} 缺少 b64 字段"))
+                    .to_owned()
+            }
+            Keystreams::from_base64(&read("main"), &read("0101"))
+                .unwrap_or_else(|err| panic!("内嵌密钥流解析失败: {err}"))
+        });
+        EMBEDDED.clone()
+    }
 }
 
 fn le32(value: u32) -> [u8; 4] {

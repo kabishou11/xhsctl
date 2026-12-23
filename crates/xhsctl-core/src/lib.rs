@@ -5,9 +5,10 @@
 //! 版本常量外置在 [`profile`]，平台更新时改配置不改编译。
 //!
 //! 模块随里程碑逐步落地：签名层 [`sign`]、HTTP 线上形态 [`http`]、
-//! 会话状态机 [`session`]。
+//! 会话状态机 [`session`]、签名请求参数装配 [`params`]。
 
 pub mod http;
+pub mod params;
 pub mod profile;
 pub mod session;
 pub mod sign;

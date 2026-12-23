@@ -1023,6 +1023,151 @@ pub fn build_post_note_image_data(
     })
 }
 
+fn truthy_u32(value: Option<&Value>) -> Option<u32> {
+    match value? {
+        Value::Number(number) => number
+            .as_u64()
+            .and_then(|value| u32::try_from(value).ok())
+            .filter(|value| *value > 0),
+        Value::String(text) => text.parse::<u32>().ok().filter(|value| *value > 0),
+        _ => None,
+    }
+}
+
+fn is_truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(flag) => *flag,
+        Value::Number(number) => number.as_f64().is_some_and(|n| n != 0.0),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(map) => !map.is_empty(),
+    }
+}
+
+/// 视频 body（§5.6.3 `get_post_note_video_data`）。
+#[expect(
+    clippy::too_many_arguments,
+    reason = "与上游 get_post_note_video_data 参数一一对应"
+)]
+#[expect(clippy::too_many_lines, reason = "视频 body 嵌套结构逐字对应上游模板")]
+#[must_use]
+pub fn build_post_note_video_data(
+    title: &str,
+    desc: &str,
+    post_time: Option<&str>,
+    post_loc: &Value,
+    privacy_type: i64,
+    file_info: &UploadMediaResult,
+    cover_info: &UploadMediaResult,
+    metadata: Option<&Value>,
+) -> Value {
+    let default_video = json!({
+        "bitrate": null,
+        "colour_primaries": "BT.709",
+        "duration": 0,
+        "format": "AVC",
+        "frame_rate": 0,
+        "height": file_info.height,
+        "matrix_coefficients": "BT.709",
+        "rotation": 0,
+        "transfer_characteristics": "BT.709",
+        "width": file_info.width,
+    });
+    let video_meta = metadata
+        .and_then(|value| value.get("video"))
+        .cloned()
+        .unwrap_or(default_video);
+    let default_audio = json!({
+        "bitrate": null,
+        "channels": 2,
+        "duration": video_meta.get("duration").and_then(Value::as_i64).unwrap_or(0),
+        "format": "AAC",
+        "sampling_rate": 48000,
+    });
+    let audio_meta = metadata
+        .and_then(|value| value.get("audio"))
+        .cloned()
+        .unwrap_or(default_audio);
+    let format_width = truthy_u32(video_meta.get("width"))
+        .or_else(|| (file_info.width > 0).then_some(file_info.width))
+        .unwrap_or(0);
+    let format_height = truthy_u32(video_meta.get("height"))
+        .or_else(|| (file_info.height > 0).then_some(file_info.height))
+        .unwrap_or(0);
+    let cover_height = (cover_info.height > 0)
+        .then_some(cover_info.height)
+        .or_else(|| truthy_u32(video_meta.get("height")))
+        .unwrap_or(0);
+    let cover_width = (cover_info.width > 0)
+        .then_some(cover_info.width)
+        .or_else(|| truthy_u32(video_meta.get("width")))
+        .unwrap_or(0);
+    let duration_ms = video_meta
+        .get("duration")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    let seconds = (duration_ms / 1000.0 * 1000.0).round() / 1000.0;
+    #[expect(clippy::cast_possible_truncation, reason = "整秒时长转整数")]
+    let duration = if seconds.fract() == 0.0 {
+        json!(seconds as i64)
+    } else {
+        json!(seconds)
+    };
+    let metadata_object = json!({"video": video_meta, "audio": audio_meta});
+    let spectrum = format!("spectrum/{}", file_info.file_id);
+    let cover_spectrum = format!("spectrum/{}", cover_info.file_id);
+    json!({
+        "common": post_common(
+            "video",
+            title,
+            desc,
+            post_time,
+            post_loc,
+            privacy_type,
+            true,
+        ),
+        "image_info": null,
+        "video_info": {
+            "fileid": spectrum,
+            "file_id": spectrum,
+            "format_width": format_width,
+            "format_height": format_height,
+            "video_preview_type": "",
+            "composite_metadata": metadata_object.clone(),
+            "timelines": [],
+            "cover": {
+                "fileid": cover_spectrum,
+                "file_id": cover_spectrum,
+                "height": cover_height,
+                "width": cover_width,
+                "frame": {"ts": 0, "is_user_select": false, "is_upload": false},
+                "stickers": {"version": 2, "neptune": []},
+                "fonts": [],
+                "extra_info_json": r#"{"cover_recommend":{"isUseRecommend":false,"isAiCover":false}}"#,
+            },
+            "chapters": [],
+            "summary": "",
+            "chapter_sync_text": false,
+            "segments": {
+                "count": 1,
+                "need_slice": false,
+                "items": [{
+                    "mute": 0,
+                    "speed": 1,
+                    "start": 0,
+                    "duration": duration,
+                    "transcoded": 0,
+                    "media_source": 1,
+                    "original_metadata": metadata_object,
+                }],
+            },
+            "entrance": "web",
+            "pk_cover_biz_relations": [],
+        },
+    })
+}
+
 /// 从图片字节解析宽高（PNG / JPEG / GIF / WEBP）。
 #[must_use]
 pub fn image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
@@ -1237,17 +1382,16 @@ impl CreatorApi {
     ///
     /// # Errors
     /// 许可失败、图片解码失败或上传返回 4xx/5xx。
+    #[expect(
+        clippy::too_many_lines,
+        reason = "上传流程与上游 upload_media 步骤一一对应"
+    )]
     pub async fn upload_media(
         &mut self,
         bytes: &[u8],
         media_type: &str,
     ) -> Result<UploadMediaResult, ApiError> {
-        if media_type.eq_ignore_ascii_case("video") {
-            return Err(ApiError::Api(
-                "video publish requires video metadata/cover extraction (not implemented)"
-                    .to_owned(),
-            ));
-        }
+        let is_video = media_type.eq_ignore_ascii_case("video");
         let permit = self.get_file_ids(media_type).await?;
         if !permit.success {
             return Err(ApiError::Api(permit.msg));
@@ -1291,15 +1435,19 @@ impl CreatorApi {
         let expire_short: String = expire_time.chars().take(10).collect();
         let message = format!("{xt_short};{expire_short}");
 
-        let (width, height) = image_dimensions(bytes)
-            .ok_or_else(|| ApiError::Api("image decode failed".to_owned()))?;
-        let height = if width > 2 * height {
-            width / 2
+        let (width, height, mime_type) = if is_video {
+            (0u32, 0u32, String::new())
         } else {
-            height
+            let (width, height) = image_dimensions(bytes)
+                .ok_or_else(|| ApiError::Api("image decode failed".to_owned()))?;
+            let height = if width > 2 * height {
+                width / 2
+            } else {
+                height
+            };
+            (width, height, "image/png".to_owned())
         };
         let file_size = bytes.len();
-        let mime_type = "image/png".to_owned();
 
         let signature = crate::sign::creator::upload_media_signature(
             &message,
@@ -1333,6 +1481,11 @@ impl CreatorApi {
             )));
         }
         let video_id = response.header("x-ros-video-id").map(ToOwned::to_owned);
+        if is_video && video_id.as_deref().is_none_or(str::is_empty) {
+            return Err(ApiError::Api(
+                "upload response missing X-Ros-Video-Id".to_owned(),
+            ));
+        }
         Ok(UploadMediaResult {
             file_id,
             width,
@@ -1418,66 +1571,158 @@ impl CreatorApi {
         Ok(ApiResult { success, msg, json })
     }
 
-    /// §4.9 `post_note`（图文分支）：上传图片 → 构造 body → 话题 → `x-rap-param` → POST。
+    /// §4.9 `post_note`：图文（上传图片）或视频（抽帧封面 + 上传 + 转码轮询）。
     ///
     /// 写操作只发送一次（不自动重发 `code=-1`，符合本项目写操作防护约定）。
     ///
     /// # Errors
-    /// 上传、话题/地点查询失败或响应解析失败。
-    #[expect(clippy::too_many_lines, reason = "post_note 编排步骤与上游一一对应")]
+    /// 上传、话题/地点查询、视频解码或响应解析失败。
     pub async fn post_note(&mut self, input: &PostNoteInput) -> Result<ApiResult, ApiError> {
-        if input.media_type.eq_ignore_ascii_case("video") || input.video.is_some() {
-            return Err(ApiError::Api(
-                "video publish requires video metadata/cover extraction (not implemented)"
-                    .to_owned(),
-            ));
-        }
-        if input.images.is_empty() {
+        let is_video = input.media_type.eq_ignore_ascii_case("video") || input.video.is_some();
+        if !is_video && input.images.is_empty() {
             return Err(ApiError::Api(
                 "image media requires noteInfo[\"images\"]".to_owned(),
             ));
         }
-        // 地点
-        let mut post_loc = json!({});
-        if let Some(location) = &input.location {
-            let info = self.get_location_info(location).await?;
-            if !info.success {
-                return Err(ApiError::Api(info.msg));
-            }
-            let poi = info
-                .data()
-                .get("poi_list")
-                .and_then(Value::as_array)
-                .and_then(|list| list.first())
-                .cloned()
-                .ok_or_else(|| ApiError::Api("未找到该地点".to_owned()))?;
-            post_loc = json!({
-                "name": poi.get("name").cloned().unwrap_or(Value::Null),
-                "subname": poi.get("full_address").cloned().unwrap_or(Value::Null),
-                "poi_id": poi.get("poi_id").cloned().unwrap_or(Value::Null),
-                "poi_type": poi.get("poi_type").cloned().unwrap_or(Value::Null),
-            });
+        let post_loc = self
+            .prepare_post_location(input.location.as_deref())
+            .await?;
+        let data = if is_video {
+            self.build_video_post_body(input, &post_loc).await?
+        } else {
+            self.build_image_post_body(input, &post_loc).await?
+        };
+        self.submit_post_body(data, input).await
+    }
+
+    /// 地点查询（未给地点返回空对象）。
+    async fn prepare_post_location(&mut self, location: Option<&str>) -> Result<Value, ApiError> {
+        let Some(location) = location else {
+            return Ok(json!({}));
+        };
+        let info = self.get_location_info(location).await?;
+        if !info.success {
+            return Err(ApiError::Api(info.msg));
         }
-        // 逐张上传
+        let poi = info
+            .data()
+            .get("poi_list")
+            .and_then(Value::as_array)
+            .and_then(|list| list.first())
+            .cloned()
+            .ok_or_else(|| ApiError::Api("未找到该地点".to_owned()))?;
+        Ok(json!({
+            "name": poi.get("name").cloned().unwrap_or(Value::Null),
+            "subname": poi.get("full_address").cloned().unwrap_or(Value::Null),
+            "poi_id": poi.get("poi_id").cloned().unwrap_or(Value::Null),
+            "poi_type": poi.get("poi_type").cloned().unwrap_or(Value::Null),
+        }))
+    }
+
+    async fn build_image_post_body(
+        &mut self,
+        input: &PostNoteInput,
+        post_loc: &Value,
+    ) -> Result<Value, ApiError> {
         let mut file_infos = Vec::with_capacity(input.images.len());
         for image in &input.images {
             file_infos.push(self.upload_media(image, "image").await?);
         }
-        let mut data = build_post_note_image_data(
+        Ok(build_post_note_image_data(
             &input.title,
             &input.desc,
             input.post_time.as_deref(),
-            &post_loc,
+            post_loc,
             input.privacy_type,
             &file_infos,
-        );
-        if post_loc.as_object().is_some_and(serde_json::Map::is_empty)
+        ))
+    }
+
+    async fn build_video_post_body(
+        &mut self,
+        input: &PostNoteInput,
+        post_loc: &Value,
+    ) -> Result<Value, ApiError> {
+        let Some(video) = input.video.as_deref().filter(|bytes| !bytes.is_empty()) else {
+            return Err(ApiError::Api(
+                "video media requires noteInfo[\"video\"]".to_owned(),
+            ));
+        };
+        let (cover, metadata) =
+            crate::api::video::extract_video_cover_and_metadata(video).map_err(ApiError::Api)?;
+        let file_info = self.upload_media(video, "video").await?;
+        let video_id = file_info
+            .video_id
+            .clone()
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| ApiError::Api("upload response missing X-Ros-Video-Id".to_owned()))?;
+        let cover_info = self.upload_media(&cover, "image").await?;
+        self.wait_transcode_ready(&video_id).await?;
+        Ok(build_post_note_video_data(
+            &input.title,
+            &input.desc,
+            input.post_time.as_deref(),
+            post_loc,
+            input.privacy_type,
+            &file_info,
+            &cover_info,
+            Some(&metadata),
+        ))
+    }
+
+    /// 转码轮询（最多 20 次、间隔 3 秒；`success=false` 时静默跳过等待）。
+    async fn wait_transcode_ready(&mut self, video_id: &str) -> Result<(), ApiError> {
+        use crate::api::video::{TRANSCODE_MAX_RETRIES, TRANSCODE_RETRY_DELAY_SECS};
+        for attempt in 0..TRANSCODE_MAX_RETRIES {
+            let result = self.query_transcode(video_id).await?;
+            if !result.success {
+                // 上游注释：纯 Creator 会话下 query_transcode 可能 401，直接跳过等待
+                return Ok(());
+            }
+            let ready = match result.json.get("data") {
+                Some(Value::Object(map)) if !map.is_empty() => {
+                    let data_info = Value::Object(map.clone());
+                    data_info.get("hasFirstFrame").and_then(Value::as_bool) == Some(true)
+                        || data_info.get("has_first_frame").and_then(Value::as_bool) == Some(true)
+                        || data_info.get("firstFrameFileId").is_some_and(is_truthy)
+                        || data_info.get("first_frame_file_id").is_some_and(is_truthy)
+                        || data_info.get("status").is_some_and(|status| {
+                            status.as_i64() == Some(2)
+                                || matches!(status.as_str(), Some("success" | "SUCCESS"))
+                        })
+                }
+                _ => true,
+            };
+            if ready {
+                return Ok(());
+            }
+            if attempt + 1 < TRANSCODE_MAX_RETRIES {
+                tokio::time::sleep(std::time::Duration::from_secs(TRANSCODE_RETRY_DELAY_SECS))
+                    .await;
+            }
+        }
+        Err(ApiError::Api(
+            "video transcode not ready after polling".to_owned(),
+        ))
+    }
+
+    #[expect(clippy::too_many_lines, reason = "话题/发布请求步骤与上游一一对应")]
+    async fn submit_post_body(
+        &mut self,
+        mut data: Value,
+        input: &PostNoteInput,
+    ) -> Result<ApiResult, ApiError> {
+        let post_loc_empty = data
+            .get("common")
+            .and_then(|common| common.get("post_loc"))
+            .and_then(Value::as_object)
+            .is_some_and(serde_json::Map::is_empty);
+        if post_loc_empty
             && let Some(common) = data.get_mut("common").and_then(Value::as_object_mut)
         {
             // `Map::remove` 在 preserve_order 下是 swap_remove，会打乱键序；用 `shift_remove`。
             common.shift_remove("post_loc");
         }
-        // 话题
         for topic in &input.topics {
             let res = self.get_topic(topic).await?;
             if !res.success {
@@ -1512,7 +1757,6 @@ impl CreatorApi {
                 *desc = Value::String(format!("{text}{suffix}"));
             }
         }
-        // 发布请求
         let body = data.to_string();
         let creator = self.endpoints.creator_api.clone();
         let referer = format!("{creator}/");
@@ -1544,7 +1788,7 @@ impl CreatorApi {
         headers.push(("accept-encoding".to_owned(), ACCEPT_ENCODING.to_owned()));
         let request = WireRequest {
             method: "POST".to_owned(),
-            url: format!("{edith}/web_api/sns/v2/note"),
+            url: target.clone(),
             headers,
             body: Some(body.into_bytes()),
             timeout: Some(REQUEST_TIMEOUT),

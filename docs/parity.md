@@ -49,7 +49,7 @@
 | 直播域 / 消息域 HTTP 客户端（`LiveApi`） | `apis/xhs_live.py` §3.6–§3.8、§3.10 | 测试通过 | 直播域自管签名装配（无 trace 头、`xy-common-params`、`PC_LIVE_GET/POST` 严格头顺序、限流、x-ratelimit-meta）；消息域复用 `PcApi` 业务装配；直播 15+ 接口、消息域读接口与捕获参数型接口；`get_celestial_lt` 刷新 `RWP_LOGIN_TOKEN` |
 | RWP WebSocket 推送客户端（`PushClient`） | `apis/xhs_live.py` §3.5 | 测试通过 | `WireClient::connect_websocket`（wreq `ws` feature）；握手串行等应答（10s）、注册 im/room、进房、私信/直播弹幕帧、抓包帧回放、事件流与 pending 缓冲；本地 WS 服务端端到端测试 |
 | IM/直播 CLI（`live categories/square/room`、`im chats/history/unread/following/send`） | — | 测试通过 | 读接口直接调用；`im send` 需要 `--yes`（否则 exit 8 write-blocked），单次发送并写审计 |
-| Creator 发布：视频分支（`extract_video_cover_and_metadata`、`get_post_note_video_data`） | `xhs_creator_apis.py`、`xhs_creator_util.py` | 暂缓 | 需要视频解码/首帧抽取（OpenCV 等价的 Rust 解码器） |
+| Creator 发布：视频分支（`extract_video_cover_and_metadata`、`get_post_note_video_data`、转码轮询） | `xhs_creator_apis.py`、`xhs_creator_util.py` | 测试通过 | `api/video.rs`：MP4（ISO BMFF）解析（avcC/SPS/PPS、stts/stsz/stsc/stco、tkhd/mdhd）→ OpenH264 解码首帧 → JPEG 封面（`openh264` + `jpeg-encoder` 依赖）；元数据逐字模板（AVC/BT.709/AAC 48000/双声道，`round(fps,3)`，`duration=frame_count/fps*1000` 截断）；`build_post_note_video_data` 逐字 body；`upload_media` 视频分支校验 `X-Ros-Video-Id`；转码轮询 20×3s（`success=false` 跳过等待）；OpenH264 编码合成 MP4 的端到端测试 |
 | Creator `XYW_` 签名（xhshow 旧版协议，Spider_XHS 未使用） | `xhshow/core/xyw_crypto.py` | 测试通过 | `sign/creator.rs`：AES-128-CBC（标准 S-box、PKCS#7）+ `xyw_content_string` + `sign_xyw`，GET/POST 输出与 xhshow 两个向量逐字节一致；当前发布链仍走 MNS0101/x-s 信封 |
 | 私信 / 直播 | `apis/xhs_live.py` 等 | 暂缓 | M6；弹幕、批量合作邀请列为高风险 |
 | 蒲公英（pgy） | `xhs_pugongying_apis.py` | 测试通过 | 签名头（只签 x-s/x-t 轻量路径，API 不含 query）、ensure_ascii JSON、类目解析、博主列表三步请求、详情/粉丝/笔记、self_info（不签名）、抓包回放、send_invite |

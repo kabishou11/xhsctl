@@ -357,3 +357,34 @@ fn live_and_im_commands_guard_and_login() {
             .contains("--yes")
     );
 }
+
+#[test]
+fn creator_publish_media_selection_guards() {
+    let home = temp_home();
+    let (code, json, _) = run(
+        &["--format", "json", "creator", "publish", "--title", "t"],
+        &home,
+    );
+    assert_eq!(code, 2, "缺少 --images/--video → 用法错误");
+    assert!(
+        json["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("--images")
+    );
+    let png = temp_png(&home);
+    let (code, json, _) = run(
+        &[
+            "--format", "json", "creator", "publish", "--title", "t", "--images", &png, "--video",
+            "x.mp4",
+        ],
+        &home,
+    );
+    assert_eq!(code, 2, "--video 与 --images 不能同时使用");
+    assert!(
+        json["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("--images")
+    );
+}

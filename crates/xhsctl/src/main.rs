@@ -105,8 +105,11 @@ enum CreatorAction {
         #[arg(long)]
         topics: Option<String>,
         /// 图片路径（逗号分隔，可重复 --images）
-        #[arg(long, value_delimiter = ',', required = true)]
+        #[arg(long, value_delimiter = ',')]
         images: Vec<String>,
+        /// 视频路径（视频发布；与 --images 二选一）
+        #[arg(long)]
+        video: Option<String>,
         /// 地点关键词
         #[arg(long)]
         location: Option<String>,
@@ -1216,6 +1219,7 @@ async fn cmd_creator(action: CreatorAction) -> Result<(Value, Value), CtlError> 
             desc,
             topics,
             images,
+            video,
             location,
             privacy,
             post_time,
@@ -1227,6 +1231,7 @@ async fn cmd_creator(action: CreatorAction) -> Result<(Value, Value), CtlError> 
                 &desc,
                 topics.as_deref(),
                 &images,
+                video.as_deref(),
                 location.as_deref(),
                 privacy,
                 post_time.as_deref(),
@@ -1356,11 +1361,13 @@ fn load_creator_api() -> Result<CreatorApi, CtlError> {
     clippy::too_many_arguments,
     reason = "CLI 发布参数与上游 noteInfo 字段一一对应"
 )]
+#[expect(clippy::too_many_lines, reason = "发布预览/校验/提交路径集中在一处")]
 async fn cmd_creator_publish(
     title: &str,
     desc: &str,
     topics_csv: Option<&str>,
     images: &[String],
+    video: Option<&str>,
     location: Option<&str>,
     privacy: i64,
     post_time: Option<&str>,
@@ -1371,6 +1378,18 @@ async fn cmd_creator_publish(
         return Err(CtlError::new(
             ErrorKind::Usage,
             "privacy 只能是 0（公开）/ 1（仅自己）/ 2（互关）",
+        ));
+    }
+    if video.is_none() && images.is_empty() {
+        return Err(CtlError::new(
+            ErrorKind::Usage,
+            "至少需要 --images（图文）或 --video（视频）之一",
+        ));
+    }
+    if video.is_some() && !images.is_empty() {
+        return Err(CtlError::new(
+            ErrorKind::Usage,
+            "--video 与 --images 不能同时使用",
         ));
     }
     let topics: Vec<String> = topics_csv
@@ -1401,9 +1420,26 @@ async fn cmd_creator_publish(
         }));
         loaded.push(bytes);
     }
+    let mut video_bytes: Option<Vec<u8>> = None;
+    let mut video_preview = Value::Null;
+    if let Some(path) = video {
+        let bytes = std::fs::read(path).map_err(|err| {
+            CtlError::new(ErrorKind::Failure, format!("读取视频失败 {path}: {err}"))
+        })?;
+        let (_cover, metadata) = xhsctl_core::api::video::extract_video_cover_and_metadata(&bytes)
+            .map_err(|err| {
+                CtlError::new(ErrorKind::Failure, format!("视频解析失败 {path}: {err}"))
+            })?;
+        video_preview = json!({
+            "path": path,
+            "bytes": bytes.len(),
+            "metadata": metadata,
+        });
+        video_bytes = Some(bytes);
+    }
     if dry_run || !yes {
         let note = if yes {
-            "dry-run：未发送任何请求，也未上传任何图片"
+            "dry-run：未发送任何请求，也未上传任何媒体"
         } else {
             "预览：加上 --yes 才会真正发布（写操作只执行一次）"
         };
@@ -1414,6 +1450,7 @@ async fn cmd_creator_publish(
                 "desc": desc,
                 "topics": topics,
                 "images": preview,
+                "video": video_preview,
                 "location": location,
                 "privacy_type": privacy,
                 "post_time": post_time,
@@ -1423,6 +1460,7 @@ async fn cmd_creator_publish(
         ));
     }
     let mut api = load_creator_api()?;
+    let is_video = video_bytes.is_some();
     let input = PostNoteInput {
         title: title.to_owned(),
         desc: desc.to_owned(),
@@ -1430,15 +1468,16 @@ async fn cmd_creator_publish(
         location: location.map(ToOwned::to_owned),
         privacy_type: privacy,
         topics: topics.clone(),
-        images: loaded,
-        media_type: "image".to_owned(),
-        video: None,
+        images: if is_video { Vec::new() } else { loaded },
+        media_type: if is_video { "video" } else { "image" }.to_owned(),
+        video: video_bytes,
     };
     let result = api.post_note(&input).await.map_err(|err| api_err(&err))?;
     let audit_args = json!({
         "title": title,
         "topics": topics,
         "images": images.len(),
+        "video": video.is_some(),
         "privacy_type": privacy,
     })
     .to_string();

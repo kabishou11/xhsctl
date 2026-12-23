@@ -30,6 +30,8 @@ Co., Ltd.）没有任何关联、授权或合作关系。“小红书”、“XH
 - Cloxl/xhshow —— 部分签名算法的参考实现（MIT License, (c) 2024 Cloxl）；
 - jackwener/xiaohongshu-cli —— 工程形态与限流设计的参考
   （依其声明为 Apache-2.0）。
+- Cisco OpenH264（BSD-2-Clause，经 openh264 crate 静态链接）—— 视频封面首帧解码；
+- jpeg-encoder（MIT）—— 视频封面 JPEG 编码。
 
 各来源的覆盖范围与使用方式见 docs/compliance.md 与
 docs/m0/license-audit.md。

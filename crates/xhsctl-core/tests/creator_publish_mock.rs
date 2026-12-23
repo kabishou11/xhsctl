@@ -51,6 +51,17 @@ fn png(width: u32, height: u32) -> Vec<u8> {
 
 fn scripted(path: &str, body: &[u8]) -> (&'static str, Vec<String>, Vec<u8>) {
     if path.starts_with("/api/media/v1/upload/creator/permit?") {
+        if path.contains("scene=video") {
+            assert_eq!(
+                path,
+                "/api/media/v1/upload/creator/permit?biz_name=spectrum&scene=video&file_count=1&version=1&source=web"
+            );
+            return (
+                "200 OK",
+                vec![],
+                br#"{"success":true,"data":{"uploadTempPermits":[{"fileIds":["spectrum/vid-1"],"expireTime":1760000999000,"token":"tok-v"}]}}"#.to_vec(),
+            );
+        }
         assert_eq!(
             path,
             "/api/media/v1/upload/creator/permit?biz_name=spectrum&scene=image&file_count=1&version=1&source=web"
@@ -63,10 +74,25 @@ fn scripted(path: &str, body: &[u8]) -> (&'static str, Vec<String>, Vec<u8>) {
     }
     if path == "/spectrum/fid-1" {
         assert!(
-            body.starts_with(&[0x89, b'P', b'N', b'G']),
-            "上传体是图片字节"
+            body.starts_with(&[0x89, b'P', b'N', b'G']) || body.starts_with(&[0xFF, 0xD8]),
+            "上传体是 PNG 或 JPEG 字节"
         );
         return ("200 OK", vec![], Vec::new());
+    }
+    if path == "/spectrum/vid-1" {
+        assert!(body.starts_with(b"\0\0\0"), "上传体是 MP4 字节");
+        return ("200 OK", vec![], Vec::new());
+    }
+    if path.starts_with("/web_api/sns/capa/postgw/query_transcode?") {
+        assert_eq!(
+            path,
+            "/web_api/sns/capa/postgw/query_transcode?video_id=vid-123&need_transcode=false&resource_type=0"
+        );
+        return (
+            "200 OK",
+            vec![],
+            br#"{"success":true,"data":{"status":2}}"#.to_vec(),
+        );
     }
     if path == "/web_api/sns/v1/search/topic" {
         let text = String::from_utf8_lossy(body).into_owned();
@@ -141,6 +167,9 @@ async fn serve(listener: TcpListener, log: Arc<Mutex<Vec<Seen>>>) {
             });
             let (status, set_cookies, body_out) = scripted(&path, &body);
             let mut response = format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\n");
+            if path == "/spectrum/vid-1" {
+                let _ = write!(response, "x-ros-video-id: vid-123\r\n");
+            }
             for cookie in set_cookies {
                 let _ = write!(response, "set-cookie: {cookie}\r\n");
             }
@@ -322,4 +351,226 @@ async fn post_note_requires_images() {
         .await
         .expect_err("空图片");
     assert!(error.to_string().contains("image media requires noteInfo"));
+}
+
+fn mp4_box(kind: &[u8], payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(8 + payload.len());
+    out.extend_from_slice(
+        &u32::try_from(8 + payload.len())
+            .expect("size")
+            .to_be_bytes(),
+    );
+    out.extend_from_slice(kind);
+    out.extend_from_slice(payload);
+    out
+}
+
+fn full_box(payload: &[u8]) -> Vec<u8> {
+    let mut out = vec![0u8; 4];
+    out.extend_from_slice(payload);
+    out
+}
+
+fn split_annexb(bytes: &[u8]) -> Vec<Vec<u8>> {
+    let mut nals = Vec::new();
+    let mut index = 0usize;
+    let mut current_start = None;
+    while index + 3 < bytes.len() {
+        let is_start3 = bytes[index..].starts_with(&[0, 0, 1]);
+        let is_start4 = bytes[index..].starts_with(&[0, 0, 0, 1]);
+        if is_start4 || is_start3 {
+            let code_len = if is_start4 { 4 } else { 3 };
+            if let Some(start) = current_start {
+                nals.push(bytes[start..index].to_vec());
+            }
+            index += code_len;
+            current_start = Some(index);
+        } else {
+            index += 1;
+        }
+    }
+    if let Some(start) = current_start {
+        nals.push(bytes[start..].to_vec());
+    }
+    nals
+}
+
+/// 用 OpenH264 编码一帧并封装为最小可解析 MP4（H.264/AVC）。
+#[allow(clippy::similar_names)]
+fn tiny_h264_mp4(width: u32, height: u32) -> Vec<u8> {
+    use openh264::encoder::Encoder;
+    use openh264::formats::YUVBuffer;
+
+    let mut encoder = Encoder::new().expect("encoder");
+    let yuv = YUVBuffer::new(width as usize, height as usize);
+    let bitstream = encoder.encode(&yuv).expect("encode");
+    let annexb = bitstream.to_vec();
+    let nals = split_annexb(&annexb);
+    let sps = nals.iter().find(|nal| nal[0] & 0x1f == 7).expect("SPS");
+    let pps = nals.iter().find(|nal| nal[0] & 0x1f == 8).expect("PPS");
+    let idr = nals
+        .iter()
+        .find(|nal| nal[0] & 0x1f == 5 || nal[0] & 0x1f == 1)
+        .expect("frame");
+
+    let mut avcc_payload = vec![1, sps[1], sps[2], sps[3], 0xFF, 0xE0 | 1];
+    avcc_payload.extend_from_slice(&u16::try_from(sps.len()).expect("sps").to_be_bytes());
+    avcc_payload.extend_from_slice(sps);
+    avcc_payload.push(1);
+    avcc_payload.extend_from_slice(&u16::try_from(pps.len()).expect("pps").to_be_bytes());
+    avcc_payload.extend_from_slice(pps);
+    let avcc = mp4_box(b"avcC", &avcc_payload);
+
+    let mut sample = u32::try_from(idr.len())
+        .expect("len")
+        .to_be_bytes()
+        .to_vec();
+    sample.extend_from_slice(idr);
+
+    let mut avc1_payload = vec![0u8; 24];
+    avc1_payload.extend_from_slice(&u16::try_from(width).expect("w").to_be_bytes());
+    avc1_payload.extend_from_slice(&u16::try_from(height).expect("h").to_be_bytes());
+    avc1_payload.extend_from_slice(&[0u8; 50]);
+    avc1_payload.extend_from_slice(&avcc);
+    let avc1 = mp4_box(b"avc1", &avc1_payload);
+
+    let mut stsd_payload = full_box(&1u32.to_be_bytes());
+    stsd_payload.extend_from_slice(&avc1);
+    let stsd = mp4_box(b"stsd", &stsd_payload);
+
+    let mut stts_payload = full_box(&1u32.to_be_bytes());
+    stts_payload.extend_from_slice(&1u32.to_be_bytes());
+    stts_payload.extend_from_slice(&1000u32.to_be_bytes());
+    let stts = mp4_box(b"stts", &stts_payload);
+
+    let mut stsc_payload = full_box(&1u32.to_be_bytes());
+    stsc_payload.extend_from_slice(&1u32.to_be_bytes());
+    stsc_payload.extend_from_slice(&1u32.to_be_bytes());
+    stsc_payload.extend_from_slice(&1u32.to_be_bytes());
+    let stsc = mp4_box(b"stsc", &stsc_payload);
+
+    let mut stsz_payload = full_box(&0u32.to_be_bytes());
+    stsz_payload.extend_from_slice(&1u32.to_be_bytes());
+    stsz_payload.extend_from_slice(&u32::try_from(sample.len()).expect("size").to_be_bytes());
+    let stsz = mp4_box(b"stsz", &stsz_payload);
+
+    let ftyp = mp4_box(b"ftyp", b"isom\0\0\0\x00isom");
+    let offset = ftyp.len() + 8;
+    let mut stco_payload = full_box(&1u32.to_be_bytes());
+    stco_payload.extend_from_slice(&u32::try_from(offset).expect("offset").to_be_bytes());
+    let stco = mp4_box(b"stco", &stco_payload);
+
+    let mut stbl_payload = Vec::new();
+    stbl_payload.extend_from_slice(&stsd);
+    stbl_payload.extend_from_slice(&stts);
+    stbl_payload.extend_from_slice(&stsc);
+    stbl_payload.extend_from_slice(&stsz);
+    stbl_payload.extend_from_slice(&stco);
+    let minf = mp4_box(b"minf", &mp4_box(b"stbl", &stbl_payload));
+
+    let mut mdhd_payload = full_box(&[0u8; 8]);
+    mdhd_payload.extend_from_slice(&30000u32.to_be_bytes());
+    mdhd_payload.extend_from_slice(&1000u32.to_be_bytes());
+    mdhd_payload.extend_from_slice(&[0u8; 4]);
+    let mdhd = mp4_box(b"mdhd", &mdhd_payload);
+
+    let mut hdlr_payload = full_box(&[0u8; 4]);
+    hdlr_payload.extend_from_slice(b"vide");
+    hdlr_payload.extend_from_slice(&[0u8; 13]);
+    let hdlr = mp4_box(b"hdlr", &hdlr_payload);
+
+    let mut mdia_payload = Vec::new();
+    mdia_payload.extend_from_slice(&mdhd);
+    mdia_payload.extend_from_slice(&hdlr);
+    mdia_payload.extend_from_slice(&minf);
+    let mdia = mp4_box(b"mdia", &mdia_payload);
+
+    let mut tkhd_payload = vec![0u8; 76];
+    tkhd_payload.extend_from_slice(&(width << 16).to_be_bytes());
+    tkhd_payload.extend_from_slice(&(height << 16).to_be_bytes());
+    let tkhd = mp4_box(b"tkhd", &tkhd_payload);
+
+    let mut trak_payload = Vec::new();
+    trak_payload.extend_from_slice(&tkhd);
+    trak_payload.extend_from_slice(&mdia);
+    let moov = mp4_box(b"moov", &mp4_box(b"trak", &trak_payload));
+
+    let mdat = mp4_box(b"mdat", &sample);
+    let mut out = Vec::new();
+    out.extend_from_slice(&ftyp);
+    out.extend_from_slice(&mdat);
+    out.extend_from_slice(&moov);
+    out
+}
+
+#[tokio::test]
+async fn creator_publish_video_flow() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("绑定端口");
+    let address = listener.local_addr().expect("地址");
+    let api_base = format!("http://{address}");
+    let log = Arc::new(Mutex::new(Vec::new()));
+    tokio::spawn(serve(listener, Arc::clone(&log)));
+
+    let mut api = CreatorApi::new(ready_profile()).expect("客户端");
+    api.endpoints = endpoints(&api_base);
+
+    let video = tiny_h264_mp4(64, 48);
+    let input = PostNoteInput {
+        title: "视频标题".to_owned(),
+        desc: "视频正文".to_owned(),
+        privacy_type: 0,
+        media_type: "video".to_owned(),
+        video: Some(video),
+        ..PostNoteInput::default()
+    };
+    let result = api.post_note(&input).await.expect("视频发布");
+    assert!(result.success);
+    assert_eq!(result.msg, "成功");
+
+    let requests = log.lock().expect("日志锁").clone();
+    let video_put = requests
+        .iter()
+        .find(|seen| seen.path == "/spectrum/vid-1")
+        .expect("视频上传 PUT");
+    assert_eq!(video_put.method, "PUT");
+    assert!(
+        video_put
+            .header("authorization")
+            .is_some_and(|value| value.contains("q-sign-algorithm=sha1"))
+    );
+    let cover_put = requests
+        .iter()
+        .filter(|seen| seen.path == "/spectrum/fid-1")
+        .find(|seen| seen.body.starts_with(&[0xFF, 0xD8]))
+        .expect("封面 JPEG 上传");
+    assert_eq!(cover_put.method, "PUT");
+    let transcode = requests
+        .iter()
+        .find(|seen| seen.path.contains("/query_transcode?"))
+        .expect("转码查询");
+    assert_eq!(transcode.method, "GET");
+
+    let note = requests
+        .iter()
+        .find(|seen| seen.path == "/web_api/sns/v2/note")
+        .expect("发布请求");
+    let text = String::from_utf8_lossy(&note.body).into_owned();
+    assert!(
+        text.starts_with(
+            r#"{"common":{"type":"video","title":"视频标题","note_id":"","desc":"视频正文","#
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("\"post_loc\""), "未选地点时删除 post_loc");
+    assert!(
+        text.contains(r#""business_binds":"{\"version\":1,\"noteId\":0,\"bizType\":0,\"noteOrderBind\":{},\"notePostTiming\":{},\"noteCollectionBind\":{\"id\":\"\"},\"noteSketchCollectionBind\":{\"id\":\"\"},\"noteCopyBind\":{\"copyable\":true},"#),
+        "{text}"
+    );
+    assert!(text.contains(r#""image_info":null,"video_info":{"fileid":"spectrum/vid-1","file_id":"spectrum/vid-1","format_width":64,"format_height":48,"video_preview_type":"","composite_metadata":{"video":{"bitrate":null,"colour_primaries":"BT.709","duration":33,"format":"AVC","frame_rate":30.0,"height":48,"matrix_coefficients":"BT.709","rotation":0,"transfer_characteristics":"BT.709","width":64},"audio":{"bitrate":null,"channels":2,"duration":33,"format":"AAC","sampling_rate":48000}}"#), "{text}");
+    assert!(text.contains(r#""cover":{"fileid":"spectrum/fid-1","file_id":"spectrum/fid-1","height":48,"width":64,"frame":{"ts":0,"is_user_select":false,"is_upload":false},"stickers":{"version":2,"neptune":[]},"fonts":[],"extra_info_json":"{\"cover_recommend\":{\"isUseRecommend\":false,\"isAiCover\":false}}"}"#), "{text}");
+    assert!(text.contains(r#""segments":{"count":1,"need_slice":false,"items":[{"mute":0,"speed":1,"start":0,"duration":0.033,"transcoded":0,"media_source":1,"original_metadata":{"video":{"bitrate":null,"colour_primaries":"BT.709","duration":33,"format":"AVC","frame_rate":30.0,"height":48,"matrix_coefficients":"BT.709","rotation":0,"transfer_characteristics":"BT.709","width":64},"audio":{"bitrate":null,"channels":2,"duration":33,"format":"AAC","sampling_rate":48000}}}]}"#), "{text}");
+    assert!(
+        text.ends_with(r#""entrance":"web","pk_cover_biz_relations":[]}}"#),
+        "{text}"
+    );
 }

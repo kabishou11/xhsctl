@@ -12,6 +12,7 @@ pub mod pc_login;
 pub mod pgy;
 pub mod push;
 pub mod qf;
+pub mod video;
 
 pub use creator::{
     CreatorApi, CreatorProfile, CreatorRequestOptions, CreatorSignOptions, FileIdsResult,

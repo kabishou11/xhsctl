@@ -24,6 +24,8 @@ url = "2"
 flate2 = { version = "1", default-features = false, features = ["zlib"] }
 md-5 = "0.10"
 num-bigint = "0.4"
+openh264 = "0.9"
+jpeg-encoder = "0.7"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha1 = "0.10"

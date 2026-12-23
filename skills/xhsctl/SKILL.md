@@ -28,6 +28,7 @@ description: 小红书 CLI 与 MCP 工具（xhsctl）使用指南。当用户需
 | Creator 登录 | `xhsctl creator login`（`creator status` / `creator logout`） |
 | Creator 账号 / 作品 / 话题 | `xhsctl creator me`、`xhsctl creator notes --limit N`、`xhsctl creator topics "关键词"` |
 | Creator 发布图文 | 先预览：`xhsctl creator publish --title T --desc D --topics "a,b" --images a.png,b.png`；确认后加 `--yes` 单次发布 |
+| Creator 发布视频 | 先预览：`xhsctl creator publish --title T --desc D --video demo.mp4`（自动抽帧封面并展示元数据）；确认后加 `--yes` 单次发布 |
 | 直播 | `xhsctl live categories`、`xhsctl live square`、`xhsctl live room <room_id>` |
 | 私信（只读） | `xhsctl im chats`、`xhsctl im history <user_id>`、`xhsctl im unread`、`xhsctl im following` |
 | 私信发送 | 仅用户明确同意后：`xhsctl im send <user_id> --content "..." --yes`（单次写操作） |

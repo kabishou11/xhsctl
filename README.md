@@ -46,6 +46,8 @@ xhsctl creator notes --limit 20              # 已发布作品
 xhsctl creator topics "露营"                 # 话题搜索
 xhsctl creator publish --title "标题" --desc "正文" --topics "露营,装备" --images a.png,b.png
 xhsctl creator publish --title "标题" --images a.png --yes   # 确认后单次发布（写审计）
+xhsctl creator publish --title "视频" --desc "正文" --video demo.mp4        # 视频发布预览（自动抽帧封面）
+xhsctl creator publish --title "视频" --desc "正文" --video demo.mp4 --yes  # 确认后单次发布
 
 # 直播与私信（只读优先；发送类需要 --yes）
 xhsctl live categories

@@ -1472,6 +1472,7 @@ fn mock_creator_publish_and_retry_flow() {
     // ---- 1) 正常发布：检查 → 上传 → 提交 → 历史/审计/指标库 ----
     let home = temp_home();
     common::write_mock_creator_session(&home);
+    common::write_mock_session(&home);
     let server = common::MockServer::start();
     let endpoints = server.endpoints_json();
     let env = [("XHSCTL_TEST_ENDPOINTS", endpoints.as_str())];
@@ -1579,6 +1580,20 @@ fn mock_creator_publish_and_retry_flow() {
             .iter()
             .any(|note| note["note_id"] == "note-xyz"),
         "发布成功应写入 notes 指标库: {json}"
+    );
+
+    // 发布写入的笔记没有 xsec_token：track --all 应先解析笔记页 HTML 再拉数据并回写 token
+    let (code, json, _) = run_env(&["--format", "json", "track", "--all"], &home, &env);
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["ok_count"], 1, "{json}");
+    assert_eq!(json["data"]["items"][0]["note_id"], "note-xyz");
+    assert_eq!(json["data"]["items"][0]["metrics"]["liked"], 88);
+    assert!(
+        server
+            .requests()
+            .iter()
+            .any(|line| line.contains("GET /explore/note-xyz")),
+        "应抓取笔记页解析 xsec_token"
     );
 
     // 审计 attempt + success

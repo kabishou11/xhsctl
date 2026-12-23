@@ -145,13 +145,16 @@ fn scripted(path: &str, body: &str, fail_note_submit: bool) -> String {
         }
         "/api/sns/web/v2/search/notes" => r#"{"success":true,"msg":"","data":{"items":[{"id":"note-1","xsec_token":"tok-1","note_card":{"display_title":"咖啡探店指南","user":{"user_id":"u1","nickname":"测试用户"},"interact_info":{"liked_count":"1.2万","collected_count":"300","comment_count":"45","share_count":"10"}}},{"id":"note-2","xsec_token":"tok-2","note_card":{"display_title":"咖啡器具清单","user":{"user_id":"u2","nickname":"作者B"},"interact_info":{"liked_count":"200","collected_count":"50","comment_count":"5","share_count":"1"}}}],"has_more":false}}"#.to_owned(),
         "/api/sns/web/v1/feed" => {
-            if body.contains("note-3") {
+            if body.contains("note-xyz") {
+                r#"{"success":true,"msg":"","data":{"items":[{"id":"note-xyz","xsec_token":"tok-xyz","note_card":{"display_title":"发布后的笔记","desc":"刚发布","type":"normal","user":{"user_id":"u1","nickname":"测试用户"},"interact_info":{"liked_count":"88","collected_count":"12","comment_count":"3","share_count":"1"}}}]}}"#.to_owned()
+            } else if body.contains("note-3") {
                 r#"{"success":true,"msg":"","data":{"items":[{"id":"note-3","xsec_token":"tok-3","note_card":{"display_title":"HTML 兜底笔记","desc":"正文","type":"normal","user":{"user_id":"u3","nickname":"作者C"},"interact_info":{"liked_count":"12","collected_count":"3","comment_count":"1","share_count":"0"}}}]}}"#.to_owned()
             } else {
                 r#"{"success":true,"msg":"","data":{"items":[{"id":"note-1","xsec_token":"tok-1","note_card":{"display_title":"咖啡探店指南","desc":"正文内容","type":"normal","user":{"user_id":"u1","nickname":"测试用户"},"interact_info":{"liked_count":"1.2万","collected_count":"300","comment_count":"45","share_count":"10"},"tag_list":[{"name":"咖啡"}],"image_list":[{"url_default":"https://sns-webpic-qc.xhscdn.com/a/b/notes_pre_post/n1!nd"}]}}]}}"#.to_owned()
             }
         }
         "/explore/note-3" => r#"<html><head><title>note</title></head><body><script>window.__INITIAL_STATE__={"note":{"xsec_token":"tok-3","xsec_source":"pc_feed"}}</script></body></html>"#.to_owned(),
+        "/explore/note-xyz" => r#"<html><head><title>note</title></head><body><script>window.__INITIAL_STATE__={"note":{"xsec_token":"tok-xyz","xsec_source":"pc_feed"}}</script></body></html>"#.to_owned(),
         "/api/sns/web/v2/comment/page" => r#"{"success":true,"msg":"","data":{"comments":[{"id":"c1","note_id":"note-1","content":"咖啡豆推荐","like_count":"5","sub_comment_has_more":false,"sub_comment_count":0,"user_info":{"user_id":"u2","nickname":"读者"},"sub_comments":[]}],"has_more":false,"cursor":""}}"#.to_owned(),
         "/api/sns/web/v2/comment/sub/page" => {
             r#"{"success":true,"msg":"","data":{"comments":[{"id":"c1-1","content":"作者回复","user_info":{"user_id":"u1","nickname":"测试用户"}}],"has_more":false,"cursor":""}}"#.to_owned()

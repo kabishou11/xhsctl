@@ -2719,9 +2719,37 @@ async fn refresh_tracked_notes(
     for note in candidates.into_iter().take(max) {
         let note_id = note.note_id.clone();
         let title = note.title.clone();
-        let xsec_token = note.xsec_token.clone();
+        let mut xsec_token = note.xsec_token.clone();
+        let mut xsec_source = "pc_search".to_owned();
+        if xsec_token.is_empty() {
+            match api.resolve_note_token_from_html(&note_id).await {
+                Ok((resolved, source)) => {
+                    xsec_token = resolved;
+                    if !source.is_empty() {
+                        xsec_source = source;
+                    }
+                }
+                Err(err) => {
+                    let ctl = api_err(&err);
+                    if ctl.kind() == ErrorKind::RiskVerify
+                        || matches!(err, ApiError::RiskVerify { .. } | ApiError::RateLimited(_))
+                    {
+                        return Err(ctl);
+                    }
+                    failed_count += 1;
+                    items.push(json!({
+                        "note_id": note_id,
+                        "title": title,
+                        "status": "failed",
+                        "error": ctl.message(),
+                        "hint": "笔记页未解析到 xsec_token；稍后可重试 track --all，或用分享链接重新 track",
+                    }));
+                    continue;
+                }
+            }
+        }
         let result = api
-            .get_note_info(&note_id, &xsec_token, "pc_search")
+            .get_note_info(&note_id, &xsec_token, &xsec_source)
             .await
             .map_err(|err| api_err(&err))?;
         if !result.success {

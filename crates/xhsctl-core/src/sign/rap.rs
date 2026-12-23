@@ -140,8 +140,8 @@ pub fn encrypt_block16(block: &[u8]) -> [u8; 16] {
         read_u32_be(&padded, 8) ^ ROUND_KEYS[0][2],
         read_u32_be(&padded, 12) ^ ROUND_KEYS[0][3],
     ];
-    for round in 1..10 {
-        let rk = ROUND_KEYS[round];
+    for rk in ROUND_KEYS.iter().skip(1) {
+        let rk = *rk;
         let [s0, s1, s2, s3] = state;
         state = [
             LUTS.col0[usize::from((s0 >> 24) as u8)]

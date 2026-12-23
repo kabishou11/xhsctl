@@ -4,6 +4,7 @@
 
 pub mod creator;
 pub mod creator_login;
+pub mod im;
 pub mod pc;
 pub mod pc_auth;
 pub mod pc_login;

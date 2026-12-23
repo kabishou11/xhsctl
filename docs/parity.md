@@ -45,6 +45,8 @@
 | Creator 二维码 / 手机号登录、`user/info` 验收、发布页桥接 | `apis/xhs_creator_login_apis.py` | 测试通过 | `generate_qrcode` / `query_qrcode_status` / `send_phone_code` / `login_by_phone` / `get_user_info` / `bootstrap_publish_navigation`（手动跟随重定向）；二维码轮询有界 [`QR_POLL_MAX`]（有意偏离） |
 | Creator 发布：`get_fileIds` / `upload_media` / `query_transcode` / `encryption` / `post_note`（图文） | `apis/xhs_creator_apis.py`、`xhs_creator_util.py` | 测试通过 | 许可 3 次重签、`getSignature`（HMAC-SHA1，Node 向量）、上传头 13 项、`urlSing`、图文 body 逐字模板、话题/地点、Creator `x-rap-param`（436 B 指纹模板 + Uuid 随机化，payload 对拍上游 `rap.js`）、发布请求头与 Cookie 发布顺序；写操作单次发送（不自动重发 `code=-1`） |
 | Creator CLI：`creator login / status / logout / me / notes / topics / publish` | `demo.py`、`apis/xhs_creator_login_apis.py` | 测试通过 | 会话持久化到 `creator_session.json`（0600，含 dsl/ds_program）；`publish` 默认 dry-run 预览，加 `--yes` 才单次发布并写 `audit_log` |
+| IM/直播 纯协议层：手写 protobuf、RWP 信封与帧、事件解码、RSA 私信兜底 | `apis/xhs_live.py` §3.1–§3.5、§3.9 | 测试通过 | `api/im.rs`：protobuf 原语（不省略默认值）、`ChatCommand`/`ChatSendMessage`/`ChatOneMessage` 编解码、`ChatACK`/`ChatMessage` 解码、信封与握手/注册/进房/状态同步/业务帧/观众心跳、直播间推送与 IM 文本帧解码、抓包帧校验、RSAES-PKCS1-v1_5 短链私信 |
+| IM/直播 HTTP 客户端与 WebSocket RWP 传输 / CLI / MCP | `apis/xhs_live.py` §3.6–§3.10 | 暂缓 | M6 余项 |
 | Creator 发布：视频分支（`extract_video_cover_and_metadata`、`get_post_note_video_data`） | `xhs_creator_apis.py`、`xhs_creator_util.py` | 暂缓 | 需要视频解码/首帧抽取（OpenCV 等价的 Rust 解码器） |
 | Creator `XYW_` 签名（xhshow 旧版协议，Spider_XHS 未使用） | `xhshow/core/xyw_crypto.py` | 暂缓 | 当前发布链走 MNS0101/x-s 信封 |
 | 私信 / 直播 | `apis/xhs_live.py` 等 | 暂缓 | M6；弹幕、批量合作邀请列为高风险 |

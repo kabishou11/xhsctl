@@ -30,6 +30,7 @@
 | 登录：PC 二维码 create / poll / status | `qrcode_login` | 测试通过 | mock 端到端（get-login-mode、X25519 握手） |
 | 登录：PC 手机号（send_code / check_code / login/code） | `phone_login` | 测试通过 | mock 端到端 |
 | JS 引擎：`websectiga` | `websectiga_cli.js` | 测试通过 | 内嵌 QuickJS（rquickjs）+ 按规格重写的宿主环境；合成程序/宿主自查/超时中断测试通过，真实下发程序待 XHSCTL_LIVE 抓取比对 |
+| MCP：13 个只读工具（stdio 传输） | —（上游缺失） | 测试通过 | `xhs_status` / `xhs_get_me` / `xhs_search_notes` / `xhs_search_users` / `xhs_search_suggest` / `xhs_get_note` / `xhs_get_note_comments` / `xhs_get_user` / `xhs_get_user_notes` / `xhs_get_feed` / `xhs_get_notifications` / `xhs_download_note` / `xhs_research`；带 limit/fields 体积控制与 readOnlyHint |
 | CLI：命令骨架（login / logout / status / me / search / note / user / feed / doctor） | —（上游缺失） | 测试通过 | 输出信封 schema_version=1、退出码 0–8、会话持久化 `~/.xhsctl/session.json`（0600） |
 | 限流 / 重试 / 错误退出码 | —（上游缺失） | 测试通过 | 令牌桶 1rps/突发3/日预算800、429/5xx 退避 3 次、461/471 交人工、退出码 0–8 |
 | 登录：Creator 冷启动 / 派生 | `xhs_creator_login_apis.py` | 暂缓 | M5 |

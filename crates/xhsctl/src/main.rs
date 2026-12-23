@@ -19,6 +19,8 @@ use xhsctl_core::error::{CtlError, ErrorKind};
 use xhsctl_core::store::{SavedSession, SessionStore};
 use xhsctl_core::vm::WebsectigaVm;
 
+mod mcp;
+
 const SCHEMA_VERSION: u32 = 1;
 
 #[derive(Parser)]
@@ -92,6 +94,8 @@ enum Command {
     },
     /// 自检
     Doctor,
+    /// 启动 MCP 服务（stdio）
+    Mcp,
 }
 
 fn main() {
@@ -112,6 +116,15 @@ fn main() {
             std::process::exit(i32::from(ErrorKind::Failure.exit_code().code()));
         }
     };
+    // MCP stdio：stdout 是协议通道，日志只走 stderr
+    if matches!(cli.command, Command::Mcp) {
+        if let Err(err) = runtime.block_on(mcp::serve_stdio()) {
+            eprintln!("错误: {}", err.message());
+            eprintln!("提示: {}", err.hint_text());
+            std::process::exit(i32::from(err.exit_code().code()));
+        }
+        return;
+    }
     let outcome = runtime.block_on(run(cli));
     match outcome {
         Ok((data, meta)) => {
@@ -233,6 +246,7 @@ async fn run(cli: Cli) -> Result<(Value, Value), CtlError> {
         Command::User { url, notes } => cmd_user(&url, notes).await,
         Command::Feed { category, limit } => cmd_feed(&category, limit).await,
         Command::Doctor => cmd_doctor(),
+        Command::Mcp => unreachable!("mcp 在 main 中特判"),
     }
 }
 
@@ -249,11 +263,11 @@ fn auth_kind(err: &AuthError) -> ErrorKind {
     }
 }
 
-fn auth_err(err: &AuthError) -> CtlError {
+pub(crate) fn auth_err(err: &AuthError) -> CtlError {
     CtlError::new(auth_kind(err), err.to_string())
 }
 
-fn api_err(err: &ApiError) -> CtlError {
+pub(crate) fn api_err(err: &ApiError) -> CtlError {
     match err {
         ApiError::Auth(auth) => CtlError::new(auth_kind(auth), auth.to_string()),
         ApiError::RateLimited(_) => CtlError::new(ErrorKind::RateLimited, err.to_string()),
@@ -264,7 +278,7 @@ fn api_err(err: &ApiError) -> CtlError {
     }
 }
 
-fn ensure_success(result: &ApiResult) -> Result<(), CtlError> {
+pub(crate) fn ensure_success(result: &ApiResult) -> Result<(), CtlError> {
     if result.success {
         Ok(())
     } else if result.msg.is_empty() {
@@ -274,7 +288,7 @@ fn ensure_success(result: &ApiResult) -> Result<(), CtlError> {
     }
 }
 
-fn load_api() -> Result<PcApi, CtlError> {
+pub(crate) fn load_api() -> Result<PcApi, CtlError> {
     let store = SessionStore::default_location();
     let Some(saved) = store.load().map_err(store_err)? else {
         return Err(
@@ -398,7 +412,7 @@ fn login_err(err: &xhsctl_core::api::PcLoginError) -> CtlError {
     CtlError::new(ErrorKind::Failure, err.to_string())
 }
 
-fn cmd_status() -> Result<(Value, Value), CtlError> {
+pub(crate) fn cmd_status() -> Result<(Value, Value), CtlError> {
     let store = SessionStore::default_location();
     let saved = store.load().map_err(store_err)?;
     match saved {

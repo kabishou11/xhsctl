@@ -59,7 +59,7 @@ xhsctl/
 | `api/pc.rs` | `PcApi`：通用签名请求装配（`_request_params` 12 步）、限流重试、`bootstrap` / `get_user_me` / `search_note` | `XHS_Apis` |
 | `store.rs` | 会话持久化（`~/.xhsctl/session.json`，0600） | — |
 | `vm/` | 内嵌 QuickJS（rquickjs）执行 `websectiga` 程序；宿主环境 `harness.js` | `websectiga_cli.js` + `websectiga_env.js` |
-| `crates/xhsctl/` | 二进制：clap CLI（login/status/me/search/note/user/feed/doctor）、输出信封与退出码 | `main.py` + 各 demo |
+| `crates/xhsctl/` | 二进制：clap CLI（login/status/me/search/note/user/feed/doctor）+ MCP stdio 服务（13 工具）、输出信封与退出码 | `main.py` + 各 demo |
 | `policy.rs` | 令牌桶限流 + 日预算、状态分类、指数退避与 461/471 停机 | —（上游缺失） |
 | `error.rs` | 退出码约定（0–8）、错误类别与下一步提示 | —（上游缺失） |
 

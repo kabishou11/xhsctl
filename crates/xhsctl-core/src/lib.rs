@@ -4,8 +4,10 @@
 //! 各接口域（PC、创作者、直播、私信、蒲公英、千帆）、本地存储、限流与错误。
 //! 版本常量外置在 [`profile`]，平台更新时改配置不改编译。
 //!
-//! 模块随里程碑逐步落地，当前已完成的只有签名层 [`sign`]。
+//! 模块随里程碑逐步落地：签名层 [`sign`]、HTTP 线上形态 [`http`]、
+//! 会话状态机 [`session`]。
 
 pub mod http;
 pub mod profile;
+pub mod session;
 pub mod sign;

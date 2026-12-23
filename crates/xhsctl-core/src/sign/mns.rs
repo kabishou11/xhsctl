@@ -45,6 +45,16 @@ impl Tier {
             Self::T0301 => "mns0301_",
         }
     }
+
+    /// 档位代码本身：`"0101"` / `"0201"` / `"0301"`。
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::T0101 => "0101",
+            Self::T0201 => "0201",
+            Self::T0301 => "0301",
+        }
+    }
 }
 
 /// 明文末尾 16 字节设备签名的来源。

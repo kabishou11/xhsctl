@@ -23,6 +23,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha1 = "0.10"
 thiserror = "2"
+uuid = { version = "1", features = ["v4"] }
 wreq = { version = "=6.0.0-rc.31", optional = true, default-features = false, features = [
     "tokio-rt",
     "webpki-roots",

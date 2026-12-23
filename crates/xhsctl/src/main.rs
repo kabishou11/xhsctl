@@ -3984,7 +3984,7 @@ pub(crate) fn publish_history_data(limit: Option<usize>) -> Result<(Value, Value
     clippy::too_many_lines,
     reason = "内容日历分组、逾期判断与 Markdown 渲染集中在一处"
 )]
-fn topic_calendar(
+pub(crate) fn topic_calendar(
     days: i64,
     as_of: Option<&str>,
     md: Option<&str>,

@@ -107,7 +107,7 @@ fn stdio_handshake_and_tools() {
     client.send(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
     let list = client.read();
     let tools = list["result"]["tools"].as_array().expect("tools 数组");
-    assert_eq!(tools.len(), 40, "40 个只读工具");
+    assert_eq!(tools.len(), 41, "41 个只读工具");
     let names: Vec<&str> = tools
         .iter()
         .filter_map(|tool| tool["name"].as_str())
@@ -142,6 +142,7 @@ fn stdio_handshake_and_tools() {
         "xhs_report",
         "xhs_audit_list",
         "xhs_list_topics",
+        "xhs_topic_calendar",
         "xhs_list_benchmarks",
         "xhs_list_assets",
         "xhs_list_publish_history",
@@ -197,9 +198,10 @@ fn stdio_handshake_and_tools() {
         (6, "xhs_risk_status"),
         (7, "xhs_list_tracked"),
         (9, "xhs_list_topics"),
-        (10, "xhs_list_benchmarks"),
-        (11, "xhs_list_assets"),
-        (12, "xhs_list_publish_history"),
+        (10, "xhs_topic_calendar"),
+        (11, "xhs_list_benchmarks"),
+        (13, "xhs_list_assets"),
+        (14, "xhs_list_publish_history"),
     ] {
         client.send(&json!({
             "jsonrpc": "2.0", "id": id, "method": "tools/call",
@@ -214,6 +216,10 @@ fn stdio_handshake_and_tools() {
         match name {
             "xhs_doctor" => assert!(payload["version"].is_string()),
             "xhs_risk_status" => assert_eq!(payload["active"], false),
+            "xhs_topic_calendar" => {
+                assert!(payload["today"].is_string());
+                assert_eq!(payload["groups"], serde_json::json!([]));
+            }
             _ => assert_eq!(payload["items"], serde_json::json!([])),
         }
     }

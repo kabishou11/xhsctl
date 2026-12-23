@@ -24,7 +24,7 @@ xhsctl/
 
 ```
 ┌───────────────────────────────────────────────────────────────┐
-│ crates/xhsctl：CLI（40+ 命令）+ MCP（40 个只读工具）+ 输出信封  │
+│ crates/xhsctl：CLI（40+ 命令）+ MCP（41 个只读工具）+ 输出信封  │
 ├───────────────────────────────────────────────────────────────┤
 │ 运营层：analytics（复盘）/ publish_check（发布前检查）           │
 │         db（SQLite：notes/metrics/audit/topics/benchmarks/     │

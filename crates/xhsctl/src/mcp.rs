@@ -1,4 +1,4 @@
-//! MCP 服务：把核心只读能力暴露为 40 个 `xhs_*` 工具（stdio / Streamable HTTP）。
+//! MCP 服务：把核心只读能力暴露为 41 个 `xhs_*` 工具（stdio / Streamable HTTP）。
 //!
 //! 每个返回列表的工具支持 `limit` / `fields` / `summary` 以控制上下文体积：
 //! `limit` 前置到抓取阶段（并在超出时给出 `truncated`），`fields` 支持点路径投影
@@ -379,6 +379,17 @@ fn tools() -> Vec<Tool> {
             ),
         ),
         read_only_tool(
+            "xhs_topic_calendar",
+            "本地内容日历：未来 N 天按计划日期分组 + 逾期未完成选题（不联网）",
+            schema(
+                json!({
+                    "days": {"type": "integer", "description": "查看未来天数，默认 30（1-365）"},
+                    "as_of": {"type": "string", "description": "基准日期 YYYY-MM-DD，默认 UTC 今天"}
+                }),
+                &[],
+            ),
+        ),
+        read_only_tool(
             "xhs_list_benchmarks",
             "本地对标账号清单（不联网）",
             schema(
@@ -742,6 +753,7 @@ async fn dispatch(name: &str, args: &JsonObject) -> Result<Value, CtlError> {
         "xhs_report" => dispatch_report(args),
         "xhs_audit_list" => dispatch_audit_list(args),
         "xhs_list_topics" => dispatch_list_topics(args),
+        "xhs_topic_calendar" => dispatch_topic_calendar(args),
         "xhs_list_benchmarks" => dispatch_list_benchmarks(args),
         "xhs_list_assets" => dispatch_list_assets(args),
         "xhs_list_publish_history" => dispatch_list_publish_history(args),
@@ -1180,6 +1192,13 @@ fn dispatch_list_topics(args: &JsonObject) -> Result<Value, CtlError> {
         get_str(args, "keyword").as_deref(),
         get_usize(args, "limit"),
     )?;
+    Ok(apply_controls(data, args))
+}
+
+fn dispatch_topic_calendar(args: &JsonObject) -> Result<Value, CtlError> {
+    let days = get_i64(args, "days").unwrap_or(30);
+    let as_of = get_str(args, "as_of");
+    let (data, _) = crate::topic_calendar(days, as_of.as_deref(), None)?;
     Ok(apply_controls(data, args))
 }
 

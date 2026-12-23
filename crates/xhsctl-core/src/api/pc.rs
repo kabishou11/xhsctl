@@ -804,6 +804,26 @@ impl PcApi {
         self.auth.update_cookies(&text, target);
     }
 
+    /// 原始响应请求入口（供 IM/直播等其它域复用；会回写响应 Cookie）。
+    ///
+    /// # Errors
+    /// 见 [`ApiError`]。
+    pub async fn request_raw(
+        &mut self,
+        api: &str,
+        body: RequestBody<'_>,
+        method: &str,
+        target_origin: Option<&str>,
+        extra_headers: &[(&str, &str)],
+    ) -> Result<WireResponse, ApiError> {
+        let response = self
+            .request_response_with(api, body, method, target_origin, extra_headers)
+            .await?;
+        let target = self.target_url(api, target_origin);
+        self.merge_response_cookies(&target, &response);
+        Ok(response)
+    }
+
     /// 需要回写响应 Cookie 的请求（§4.21–4.33）。
     async fn request_writeback(
         &mut self,

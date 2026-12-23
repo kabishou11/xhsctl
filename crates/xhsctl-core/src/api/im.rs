@@ -37,6 +37,15 @@ pub enum ImError {
     /// RSA 明文为空或数论转换失败。
     #[error("rsa failure: {0}")]
     Rsa(String),
+    /// WebSocket 未连接。
+    #[error("websocket is not connected")]
+    NotConnected,
+    /// WebSocket 连接级错误（握手超时/被拒/非文本帧）。
+    #[error("{0}")]
+    Connection(String),
+    /// 传输失败。
+    #[error("transport error: {0}")]
+    Transport(String),
 }
 
 // ---------- protobuf 原语 ----------

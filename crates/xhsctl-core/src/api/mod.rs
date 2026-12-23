@@ -5,10 +5,12 @@
 pub mod creator;
 pub mod creator_login;
 pub mod im;
+pub mod live;
 pub mod pc;
 pub mod pc_auth;
 pub mod pc_login;
 pub mod pgy;
+pub mod push;
 pub mod qf;
 
 pub use creator::{
@@ -19,6 +21,7 @@ pub use creator_login::{
     CreatorLoginClient, CreatorLoginError, CreatorQrCode, CreatorQrStatus, CreatorSessionProbe,
     CreatorUserInfo,
 };
+pub use live::LiveApi;
 pub use pc::{
     ApiError, ApiResult, Collected, HomefeedParams, PcApi, RequestBody, SearchNoteParams,
     TrendingQueriesParams, fetch_note_video_url, no_water_img_url, parse_note_url,
@@ -26,6 +29,7 @@ pub use pc::{
 pub use pc_auth::{AuthError, LoginSource, PcAuth, PcAuthInput};
 pub use pc_login::{PcLoginClient, PcLoginError, WebsectigaRuntime};
 pub use pgy::{CapturedPgyHeaders, PgyCategory, PgyClient};
+pub use push::PushClient;
 pub use qf::QfClient;
 
 /// 拉取 DS 锚点文档并提取 `getdss()` 值（GET `{security}/api/sec/v1/ds?appId=xhs-pc-web`，8 秒超时，无 Cookie）。

@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 
 use xhsctl_core::api::{
     ApiError, ApiResult, AuthError, CreatorApi, CreatorLoginClient, CreatorLoginError,
-    CreatorProfile, PcApi, PcAuth, PcAuthInput, PcLoginClient, PostNoteInput, SearchNoteParams,
-    no_water_img_url, parse_note_url,
+    CreatorProfile, LiveApi, PcApi, PcAuth, PcAuthInput, PcLoginClient, PostNoteInput,
+    SearchNoteParams, no_water_img_url, parse_note_url,
 };
 use xhsctl_core::db::{Db, MetricPoint, TrackedNote};
 use xhsctl_core::download::download_media_to_dir;
@@ -125,6 +125,77 @@ enum CreatorAction {
     },
 }
 
+/// 直播域子命令。
+#[derive(Subcommand)]
+enum LiveAction {
+    /// 直播分类
+    Categories,
+    /// 广场直播列表
+    Square {
+        /// 来源
+        #[arg(long, default_value_t = 13)]
+        source: i64,
+        /// 分类
+        #[arg(long, default_value = "")]
+        category: String,
+        /// 前置来源
+        #[arg(long, default_value = "")]
+        pre_source: String,
+        /// 条数
+        #[arg(long, default_value_t = 27)]
+        size: i64,
+    },
+    /// 直播间当前信息
+    Room {
+        /// 直播间 ID
+        room_id: String,
+    },
+}
+
+/// 私信（IM）子命令。
+#[derive(Subcommand)]
+enum ImAction {
+    /// 会话列表
+    Chats {
+        /// 条数
+        #[arg(long, default_value_t = 100)]
+        limit: i64,
+        /// 页码
+        #[arg(long, default_value_t = 0)]
+        page: i64,
+    },
+    /// 与某个用户的私信历史
+    History {
+        /// 对方 user_id
+        user_id: String,
+        /// 条数
+        #[arg(long, default_value_t = 30)]
+        limit: i64,
+    },
+    /// 未读消息
+    Unread,
+    /// 关注列表
+    Following {
+        /// 页码
+        #[arg(long, default_value_t = 1)]
+        page: i64,
+        /// 每页条数
+        #[arg(long, default_value_t = 200)]
+        size: i64,
+    },
+    /// 发送一条私信（写操作：需要 --yes，单次执行并写审计）
+    Send {
+        /// 接收方 user_id
+        receiver: String,
+        /// 文本内容
+        #[arg(long)]
+        content: String,
+        /// 确认执行写操作
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// 扫描二维码登录并保存会话
@@ -216,6 +287,16 @@ enum Command {
         /// 搜索条数
         #[arg(long, default_value_t = 20)]
         limit: usize,
+    },
+    /// 直播域读接口
+    Live {
+        #[command(subcommand)]
+        action: LiveAction,
+    },
+    /// 私信（IM）读接口与单次发送
+    Im {
+        #[command(subcommand)]
+        action: ImAction,
     },
     /// 创作者平台（Creator）：登录、作品、话题、图文发布
     Creator {
@@ -398,6 +479,8 @@ async fn run(cli: Cli) -> Result<(Value, Value), CtlError> {
         Command::Research { keyword, limit } => cmd_research(&keyword, limit).await,
         Command::Download { url, out } => cmd_download(&url, &out).await,
         Command::Creator { action } => cmd_creator(action).await,
+        Command::Live { action } => cmd_live(action).await,
+        Command::Im { action } => cmd_im(action).await,
     }
 }
 
@@ -1378,4 +1461,75 @@ async fn cmd_creator_publish(
         }),
         json!({}),
     ))
+}
+
+async fn cmd_live(action: LiveAction) -> Result<(Value, Value), CtlError> {
+    let mut live = LiveApi { pc: load_api()? };
+    let data = match action {
+        LiveAction::Categories => live.list_categories().await,
+        LiveAction::Square {
+            source,
+            category,
+            pre_source,
+            size,
+        } => {
+            live.square_feed(
+                source,
+                &category,
+                &pre_source,
+                size,
+                &["jpg", "webp", "avif"],
+            )
+            .await
+        }
+        LiveAction::Room { room_id } => live.current_room_info(&room_id, None, "web_live", 1).await,
+    }
+    .map_err(|err| api_err(&err))?;
+    Ok((data, json!({})))
+}
+
+async fn cmd_im(action: ImAction) -> Result<(Value, Value), CtlError> {
+    if let ImAction::Send {
+        receiver,
+        content,
+        yes,
+    } = action
+    {
+        if !yes {
+            return Err(CtlError::new(
+                ErrorKind::WriteBlocked,
+                "发送私信是写操作：加上 --yes 才会发送（单次执行并写入审计）",
+            ));
+        }
+        let mut live = LiveApi { pc: load_api()? };
+        let result = live
+            .send_short_link_message(&receiver, Some(&content), 1)
+            .await
+            .map_err(|err| api_err(&err))?;
+        let audit_args =
+            json!({"receiver": receiver, "content_len": content.chars().count()}).to_string();
+        if let Ok(db) = Db::open_default() {
+            let _ = db.log_audit(
+                now_ms(),
+                "im_send",
+                &receiver,
+                &audit_args,
+                true,
+                "short_link",
+            );
+        }
+        return Ok((result, json!({})));
+    }
+    let mut live = LiveApi { pc: load_api()? };
+    let data = match action {
+        ImAction::Chats { limit, page } => live.get_chats(limit, true, page, "pc").await,
+        ImAction::History { user_id, limit } => {
+            live.get_message_history(&user_id, 0, 0, limit).await
+        }
+        ImAction::Unread => live.get_unread().await,
+        ImAction::Following { page, size } => live.get_following(page, size).await,
+        ImAction::Send { .. } => unreachable!("send 已在前面处理"),
+    }
+    .map_err(|err| api_err(&err))?;
+    Ok((data, json!({})))
 }

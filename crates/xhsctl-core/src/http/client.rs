@@ -142,6 +142,29 @@ impl WireClient {
         Ok(Self { http })
     }
 
+    /// 建立 WebSocket 连接（传输层复用的 TLS 指纹；调用方给出全部头）。
+    ///
+    /// # Errors
+    /// 头非法、握手失败或传输错误见 [`WireClientError::Transport`]。
+    pub async fn connect_websocket(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+    ) -> Result<wreq::ws::WebSocket, WireClientError> {
+        let mut builder = self.http.websocket(url);
+        for (name, value) in headers {
+            builder = builder.header(name.as_str(), value.as_str());
+        }
+        let response = builder
+            .send()
+            .await
+            .map_err(|err| WireClientError::Transport(err.to_string()))?;
+        response
+            .into_websocket()
+            .await
+            .map_err(|err| WireClientError::Transport(err.to_string()))
+    }
+
     /// 执行一次请求。
     ///
     /// # Errors

@@ -47,11 +47,13 @@ x25519-dalek = { version = "2", features = ["static_secrets"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time"] }
+futures-util = "0.3"
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 
 [features]
 default = ["transport"]
 # wreq 传输层：只用到签名/线上形态层的调用方可以关掉，免编 BoringSSL
-transport = ["dep:wreq", "dep:wreq-util"]
+transport = ["dep:wreq", "dep:wreq-util", "wreq/ws"]
 
 [lints]
 workspace = true

@@ -332,3 +332,28 @@ fn creator_status_reports_envelope() {
     assert_eq!(code, 0);
     assert_eq!(json["data"]["cleared"], true);
 }
+
+#[test]
+fn live_and_im_commands_guard_and_login() {
+    let home = temp_home();
+    let (code, json, _) = run(&["--format", "json", "live", "room", "123"], &home);
+    assert_eq!(code, 3, "直播接口需要登录");
+    assert_eq!(json["error"]["kind"], "not-logged-in");
+
+    let (code, json, _) = run(&["--format", "json", "im", "chats"], &home);
+    assert_eq!(code, 3, "私信接口需要登录");
+    assert_eq!(json["error"]["kind"], "not-logged-in");
+
+    let (code, json, _) = run(
+        &["--format", "json", "im", "send", "u2", "--content", "你好"],
+        &home,
+    );
+    assert_eq!(code, 8, "写操作未确认 → write-blocked");
+    assert_eq!(json["error"]["kind"], "write-blocked");
+    assert!(
+        json["error"]["hint"]
+            .as_str()
+            .unwrap_or("")
+            .contains("--yes")
+    );
+}

@@ -10,7 +10,10 @@ pub mod pc_login;
 pub mod pgy;
 pub mod qf;
 
-pub use creator::{CreatorApi, CreatorProfile, CreatorRequestOptions, CreatorSignOptions};
+pub use creator::{
+    CreatorApi, CreatorProfile, CreatorRequestOptions, CreatorSignOptions, FileIdsResult,
+    PostNoteInput, UploadMediaResult,
+};
 pub use creator_login::{
     CreatorLoginClient, CreatorLoginError, CreatorQrCode, CreatorQrStatus, CreatorSessionProbe,
     CreatorUserInfo,

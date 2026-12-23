@@ -27,6 +27,7 @@
 )]
 
 pub mod b1;
+pub mod creator;
 pub mod encoding;
 pub mod hash;
 pub mod ids;

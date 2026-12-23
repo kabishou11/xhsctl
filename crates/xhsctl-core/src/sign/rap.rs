@@ -435,3 +435,324 @@ mod tests {
         hex_vec(text).try_into().expect("16 字节")
     }
 }
+
+/// Creator 发布指纹模板的协议版本（`0x283d` = 10301）。
+pub const CREATOR_RAP_VERSION: u32 = 10301;
+/// RAP 使用的字母表（`ALPHABET36`，数字在前）。
+pub const ALPHABET36: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+
+fn random_alphabet36(length: usize, seed: &[u8]) -> String {
+    let mut out = String::with_capacity(length);
+    for index in 0..length {
+        let byte = seed[index % seed.len()];
+        out.push(char::from(ALPHABET36[usize::from(byte) % 36]));
+    }
+    out
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+/// 内嵌的 Creator 发布指纹模板（436 字节，`rap_fingerprint_creator.json` 的 `bodyUnmaskedHex`）。
+#[must_use]
+pub fn creator_rap_fingerprint_template() -> Vec<u8> {
+    let text = include_str!("data/creator_rap_fingerprint.json");
+    let value: Value = serde_json::from_str(text)
+        .unwrap_or_else(|err| panic!("内嵌 Creator RAP 指纹模板损坏: {err}"));
+    let hex_text = value["bodyUnmaskedHex"]
+        .as_str()
+        .unwrap_or_else(|| panic!("内嵌 Creator RAP 指纹模板缺少 bodyUnmaskedHex"));
+    hex_text
+        .as_bytes()
+        .chunks(2)
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).expect("hex"), 16).expect("hex"))
+        .collect()
+}
+
+/// `load_creator_rap_fingerprint_hex`：校验 `03ea` Uuid 段并把 `[6..22]` 随机化为 16 个 alphabet36 字符。
+///
+/// # Errors
+/// 模板前 6 字节不是 `03ea00000010` 时返回原文错误。
+pub fn load_creator_rap_fingerprint_hex() -> Result<String, String> {
+    let mut raw = creator_rap_fingerprint_template();
+    if raw.len() < 22 || raw[..6] != [0x03, 0xea, 0x00, 0x00, 0x00, 0x10] {
+        return Err("creator rap fingerprint template 03ea Uuid section not found".to_owned());
+    }
+    let mut seed = [0u8; 16];
+    getrandom::fill(&mut seed).unwrap_or_else(|err| panic!("系统熵源失败: {err}"));
+    for (slot, byte) in raw[6..22].iter_mut().zip(seed) {
+        *slot = ALPHABET36[usize::from(byte) % 36];
+    }
+    Ok(hex_encode(&raw))
+}
+
+/// 指纹模板 RequestHash 槽所在的 URL 形态（无 scheme 时退回 `//edith.xiaohongshu.com`）。
+fn rap_url_for_hash(api: &str) -> String {
+    if api.starts_with("http://") || api.starts_with("https://") || api.starts_with("//") {
+        api.to_owned()
+    } else {
+        format!("//edith.xiaohongshu.com{api}")
+    }
+}
+
+/// 组装指纹模板版 RAP 载荷：16 字节头 + (指纹 ⊕ mask)。
+///
+/// 先定位模板中第一处 `03 eb` 槽位并覆写 `XXH32(url + body)`。
+#[must_use]
+pub fn rap_pure_payload(
+    api: &str,
+    data: &str,
+    fingerprint: &[u8],
+    timestamp_ms: u64,
+    mask: u8,
+) -> Vec<u8> {
+    let mut fp = fingerprint.to_vec();
+    if fp.len() >= 6 {
+        let hash = xxh32(format!("{}{}", rap_url_for_hash(api), data).as_bytes(), 0).to_be_bytes();
+        for index in 0..=fp.len() - 6 {
+            if fp[index] == 0x03 && fp[index + 1] == 0xeb {
+                fp[index + 2..index + 6].copy_from_slice(&hash);
+                break;
+            }
+        }
+    }
+    let mut payload = Vec::with_capacity(16 + fp.len());
+    payload.extend_from_slice(&[0x03, 0xe8]);
+    payload.extend_from_slice(&timestamp_ms.to_be_bytes());
+    payload.extend_from_slice(&[0x03, 0xe9]);
+    payload.extend_from_slice(&xxh32(&[mask], 0).to_be_bytes());
+    payload.extend(fp.iter().map(|byte| byte ^ mask));
+    payload
+}
+
+/// 信封打包（`padded` 是补齐后的 gzip，`gzip_len` 是未补齐的 gzip 长度）。
+#[must_use]
+pub fn pack_envelope_padded(
+    padded: &[u8],
+    gzip_len: usize,
+    xor_key: &[u8; 16],
+    nonce: &str,
+    enc_time: u32,
+    protocol_version: u32,
+) -> String {
+    let xored = cyclic_xor(padded, xor_key);
+    let cipher_blocks = encrypt_blocks(&xored);
+    let mut cipher_body = cipher_blocks;
+    cipher_body.extend_from_slice(&(gzip_len as u32).to_be_bytes());
+
+    let mut content = nonce.as_bytes().to_vec();
+    content.extend_from_slice(&encrypt_session_key(xor_key));
+    content.extend_from_slice(&cipher_body);
+    let content_hash = xxh32(&content, 0);
+
+    let mut out = vec![0x07, 0x24, 0x01, nonce.len() as u8];
+    out.extend_from_slice(&1u32.to_be_bytes());
+    out.extend_from_slice(&20u32.to_be_bytes());
+    out.extend_from_slice(&(cipher_body.len() as u32).to_be_bytes());
+    out.extend_from_slice(&content_hash.to_be_bytes());
+    out.extend_from_slice(&protocol_version.to_be_bytes());
+    out.extend_from_slice(&enc_time.to_be_bytes());
+    out.extend_from_slice(&[0u8; 8]);
+    out.extend_from_slice(&content);
+    base64::engine::general_purpose::STANDARD.encode(out)
+}
+
+/// 指纹模板版 RAP 的全部注入量（确定性入口）。
+#[derive(Debug, Clone, Copy)]
+pub struct RapPureInput<'a> {
+    /// 接口路径或完整 URL。
+    pub api: &'a str,
+    /// 请求体文本。
+    pub data: &'a str,
+    /// 指纹模板原始字节（PC 219 B / Creator 436 B）。
+    pub fingerprint: &'a [u8],
+    /// 毫秒时间戳。
+    pub timestamp_ms: u64,
+    /// 混淆字节（alphabet36 ASCII）。
+    pub mask: u8,
+    /// 16 字节 XOR 密钥（alphabet36 ASCII）。
+    pub xor_key: &'a [u8; 16],
+    /// 信封 nonce（4–6 个 ASCII 字符）。
+    pub nonce: &'a str,
+    /// 显式填充字节（生产路径不传，随机 alphabet36 补齐到 16 的倍数）。
+    pub pad: Option<&'a [u8]>,
+    /// 信封 `bodyEncryTime`。
+    pub enc_time: u32,
+    /// 信封版本（Creator 为 10301）。
+    pub protocol_version: u32,
+}
+
+/// 指纹模板版 RAP 生成（确定性：无随机源）。
+#[must_use]
+pub fn build_rap_pure_with(input: &RapPureInput<'_>) -> String {
+    let payload = rap_pure_payload(
+        input.api,
+        input.data,
+        input.fingerprint,
+        input.timestamp_ms,
+        input.mask,
+    );
+    let gzip = compress_body(&payload, 0, 6);
+    let gzip_len = gzip.len();
+    let padding = if let Some(pad) = input.pad {
+        pad.to_vec()
+    } else {
+        let remainder = gzip_len % 16;
+        let pad_len = if remainder == 0 { 16 } else { 16 - remainder };
+        let mut seed = vec![0u8; pad_len];
+        getrandom::fill(&mut seed).unwrap_or_else(|err| panic!("系统熵源失败: {err}"));
+        seed.into_iter()
+            .map(|byte| ALPHABET36[usize::from(byte) % 36])
+            .collect()
+    };
+    let mut padded = gzip;
+    padded.extend_from_slice(&padding);
+    pack_envelope_padded(
+        &padded,
+        gzip_len,
+        input.xor_key,
+        input.nonce,
+        input.enc_time,
+        input.protocol_version,
+    )
+}
+
+/// 指纹模板版 RAP 生成（随机源：mask / xorKey / nonce / pad / encTime）。
+#[must_use]
+pub fn build_rap_pure(api: &str, data: &str, fingerprint: &[u8]) -> String {
+    let mut seed = [0u8; 32];
+    getrandom::fill(&mut seed).unwrap_or_else(|err| panic!("系统熵源失败: {err}"));
+    let mask = ALPHABET36[usize::from(seed[0]) % 36];
+    let mut xor_key = [0u8; 16];
+    for (index, slot) in xor_key.iter_mut().enumerate() {
+        *slot = ALPHABET36[usize::from(seed[1 + index]) % 36];
+    }
+    let nonce_len = 4 + usize::from(seed[17]) / 86;
+    let nonce = random_alphabet36(nonce_len, &seed[18..]);
+    let timestamp_ms = u64::try_from(crate::session::now_ms()).unwrap_or(0);
+    build_rap_pure_with(&RapPureInput {
+        api,
+        data,
+        fingerprint,
+        timestamp_ms,
+        mask,
+        xor_key: &xor_key,
+        nonce: &nonce,
+        pad: None,
+        enc_time: 1 + u32::from(seed[24] % 8),
+        protocol_version: CREATOR_RAP_VERSION,
+    })
+}
+
+#[cfg(test)]
+mod creator_rap_tests {
+    use super::*;
+
+    #[test]
+    fn creator_template_shape_and_uuid_randomization() {
+        let template = creator_rap_fingerprint_template();
+        assert_eq!(template.len(), 436);
+        assert_eq!(hex_encode(&template[..6]), "03ea00000010");
+        let first = load_creator_rap_fingerprint_hex().expect("指纹");
+        let second = load_creator_rap_fingerprint_hex().expect("指纹");
+        assert_eq!(first.len(), 872);
+        assert_ne!(first, second, "Uuid 段每次随机");
+        let bytes: Vec<u8> = first
+            .as_bytes()
+            .chunks(2)
+            .map(|pair| {
+                u8::from_str_radix(std::str::from_utf8(pair).expect("hex"), 16).expect("hex")
+            })
+            .collect();
+        assert!(
+            bytes[6..22].iter().all(|byte| ALPHABET36.contains(byte)),
+            "Uuid 段是 alphabet36 ASCII"
+        );
+    }
+
+    /// 与上游 `rap.js` 的确定性对照（payload 明文逐字节一致；Envelope 结构一致）。
+    #[test]
+    fn payload_matches_upstream_node_vector() {
+        let template = creator_rap_fingerprint_template();
+        let payload = rap_pure_payload(
+            "/web_api/sns/v2/note",
+            r#"{"a":1}"#,
+            &template,
+            1_760_000_001_234,
+            0x61,
+        );
+        assert_eq!(payload.len(), 452);
+        let prefix: Vec<u8> = payload[..60].to_vec();
+        assert_eq!(
+            hex_encode(&prefix),
+            "03e800000199c82cc4d203e9550d7456628b6161617159081357005757040b55100213581855628a52245f90657a61657d61657c61657f61657e6165"
+        );
+    }
+
+    #[test]
+    fn envelope_structure_and_enc_r_match_upstream() {
+        let template = creator_rap_fingerprint_template();
+        let out = build_rap_pure_with(&RapPureInput {
+            api: "/web_api/sns/v2/note",
+            data: r#"{"a":1}"#,
+            fingerprint: &template,
+            timestamp_ms: 1_760_000_001_234,
+            mask: 0x61,
+            xor_key: b"abcdefghijklmnop",
+            nonce: "abcd",
+            pad: Some(b"0123456789abcdef"),
+            enc_time: 7,
+            protocol_version: CREATOR_RAP_VERSION,
+        });
+        assert!(out.starts_with("ByQBBAAA"), "前缀: {}", &out[..12]);
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(out.as_bytes())
+            .expect("base64");
+        let gzip_len = {
+            let mut len = [0u8; 4];
+            len.copy_from_slice(&decoded[decoded.len() - 4..]);
+            u32::from_be_bytes(len) as usize
+        };
+        // 固定 pad=16 字节；显式 pad 不负责对齐，分组密码对不足 16 字节补零。
+        let body_len = decoded.len() - 60 - 4;
+        assert_eq!(body_len % 16, 0);
+        let unpadded = gzip_len + 16;
+        assert_eq!(body_len, unpadded.div_ceil(16) * 16);
+        assert!(body_len >= gzip_len);
+        assert_eq!(
+            hex_encode(&decoded[40..56]),
+            "f78122a5061ab84cfe732cc27abe7d3f",
+            "encR = AES(xorKey) 与上游一致"
+        );
+        assert_eq!(&decoded[36..40], b"abcd");
+        assert_eq!(
+            u32::from_be_bytes(decoded[20..24].try_into().expect("4")),
+            0x283d
+        );
+        assert_eq!(
+            u32::from_be_bytes(decoded[24..28].try_into().expect("4")),
+            7
+        );
+        assert_eq!(decoded[28..36], [0u8; 8]);
+        let mut chk = [0u8; 4];
+        chk.copy_from_slice(&decoded[16..20]);
+        assert_eq!(u32::from_be_bytes(chk), xxh32(&decoded[36..], 0));
+        let body_len_field = u32::from_be_bytes(decoded[12..16].try_into().expect("4")) as usize;
+        assert_eq!(body_len_field, body_len + 4);
+    }
+
+    #[test]
+    fn build_rap_pure_is_random_and_well_formed() {
+        let template = creator_rap_fingerprint_template();
+        let first = build_rap_pure("/web_api/sns/v2/note", "{}", &template);
+        let second = build_rap_pure("/web_api/sns/v2/note", "{}", &template);
+        assert!(first.starts_with("ByQB"));
+        assert_ne!(first, second);
+    }
+}

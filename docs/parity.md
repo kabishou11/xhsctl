@@ -43,7 +43,9 @@
 | Creator `_dsf` 程序执行 | `apis/xhs_creator_apis.py`（`_dsf`） | 测试通过 | `vm::run_dsf_program`：独立 QuickJS Runtime + 10s 超时中断，校验导出与 16×u8 输出 |
 | Creator 登录链（导航/本地 Cookie/honeypot/redcaptcha/DS scripting/sbtsource/activate/CAS 会话探测/seccallback/webprofile） | `apis/xhs_creator_login_apis.py` | 测试通过 | `CreatorLoginClient`（`api/creator_login.rs`）：12 步冷链、`0201→0101` 档位切换、406 门禁重试（不重签）、websectiga 转小写、Creator profileData（`ProfileTemplate::embedded_creator` + `build_creator_profile_data`）；mock 全链契约测试 |
 | Creator 二维码 / 手机号登录、`user/info` 验收、发布页桥接 | `apis/xhs_creator_login_apis.py` | 测试通过 | `generate_qrcode` / `query_qrcode_status` / `send_phone_code` / `login_by_phone` / `get_user_info` / `bootstrap_publish_navigation`（手动跟随重定向）；二维码轮询有界 [`QR_POLL_MAX`]（有意偏离） |
-| Creator 上传 / 转码 / `post_note` / XYW 签名 | `apis/xhs_creator_apis.py`（发布） | 暂缓 | M5 余项 |
+| Creator 发布：`get_fileIds` / `upload_media` / `query_transcode` / `encryption` / `post_note`（图文） | `apis/xhs_creator_apis.py`、`xhs_creator_util.py` | 测试通过 | 许可 3 次重签、`getSignature`（HMAC-SHA1，Node 向量）、上传头 13 项、`urlSing`、图文 body 逐字模板、话题/地点、Creator `x-rap-param`（436 B 指纹模板 + Uuid 随机化，payload 对拍上游 `rap.js`）、发布请求头与 Cookie 发布顺序；写操作单次发送（不自动重发 `code=-1`） |
+| Creator 发布：视频分支（`extract_video_cover_and_metadata`、`get_post_note_video_data`） | `xhs_creator_apis.py`、`xhs_creator_util.py` | 暂缓 | 需要视频解码/首帧抽取（OpenCV 等价的 Rust 解码器） |
+| Creator `XYW_` 签名（xhshow 旧版协议，Spider_XHS 未使用） | `xhshow/core/xyw_crypto.py` | 暂缓 | 当前发布链走 MNS0101/x-s 信封 |
 | 私信 / 直播 | `apis/xhs_live.py` 等 | 暂缓 | M6；弹幕、批量合作邀请列为高风险 |
 | 蒲公英（pgy） | `xhs_pugongying_apis.py` | 测试通过 | 签名头（只签 x-s/x-t 轻量路径，API 不含 query）、ensure_ascii JSON、类目解析、博主列表三步请求、详情/粉丝/笔记、self_info（不签名）、抓包回放、send_invite |
 | 千帆（qf） | `xhs_qianfan_apis.py` | 测试通过 | 无签名头模板、类目数据/分页、详情/合作/店铺/商品/粉丝（distribuitor 拼写原样保留） |

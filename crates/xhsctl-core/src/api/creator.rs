@@ -36,6 +36,49 @@ pub const CREATOR_PUBLISH_REFERER: &str =
 pub const CREATOR_HOME_REFERER: &str = "https://creator.xiaohongshu.com/";
 /// Creator 短语言表。
 pub const CREATOR_ACCEPT_LANGUAGE: &str = "zh-CN,zh;q=0.9";
+/// Creator 发布链路 Cookie 顺序（`CREATOR_PUBLISH_COOKIE_ORDER`）。
+pub const CREATOR_PUBLISH_COOKIE_ORDER: &[&str] = &[
+    "abRequestId",
+    "ets",
+    "a1",
+    "webId",
+    "gid",
+    "x-rednote-datactry",
+    "x-rednote-holderctry",
+    "_gray_did",
+    "id_token",
+    "customer-sso-sid",
+    "x-user-id-creator.xiaohongshu.com",
+    "customerClientId",
+    "access-token-creator.xiaohongshu.com",
+    "galaxy_creator_session_id",
+    "galaxy.creator.beaker.session.id",
+    "web_session",
+    "unread",
+    "webBuild",
+    "xsecappid",
+    "acw_tc",
+    "websectiga",
+    "sec_poison_id",
+    "loadts",
+];
+
+/// Creator 发布链路 Cookie 头：先按 [`CREATOR_PUBLISH_COOKIE_ORDER`]，再按到达顺序补余项。
+#[must_use]
+pub fn creator_publish_cookie_header(map: &IndexMap<String, String>) -> String {
+    let mut ordered = IndexMap::new();
+    for name in CREATOR_PUBLISH_COOKIE_ORDER {
+        if let Some(value) = map.get(*name) {
+            ordered.insert((*name).to_owned(), value.clone());
+        }
+    }
+    for (name, value) in map {
+        if !ordered.contains_key(name) {
+            ordered.insert(name.clone(), value.clone());
+        }
+    }
+    cookie_header(&ordered)
+}
 
 fn random_bytes<const N: usize>() -> [u8; N] {
     let mut bytes = [0u8; N];
@@ -491,9 +534,9 @@ impl CreatorApi {
         Self::new(profile)
     }
 
-    /// `_request_params` 的 Creator 子集：装配并发送。
+    /// `_request_params` 的 Creator 子集：装配并发送（返回响应与线上头）。
     #[expect(clippy::too_many_arguments, reason = "与上游装配步骤一一对应")]
-    async fn request(
+    async fn request_full(
         &mut self,
         api: &str,
         body_text: &str,
@@ -502,7 +545,7 @@ impl CreatorApi {
         order: &'static [&'static str],
         extra_headers: &[(&str, &str)],
         target_origin: Option<&str>,
-    ) -> Result<WireResponse, ApiError> {
+    ) -> Result<(WireResponse, Vec<(String, String)>), ApiError> {
         let referer = opts.referer.unwrap_or(CREATOR_HOME_REFERER);
         let mut headers = self.profile.signed_headers(
             api,
@@ -520,13 +563,17 @@ impl CreatorApi {
         }
         let origin = target_origin.unwrap_or(self.endpoints.creator_api.as_str());
         let target = format!("{origin}{api}");
-        let cookie_str = cookie_header(&self.profile.cookies);
+        let cookie_str = if origin == self.endpoints.creator_api {
+            creator_publish_cookie_header(&self.profile.cookies)
+        } else {
+            cookie_header(&self.profile.cookies)
+        };
         let ordered =
             ordered_wire_headers(&headers, order, &cookie_str, ACCEPT_ENCODING, true, &[])?;
         let request = WireRequest {
             method: method.to_ascii_uppercase(),
             url: target,
-            headers: ordered,
+            headers: ordered.clone(),
             body: if body_text.is_empty() {
                 None
             } else {
@@ -534,10 +581,38 @@ impl CreatorApi {
             },
             timeout: Some(REQUEST_TIMEOUT),
         };
-        self.http
+        let response = self
+            .http
             .execute(&request)
             .await
-            .map_err(|err| ApiError::Transport(err.to_string()))
+            .map_err(|err| ApiError::Transport(err.to_string()))?;
+        Ok((response, ordered))
+    }
+
+    /// `_request_params` 的 Creator 子集：装配并发送。
+    #[expect(clippy::too_many_arguments, reason = "与上游装配步骤一一对应")]
+    async fn request(
+        &mut self,
+        api: &str,
+        body_text: &str,
+        method: &str,
+        opts: &CreatorRequestOptions<'_>,
+        order: &'static [&'static str],
+        extra_headers: &[(&str, &str)],
+        target_origin: Option<&str>,
+    ) -> Result<WireResponse, ApiError> {
+        Ok(self
+            .request_full(
+                api,
+                body_text,
+                method,
+                opts,
+                order,
+                extra_headers,
+                target_origin,
+            )
+            .await?
+            .0)
     }
 
     fn parse_result(response: &WireResponse) -> Result<ApiResult, ApiError> {
@@ -752,6 +827,736 @@ fn aggregate(success: bool, msg: String, notes: Vec<Value>) -> ApiResult {
     }
 }
 
+/// 上传许可结果（§4.5 `get_fileIds`）。
+#[derive(Debug, Clone)]
+pub struct FileIdsResult {
+    /// 是否取得许可。
+    pub success: bool,
+    /// 文案。
+    pub msg: String,
+    /// 完整响应 JSON。
+    pub json: Value,
+    /// 本次请求的 `x-t`（用于上传签名的 `message`）。
+    pub x_t: String,
+}
+
+/// 媒体上传结果（§4.6 `upload_media` 的 `res`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UploadMediaResult {
+    /// 上传后的 `fileIds` 末段。
+    pub file_id: String,
+    /// 图片宽（非图片为 0）。
+    pub width: u32,
+    /// 图片高（非图片为 0）。
+    pub height: u32,
+    /// 字节数。
+    pub file_size: usize,
+    /// MIME（图片固定 `image/png`）。
+    pub mime_type: String,
+    /// 视频 ID（`X-Ros-Video-Id`，仅视频）。
+    pub video_id: Option<String>,
+}
+
+/// 发布输入（`noteInfo`）。
+#[derive(Debug, Clone)]
+pub struct PostNoteInput {
+    /// 标题。
+    pub title: String,
+    /// 正文。
+    pub desc: String,
+    /// 定时发布时间（非空走 `bizType=13`）。
+    pub post_time: Option<String>,
+    /// 地点关键字（非空先查 POI）。
+    pub location: Option<String>,
+    /// 可见范围（0 公开 / 1 仅自己 / 2 互关；上游默认 1）。
+    pub privacy_type: i64,
+    /// 话题列表。
+    pub topics: Vec<String>,
+    /// 图片字节列表（图文分支）。
+    pub images: Vec<Vec<u8>>,
+    /// 媒体类型（`image` / `video`）。
+    pub media_type: String,
+    /// 视频字节（视频分支）。
+    pub video: Option<Vec<u8>>,
+}
+
+impl Default for PostNoteInput {
+    fn default() -> Self {
+        Self {
+            title: String::new(),
+            desc: String::new(),
+            post_time: None,
+            location: None,
+            privacy_type: 1,
+            topics: Vec::new(),
+            images: Vec::new(),
+            media_type: "image".to_owned(),
+            video: None,
+        }
+    }
+}
+
+/// 业务绑定串（`business_binds`，两种形态）。
+fn business_binds_value(post_time: Option<&str>, video: bool) -> String {
+    let value = match post_time {
+        Some(time) => json!({
+            "version": 1,
+            "noteId": 0,
+            "bizType": 13,
+            "noteOrderBind": {},
+            "notePostTiming": {"postTime": time},
+            "noteCollectionBind": {"id": ""},
+        }),
+        None => json!({
+            "version": 1,
+            "noteId": 0,
+            "bizType": 0,
+            "noteOrderBind": {},
+            "notePostTiming": {},
+            "noteCollectionBind": {"id": ""},
+            "noteSketchCollectionBind": {"id": ""},
+            "noteCopyBind": {"copyable": video},
+            "interactionPermissionBind": {"commentPermission": 0},
+            "optionRelationList": [],
+        }),
+    };
+    value.to_string()
+}
+
+/// `source` 字符串（两层转义）。
+fn post_source_value() -> String {
+    let extra = json!({"subType": "official", "systemId": "web"}).to_string();
+    json!({"type": "web", "ids": "", "extraInfo": extra}).to_string()
+}
+
+/// `contextJson` 字符串。
+fn post_context_json() -> String {
+    json!({
+        "recommend_title": {"recommend_title_id": "", "is_use": 3, "used_index": -1},
+        "recommendTitle": [],
+        "recommend_topics": {"used": []},
+    })
+    .to_string()
+}
+
+/// 公共 `common` 节点（§5.6.1）。
+fn post_common(
+    note_type: &str,
+    title: &str,
+    desc: &str,
+    post_time: Option<&str>,
+    post_loc: &Value,
+    privacy_type: i64,
+    video: bool,
+) -> Value {
+    json!({
+        "type": note_type,
+        "title": title,
+        "note_id": "",
+        "desc": desc,
+        "source": post_source_value(),
+        "business_binds": business_binds_value(post_time, video),
+        "ats": [],
+        "hash_tag": [],
+        "post_loc": post_loc.clone(),
+        "privacy_info": {"op_type": 1, "type": privacy_type, "user_ids": []},
+        "goods_info": {},
+        "biz_relations": [],
+        "capa_trace_info": {"contextJson": post_context_json()},
+    })
+}
+
+/// 图文 body（§5.6.2 `get_post_note_image_data`）。
+#[must_use]
+pub fn build_post_note_image_data(
+    title: &str,
+    desc: &str,
+    post_time: Option<&str>,
+    post_loc: &Value,
+    privacy_type: i64,
+    file_infos: &[UploadMediaResult],
+) -> Value {
+    let images: Vec<Value> = file_infos
+        .iter()
+        .map(|info| {
+            #[expect(clippy::cast_precision_loss, reason = "文件字节数 < 2^53，转换无损")]
+            let origin_size = info.file_size as f64 / 1024.0;
+            let extra = json!({
+                "mimeType": info.mime_type,
+                "image_metadata": {"bg_color": "", "origin_size": origin_size},
+            })
+            .to_string();
+            json!({
+                "file_id": format!("spectrum/{}", info.file_id),
+                "width": info.width,
+                "height": info.height,
+                "metadata": {"source": -1},
+                "extra_info_json": extra,
+            })
+        })
+        .collect();
+    json!({
+        "common": post_common("normal", title, desc, post_time, post_loc, privacy_type, false),
+        "image_info": {"images": images},
+        "video_info": null,
+    })
+}
+
+/// 从图片字节解析宽高（PNG / JPEG / GIF / WEBP）。
+#[must_use]
+pub fn image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() >= 24 && bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        let width = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
+        let height = u32::from_be_bytes(bytes[20..24].try_into().ok()?);
+        return Some((width, height));
+    }
+    if bytes.len() >= 10 && (bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")) {
+        let width = u32::from(u16::from_le_bytes(bytes[6..8].try_into().ok()?));
+        let height = u32::from(u16::from_le_bytes(bytes[8..10].try_into().ok()?));
+        return Some((width, height));
+    }
+    if bytes.len() >= 30 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+        let chunk = &bytes[12..16];
+        if chunk == b"VP8 " && bytes.len() >= 30 && bytes[23..26] == [0x9D, 0x01, 0x2A] {
+            let width = u32::from(u16::from_le_bytes(bytes[26..28].try_into().ok()?)) & 0x3FFF;
+            let height = u32::from(u16::from_le_bytes(bytes[28..30].try_into().ok()?)) & 0x3FFF;
+            return Some((width, height));
+        }
+        if chunk == b"VP8L" && bytes.len() >= 25 && bytes[20] == 0x2F {
+            let bits = u32::from_le_bytes(bytes[21..25].try_into().ok()?);
+            return Some(((bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1));
+        }
+        if chunk == b"VP8X" && bytes.len() >= 30 {
+            let width = u32::from_le_bytes([bytes[24], bytes[25], bytes[26], 0]) + 1;
+            let height = u32::from_le_bytes([bytes[27], bytes[28], bytes[29], 0]) + 1;
+            return Some((width, height));
+        }
+    }
+    if bytes.len() >= 4 && bytes.starts_with(&[0xFF, 0xD8]) {
+        let mut index = 2;
+        while index + 9 < bytes.len() {
+            if bytes[index] != 0xFF {
+                index += 1;
+                continue;
+            }
+            let mut marker = bytes[index + 1];
+            while marker == 0xFF && index + 2 < bytes.len() {
+                index += 1;
+                marker = bytes[index + 1];
+            }
+            if marker == 0xD8 || marker == 0x01 || (0xD0..=0xD7).contains(&marker) {
+                index += 2;
+                continue;
+            }
+            if marker == 0xD9 || marker == 0xDA {
+                break;
+            }
+            let length = usize::from(u16::from_be_bytes(
+                bytes[index + 2..index + 4].try_into().ok()?,
+            ));
+            let is_sof = matches!(
+                marker,
+                0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF
+            );
+            if is_sof && index + 9 < bytes.len() {
+                let height = u32::from(u16::from_be_bytes(
+                    bytes[index + 5..index + 7].try_into().ok()?,
+                ));
+                let width = u32::from(u16::from_be_bytes(
+                    bytes[index + 7..index + 9].try_into().ok()?,
+                ));
+                return Some((width, height));
+            }
+            index += 2 + length;
+        }
+    }
+    None
+}
+
+fn json_text(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Number(number) => number.to_string(),
+        _ => String::new(),
+    }
+}
+
+fn header_value(headers: &[(String, String)], name: &str) -> String {
+    headers
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.clone())
+        .unwrap_or_default()
+}
+
+fn hex_decode(hex: &str) -> Result<Vec<u8>, ApiError> {
+    if !hex.len().is_multiple_of(2) {
+        return Err(ApiError::Api("invalid hex string".to_owned()));
+    }
+    hex.as_bytes()
+        .chunks(2)
+        .map(|pair| {
+            std::str::from_utf8(pair)
+                .ok()
+                .and_then(|text| u8::from_str_radix(text, 16).ok())
+                .ok_or_else(|| ApiError::Api("invalid hex string".to_owned()))
+        })
+        .collect()
+}
+
+impl CreatorApi {
+    /// §4.5 `get_fileIds`：GET `{creator}/api/media/v1/upload/creator/permit`（最多 3 次，每次重签）。
+    ///
+    /// # Errors
+    /// 见 [`ApiError`]。
+    pub async fn get_file_ids(&mut self, media_type: &str) -> Result<FileIdsResult, ApiError> {
+        let api = format!(
+            "/api/media/v1/upload/creator/permit?biz_name=spectrum&scene={media_type}&file_count=1&version=1&source=web"
+        );
+        let mns_profile = if media_type.eq_ignore_ascii_case("video") {
+            "publish_permit_video"
+        } else {
+            "publish_permit_image"
+        };
+        let opts = CreatorRequestOptions {
+            referer: Some(CREATOR_PUBLISH_REFERER),
+            sec_fetch_site: "same-origin",
+            b1_profile: "login",
+            mns_profile: Some(mns_profile),
+            include_trace_headers: true,
+        };
+        let mut last = json!({});
+        let mut last_xt = String::new();
+        for attempt in 0..3 {
+            let (response, headers) = self
+                .request_full(
+                    &api,
+                    "",
+                    "GET",
+                    &opts,
+                    tables::CREATOR_SIGNED_GET,
+                    &[],
+                    None,
+                )
+                .await?;
+            last_xt = header_value(&headers, "x-t");
+            let pairs = response.set_cookie_pairs();
+            self.profile.merge_response_cookies(&pairs);
+            let json: Value = serde_json::from_slice(&response.body)
+                .map_err(|err| ApiError::BadResponse(err.to_string()))?;
+            last = json;
+            let data = last.get("data").cloned().unwrap_or(Value::Null);
+            let result = data.get("result").cloned().unwrap_or(Value::Null);
+            let permits = data
+                .get("uploadTempPermits")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let success = last.get("success").and_then(Value::as_bool) == Some(true)
+                || result.get("success").and_then(Value::as_bool) == Some(true);
+            if success && !permits.is_empty() {
+                return Ok(FileIdsResult {
+                    success: true,
+                    msg: "获取fileIds成功".to_owned(),
+                    json: last,
+                    x_t: last_xt,
+                });
+            }
+            let code = last
+                .get("code")
+                .or_else(|| result.get("code"))
+                .cloned()
+                .unwrap_or(Value::Null);
+            let retryable = response.status == 406 || code.as_i64() == Some(-1);
+            if retryable && attempt < 2 {
+                continue;
+            }
+            let message = [
+                last.get("msg"),
+                last.get("message"),
+                result.get("msg"),
+                result.get("message"),
+            ]
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .find(|text| !text.is_empty())
+            .map_or_else(
+                || {
+                    format!(
+                        "获取上传许可失败 (HTTP {}, code={})",
+                        response.status,
+                        if code.is_null() {
+                            "unknown".to_owned()
+                        } else {
+                            json_text(&code)
+                        }
+                    )
+                },
+                ToOwned::to_owned,
+            );
+            return Ok(FileIdsResult {
+                success: false,
+                msg: message,
+                json: last,
+                x_t: last_xt,
+            });
+        }
+        Ok(FileIdsResult {
+            success: false,
+            msg: "获取上传许可失败".to_owned(),
+            json: last,
+            x_t: last_xt,
+        })
+    }
+
+    /// §4.6 `upload_media`：申请许可 → 计算 `q-signature` → PUT 到上传域（不带 Cookie）。
+    ///
+    /// 当前仅支持图片（视频封面/元数据抽取待补）。
+    ///
+    /// # Errors
+    /// 许可失败、图片解码失败或上传返回 4xx/5xx。
+    pub async fn upload_media(
+        &mut self,
+        bytes: &[u8],
+        media_type: &str,
+    ) -> Result<UploadMediaResult, ApiError> {
+        if media_type.eq_ignore_ascii_case("video") {
+            return Err(ApiError::Api(
+                "video publish requires video metadata/cover extraction (not implemented)"
+                    .to_owned(),
+            ));
+        }
+        let permit = self.get_file_ids(media_type).await?;
+        if !permit.success {
+            return Err(ApiError::Api(permit.msg));
+        }
+        let first_permit = permit
+            .json
+            .pointer("/data/uploadTempPermits/0")
+            .cloned()
+            .ok_or_else(|| ApiError::Api("uploadTempPermits 为空".to_owned()))?;
+        let upload_addr = first_permit
+            .get("uploadAddr")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let upload_host = if upload_addr.is_empty() {
+            self.endpoints
+                .upload
+                .trim_start_matches("https://")
+                .to_owned()
+        } else {
+            upload_addr.to_owned()
+        };
+        let upload_url = if upload_host.starts_with("http") {
+            upload_host.clone()
+        } else {
+            format!("https://{upload_host}")
+        };
+        let file_ids = first_permit
+            .pointer("/fileIds/0")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let file_id = file_ids.rsplit('/').next().unwrap_or(file_ids).to_owned();
+        let token = first_permit
+            .get("token")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let expire_time = first_permit
+            .get("expireTime")
+            .map(json_text)
+            .unwrap_or_default();
+        let xt_short: String = permit.x_t.chars().take(10).collect();
+        let expire_short: String = expire_time.chars().take(10).collect();
+        let message = format!("{xt_short};{expire_short}");
+
+        let (width, height) = image_dimensions(bytes)
+            .ok_or_else(|| ApiError::Api("image decode failed".to_owned()))?;
+        let height = if width > 2 * height {
+            width / 2
+        } else {
+            height
+        };
+        let file_size = bytes.len();
+        let mime_type = "image/png".to_owned();
+
+        let signature = crate::sign::creator::upload_media_signature(
+            &message,
+            &file_id,
+            file_size,
+            &upload_host,
+        );
+        let headers = crate::sign::creator::upload_media_headers(
+            &message,
+            &signature,
+            token,
+            &self.profile.release.user_agent,
+            &upload_host,
+        );
+        let request = WireRequest {
+            method: "PUT".to_owned(),
+            url: format!("{upload_url}/spectrum/{file_id}"),
+            headers,
+            body: Some(bytes.to_vec()),
+            timeout: Some(REQUEST_TIMEOUT),
+        };
+        let response = self
+            .http
+            .execute(&request)
+            .await
+            .map_err(|err| ApiError::Transport(err.to_string()))?;
+        if response.status >= 400 {
+            return Err(ApiError::Api(format!(
+                "upload failed (HTTP {})",
+                response.status
+            )));
+        }
+        let video_id = response.header("x-ros-video-id").map(ToOwned::to_owned);
+        Ok(UploadMediaResult {
+            file_id,
+            width,
+            height,
+            file_size,
+            mime_type,
+            video_id,
+        })
+    }
+
+    /// §4.7 `query_transcode`：GET `{edith}/web_api/sns/capa/postgw/query_transcode`。
+    ///
+    /// # Errors
+    /// 见 [`ApiError`]。
+    pub async fn query_transcode(&mut self, video_id: &str) -> Result<ApiResult, ApiError> {
+        let api = format!(
+            "/web_api/sns/capa/postgw/query_transcode?video_id={video_id}&need_transcode=false&resource_type=0"
+        );
+        let opts = CreatorRequestOptions {
+            mns_profile: Some("publish_permit"),
+            ..CreatorRequestOptions::default()
+        };
+        let edith = self.endpoints.api.clone();
+        let response = self
+            .request(
+                &api,
+                "",
+                "GET",
+                &opts,
+                tables::CREATOR_SIGNED_GET,
+                &[],
+                Some(&edith),
+            )
+            .await?;
+        let json: Value = serde_json::from_slice(&response.body)
+            .map_err(|err| ApiError::BadResponse(err.to_string()))?;
+        let success = json
+            .get("success")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let msg = json
+            .get("msg")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        Ok(ApiResult { success, msg, json })
+    }
+
+    /// §4.8 `encryption`：GET `{web}/web_api/sns/v5/creator/file/encryption`（上游无调用点）。
+    ///
+    /// # Errors
+    /// 见 [`ApiError`]。
+    pub async fn encryption(&mut self, file_id: &str) -> Result<ApiResult, ApiError> {
+        let timestamp = now_ms();
+        let sign = crate::sign::creator::url_sign(file_id, Some(timestamp));
+        let api = format!(
+            "/web_api/sns/v5/creator/file/encryption?file_id={file_id}&type=image&ts={timestamp}&sign={sign}"
+        );
+        let opts = CreatorRequestOptions::default();
+        let web = self.endpoints.web.clone();
+        let response = self
+            .request(
+                &api,
+                "",
+                "GET",
+                &opts,
+                tables::CREATOR_SIGNED_GET,
+                &[],
+                Some(&web),
+            )
+            .await?;
+        let json: Value = serde_json::from_slice(&response.body)
+            .map_err(|err| ApiError::BadResponse(err.to_string()))?;
+        let success = json
+            .get("success")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let msg = json
+            .get("msg")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        Ok(ApiResult { success, msg, json })
+    }
+
+    /// §4.9 `post_note`（图文分支）：上传图片 → 构造 body → 话题 → `x-rap-param` → POST。
+    ///
+    /// 写操作只发送一次（不自动重发 `code=-1`，符合本项目写操作防护约定）。
+    ///
+    /// # Errors
+    /// 上传、话题/地点查询失败或响应解析失败。
+    #[expect(clippy::too_many_lines, reason = "post_note 编排步骤与上游一一对应")]
+    pub async fn post_note(&mut self, input: &PostNoteInput) -> Result<ApiResult, ApiError> {
+        if input.media_type.eq_ignore_ascii_case("video") || input.video.is_some() {
+            return Err(ApiError::Api(
+                "video publish requires video metadata/cover extraction (not implemented)"
+                    .to_owned(),
+            ));
+        }
+        if input.images.is_empty() {
+            return Err(ApiError::Api(
+                "image media requires noteInfo[\"images\"]".to_owned(),
+            ));
+        }
+        // 地点
+        let mut post_loc = json!({});
+        if let Some(location) = &input.location {
+            let info = self.get_location_info(location).await?;
+            if !info.success {
+                return Err(ApiError::Api(info.msg));
+            }
+            let poi = info
+                .data()
+                .get("poi_list")
+                .and_then(Value::as_array)
+                .and_then(|list| list.first())
+                .cloned()
+                .ok_or_else(|| ApiError::Api("未找到该地点".to_owned()))?;
+            post_loc = json!({
+                "name": poi.get("name").cloned().unwrap_or(Value::Null),
+                "subname": poi.get("full_address").cloned().unwrap_or(Value::Null),
+                "poi_id": poi.get("poi_id").cloned().unwrap_or(Value::Null),
+                "poi_type": poi.get("poi_type").cloned().unwrap_or(Value::Null),
+            });
+        }
+        // 逐张上传
+        let mut file_infos = Vec::with_capacity(input.images.len());
+        for image in &input.images {
+            file_infos.push(self.upload_media(image, "image").await?);
+        }
+        let mut data = build_post_note_image_data(
+            &input.title,
+            &input.desc,
+            input.post_time.as_deref(),
+            &post_loc,
+            input.privacy_type,
+            &file_infos,
+        );
+        if post_loc.as_object().is_some_and(serde_json::Map::is_empty)
+            && let Some(common) = data.get_mut("common").and_then(Value::as_object_mut)
+        {
+            // `Map::remove` 在 preserve_order 下是 swap_remove，会打乱键序；用 `shift_remove`。
+            common.shift_remove("post_loc");
+        }
+        // 话题
+        for topic in &input.topics {
+            let res = self.get_topic(topic).await?;
+            if !res.success {
+                return Err(ApiError::Api(res.msg));
+            }
+            let first = res
+                .data()
+                .get("topic_info_dtos")
+                .and_then(Value::as_array)
+                .and_then(|list| list.first())
+                .cloned()
+                .ok_or_else(|| ApiError::Api(format!("未找到话题{topic}")))?;
+            let name = first.get("name").and_then(Value::as_str).unwrap_or(topic);
+            let insert = json!({
+                "id": first.get("id").cloned().unwrap_or(Value::Null),
+                "link": first.get("link").cloned().unwrap_or(Value::Null),
+                "name": name,
+                "type": "topic",
+            });
+            let common = data
+                .get_mut("common")
+                .and_then(Value::as_object_mut)
+                .ok_or_else(|| ApiError::Api("post body 缺少 common".to_owned()))?;
+            if let Some(tags) = common.get_mut("hash_tag").and_then(Value::as_array_mut) {
+                tags.push(insert);
+            }
+            let suffix = format!(" #{name}[话题]# ");
+            let desc = common
+                .entry("desc".to_owned())
+                .or_insert_with(|| Value::String(String::new()));
+            if let Some(text) = desc.as_str().map(ToOwned::to_owned) {
+                *desc = Value::String(format!("{text}{suffix}"));
+            }
+        }
+        // 发布请求
+        let body = data.to_string();
+        let creator = self.endpoints.creator_api.clone();
+        let referer = format!("{creator}/");
+        let mut headers = self.profile.signed_request_headers(&CreatorSignOptions {
+            api: "/web_api/sns/v2/note",
+            body_text: &body,
+            method: "POST",
+            referer: &referer,
+            sec_fetch_site: "same-site",
+            b1_profile: "login",
+            mns_profile: None,
+            tier: None,
+            include_trace: true,
+            include_authorization: true,
+            include_origin: None,
+            dsl_pair: None,
+        })?;
+        let fingerprint_hex =
+            crate::sign::rap::load_creator_rap_fingerprint_hex().map_err(ApiError::Api)?;
+        let fingerprint = hex_decode(&fingerprint_hex)?;
+        let rap = crate::sign::rap::build_rap_pure("/web_api/sns/v2/note", &body, &fingerprint);
+        headers.push(("x-rap-param".to_owned(), rap));
+        headers.push((
+            "cookie".to_owned(),
+            creator_publish_cookie_header(&self.profile.cookies),
+        ));
+        headers.push(("accept-encoding".to_owned(), ACCEPT_ENCODING.to_owned()));
+        let edith = self.endpoints.api.clone();
+        let request = WireRequest {
+            method: "POST".to_owned(),
+            url: format!("{edith}/web_api/sns/v2/note"),
+            headers,
+            body: Some(body.into_bytes()),
+            timeout: Some(REQUEST_TIMEOUT),
+        };
+        let response = self
+            .http
+            .execute(&request)
+            .await
+            .map_err(|err| ApiError::Transport(err.to_string()))?;
+        let pairs = response.set_cookie_pairs();
+        self.profile.merge_response_cookies(&pairs);
+        let json: Value = serde_json::from_slice(&response.body)
+            .map_err(|err| ApiError::BadResponse(err.to_string()))?;
+        let success = json
+            .get("success")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let msg = json
+            .get("msg")
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+            .or_else(|| {
+                json.get("message")
+                    .and_then(Value::as_str)
+                    .filter(|text| !text.is_empty())
+            })
+            .map_or_else(
+                || if success { "成功" } else { "发布失败" }.to_owned(),
+                ToOwned::to_owned,
+            );
+        Ok(ApiResult { success, msg, json })
+    }
+}
+
 impl CreatorProfile {
     fn note_manager_signed(&self) -> bool {
         self.local_storage
@@ -906,5 +1711,104 @@ mod ds_tests {
             .map(|(_, value)| value.clone())
             .expect("x-t");
         assert_ne!(xs, "");
+    }
+}
+
+#[cfg(test)]
+mod publish_tests {
+    use super::*;
+
+    fn sample_png(width: u32, height: u32) -> Vec<u8> {
+        let mut bytes = vec![
+            0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, b'I', b'H', b'D', b'R',
+        ];
+        bytes.extend_from_slice(&width.to_be_bytes());
+        bytes.extend_from_slice(&height.to_be_bytes());
+        bytes.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]);
+        bytes
+    }
+
+    #[test]
+    fn image_dimensions_supports_common_formats() {
+        assert_eq!(
+            image_dimensions(&sample_png(1080, 1440)),
+            Some((1080, 1440))
+        );
+        let mut gif = b"GIF89a".to_vec();
+        gif.extend_from_slice(&320u16.to_le_bytes());
+        gif.extend_from_slice(&200u16.to_le_bytes());
+        gif.extend_from_slice(&[0u8; 8]);
+        assert_eq!(image_dimensions(&gif), Some((320, 200)));
+        let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x11, 0x08];
+        jpeg.extend_from_slice(&480u16.to_be_bytes());
+        jpeg.extend_from_slice(&640u16.to_be_bytes());
+        jpeg.extend_from_slice(&[0u8; 12]);
+        assert_eq!(image_dimensions(&jpeg), Some((640, 480)));
+        let mut webp = b"RIFF".to_vec();
+        webp.extend_from_slice(&0u32.to_le_bytes());
+        webp.extend_from_slice(b"WEBP");
+        webp.extend_from_slice(b"VP8L");
+        webp.extend_from_slice(&[0u8; 4]);
+        webp.push(0x2F);
+        let bits: u32 = 0x63 | (0x31 << 14);
+        webp.extend_from_slice(&bits.to_le_bytes());
+        webp.extend_from_slice(&[0u8; 8]);
+        assert_eq!(image_dimensions(&webp), Some((100, 50)));
+        assert_eq!(image_dimensions(b"not an image"), None);
+    }
+
+    #[test]
+    fn post_note_image_body_matches_spec_shape() {
+        let file_infos = vec![UploadMediaResult {
+            file_id: "fid-1".to_owned(),
+            width: 1080,
+            height: 1440,
+            file_size: 13975,
+            mime_type: "image/png".to_owned(),
+            video_id: None,
+        }];
+        let body = build_post_note_image_data("标题", "正文", None, &json!({}), 1, &file_infos);
+        let text = body.to_string();
+        assert!(
+            text.starts_with(r#"{"common":{"type":"normal","title":"标题","note_id":"","desc":"正文","source":"{\"type\":\"web\",\"ids\":\"\",\"extraInfo\":\"{\\\"subType\\\":\\\"official\\\",\\\"systemId\\\":\\\"web\\\"}\"}"#),
+            "{text}"
+        );
+        assert!(
+            text.contains(r#""business_binds":"{\"version\":1,\"noteId\":0,\"bizType\":0,\"noteOrderBind\":{},\"notePostTiming\":{},\"noteCollectionBind\":{\"id\":\"\"},\"noteSketchCollectionBind\":{\"id\":\"\"},\"noteCopyBind\":{\"copyable\":false},\"interactionPermissionBind\":{\"commentPermission\":0},\"optionRelationList\":[]}""#),
+            "{text}"
+        );
+        assert!(text.contains(r#""privacy_info":{"op_type":1,"type":1,"user_ids":[]}"#));
+        assert!(
+            text.contains(r#""capa_trace_info":{"contextJson":"{\"recommend_title\":{\"recommend_title_id\":\"\",\"is_use\":3,\"used_index\":-1},\"recommendTitle\":[],\"recommend_topics\":{\"used\":[]}}"}"#),
+            "{text}"
+        );
+        assert!(
+            text.contains(r#""image_info":{"images":[{"file_id":"spectrum/fid-1","width":1080,"height":1440,"metadata":{"source":-1},"extra_info_json":"{\"mimeType\":\"image/png\",\"image_metadata\":{\"bg_color\":\"\",\"origin_size\":13.6474609375}}"}]}"#),
+            "{text}"
+        );
+        assert!(text.ends_with(r#""video_info":null}"#));
+    }
+
+    #[test]
+    fn post_note_scheduled_body_uses_biz_type_13() {
+        let body = build_post_note_image_data("t", "d", Some("1760000000000"), &json!({}), 0, &[]);
+        let common = body["common"].to_string();
+        assert!(
+            common.contains(r#""business_binds":"{\"version\":1,\"noteId\":0,\"bizType\":13,\"noteOrderBind\":{},\"notePostTiming\":{\"postTime\":\"1760000000000\"},\"noteCollectionBind\":{\"id\":\"\"}}""#),
+            "{common}"
+        );
+    }
+
+    #[test]
+    fn publish_cookie_order_puts_missing_fields_last() {
+        let mut map = IndexMap::new();
+        map.insert("custom".to_owned(), "1".to_owned());
+        map.insert("loadts".to_owned(), "2".to_owned());
+        map.insert("a1".to_owned(), "3".to_owned());
+        map.insert("acw_tc".to_owned(), "4".to_owned());
+        assert_eq!(
+            creator_publish_cookie_header(&map),
+            "a1=3; acw_tc=4; loadts=2; custom=1"
+        );
     }
 }

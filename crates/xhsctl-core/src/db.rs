@@ -781,6 +781,18 @@ impl Db {
             .map_err(|err| format!("读取 topics 失败: {err}"))
     }
 
+    /// 运行 SQLite `PRAGMA integrity_check`，返回数据库是否完整。
+    ///
+    /// # Errors
+    /// SQL 失败。
+    pub fn integrity_check(&self) -> Result<bool, String> {
+        let result: String = self
+            .conn
+            .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+            .map_err(|err| format!("数据库完整性检查失败: {err}"))?;
+        Ok(result == "ok")
+    }
+
     /// 按 ID 查询单条选题。
     ///
     /// # Errors
@@ -1459,6 +1471,12 @@ mod tests {
             [],
         )
         .expect("写入新列");
+    }
+
+    #[test]
+    fn integrity_check_on_new_db() {
+        let db = Db::open_in_memory().expect("内存库");
+        assert!(db.integrity_check().expect("检查"));
     }
 
     #[test]

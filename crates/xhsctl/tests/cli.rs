@@ -129,9 +129,10 @@ fn report_and_export_on_empty_db() {
         "首次 report 应创建 xhsctl.db"
     );
 
-    // doctor 能看到 db
+    // doctor 能看到 db 且完整性检查通过
     let (_, doctor, _) = run(&["--format", "json", "doctor"], &home);
     assert_eq!(doctor["data"]["db_present"], true);
+    assert_eq!(doctor["data"]["db_integrity_ok"], true);
 
     // export：写 CSV（含表头）
     let out = std::path::Path::new(&home).join("out.csv");
@@ -309,6 +310,17 @@ fn mcp_install_codex_toml_config_merges_and_backs_up() {
         text.matches("[mcp_servers.xhsctl]").count(),
         1,
         "不应重复写入多个 xhsctl 表"
+    );
+    // doctor 识别 Codex 配置已安装
+    let (code, json, _) = run_env(&["--format", "json", "doctor"], &home, &env);
+    assert_eq!(code, 0, "{json}");
+    assert!(
+        json["data"]["mcp_clients"]
+            .as_array()
+            .expect("clients")
+            .iter()
+            .any(|entry| entry["client"] == "codex" && entry["installed"] == true),
+        "{json}"
     );
 }
 

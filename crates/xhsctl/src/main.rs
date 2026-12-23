@@ -2339,14 +2339,17 @@ pub(crate) fn cmd_doctor() -> Result<(Value, Value), CtlError> {
     );
     let mut audit_count = None;
     let mut tracked_notes = None;
+    let mut db_integrity_ok = None;
     if db_path.exists()
         && let Ok(db) = Db::open(&db_path)
     {
         audit_count = db.audit_count().ok();
         tracked_notes = db.tracked_notes().ok().map(|notes| notes.len());
+        db_integrity_ok = db.integrity_check().ok();
     }
     report.insert("audit_count".to_owned(), json!(audit_count));
     report.insert("tracked_notes".to_owned(), json!(tracked_notes));
+    report.insert("db_integrity_ok".to_owned(), json!(db_integrity_ok));
     report.insert(
         "db_bytes".to_owned(),
         json!(std::fs::metadata(&db_path).map_or(0, |meta| meta.len())),
@@ -2357,8 +2360,13 @@ pub(crate) fn cmd_doctor() -> Result<(Value, Value), CtlError> {
     let mcp_clients: Vec<Value> = mcp_targets
         .iter()
         .map(|(name, path)| {
-            let installed =
-                std::fs::read_to_string(path).is_ok_and(|text| text.contains("\"xhsctl\""));
+            let installed = std::fs::read_to_string(path).is_ok_and(|text| {
+                if path.extension().is_some_and(|ext| ext == "toml") {
+                    text.contains("[mcp_servers.xhsctl]")
+                } else {
+                    text.contains("\"xhsctl\"")
+                }
+            });
             json!({"client": name, "config": path.display().to_string(), "installed": installed})
         })
         .collect();

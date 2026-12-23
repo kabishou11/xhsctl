@@ -14,15 +14,18 @@ use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
 
 use xhsctl_core::api::{
-    ApiError, ApiResult, AuthError, PcApi, PcAuth, PcAuthInput, PcLoginClient, SearchNoteParams,
+    ApiError, ApiResult, AuthError, CreatorApi, CreatorLoginClient, CreatorLoginError,
+    CreatorProfile, PcApi, PcAuth, PcAuthInput, PcLoginClient, PostNoteInput, SearchNoteParams,
     no_water_img_url, parse_note_url,
 };
 use xhsctl_core::db::{Db, MetricPoint, TrackedNote};
 use xhsctl_core::download::download_media_to_dir;
 use xhsctl_core::error::{CtlError, ErrorKind};
+use xhsctl_core::http::HostCookieStore;
+use xhsctl_core::http::cookies::cookie_header;
 use xhsctl_core::model::{analyze_notes, extract_note_summary, extract_xhscdn_urls};
 use xhsctl_core::session::now_ms;
-use xhsctl_core::store::{SavedSession, SessionStore};
+use xhsctl_core::store::{CreatorSessionStore, SavedCreatorSession, SavedSession, SessionStore};
 use xhsctl_core::vm::WebsectigaVm;
 
 mod mcp;
@@ -62,6 +65,63 @@ enum SkillAction {
         /// 目标目录（缺省 ~/.agents/skills/xhsctl）
         #[arg(long)]
         dir: Option<String>,
+    },
+}
+
+/// 创作者平台（Creator）子命令。
+#[derive(Subcommand)]
+enum CreatorAction {
+    /// 扫码登录创作者平台并保存会话
+    Login,
+    /// 查看 Creator 会话状态
+    Status,
+    /// 清除 Creator 会话
+    Logout,
+    /// 创作者账号信息（user/info）
+    Me,
+    /// 已发布作品列表
+    Notes {
+        /// 标签页
+        #[arg(long, default_value_t = 0)]
+        tab: i64,
+        /// 最多返回条数
+        #[arg(long)]
+        limit: Option<usize>,
+    },
+    /// 搜索话题
+    Topics {
+        /// 话题关键词
+        keyword: String,
+    },
+    /// 发布图文笔记（默认 dry-run 预览；加 --yes 才真正发布，单次执行）
+    Publish {
+        /// 标题
+        #[arg(long)]
+        title: String,
+        /// 正文
+        #[arg(long, default_value = "")]
+        desc: String,
+        /// 话题（逗号分隔）
+        #[arg(long)]
+        topics: Option<String>,
+        /// 图片路径（逗号分隔，可重复 --images）
+        #[arg(long, value_delimiter = ',', required = true)]
+        images: Vec<String>,
+        /// 地点关键词
+        #[arg(long)]
+        location: Option<String>,
+        /// 可见范围：0 公开 / 1 仅自己 / 2 互关
+        #[arg(long, default_value_t = 1)]
+        privacy: i64,
+        /// 定时发布（毫秒时间戳字符串）
+        #[arg(long)]
+        post_time: Option<String>,
+        /// 只预览，不发送任何请求（默认也是预览）
+        #[arg(long)]
+        dry_run: bool,
+        /// 确认执行写操作（一次性）
+        #[arg(long)]
+        yes: bool,
     },
 }
 
@@ -156,6 +216,11 @@ enum Command {
         /// 搜索条数
         #[arg(long, default_value_t = 20)]
         limit: usize,
+    },
+    /// 创作者平台（Creator）：登录、作品、话题、图文发布
+    Creator {
+        #[command(subcommand)]
+        action: CreatorAction,
     },
     /// 下载笔记的图片/视频（去水印）
     Download {
@@ -332,6 +397,7 @@ async fn run(cli: Cli) -> Result<(Value, Value), CtlError> {
         Command::Export { out } => cmd_export(&out),
         Command::Research { keyword, limit } => cmd_research(&keyword, limit).await,
         Command::Download { url, out } => cmd_download(&url, &out).await,
+        Command::Creator { action } => cmd_creator(action).await,
     }
 }
 
@@ -1007,6 +1073,309 @@ fn cmd_skill_install(dir: Option<&str>) -> Result<(Value, Value), CtlError> {
         .map_err(|err| CtlError::new(ErrorKind::Failure, format!("写 SKILL.md 失败: {err}")))?;
     Ok((
         json!({"installed": true, "path": path.display().to_string()}),
+        json!({}),
+    ))
+}
+
+fn creator_login_err(err: &CreatorLoginError) -> CtlError {
+    match err {
+        CreatorLoginError::Core(api) => api_err(api),
+        _ => CtlError::new(ErrorKind::Failure, err.to_string()),
+    }
+}
+
+async fn cmd_creator(action: CreatorAction) -> Result<(Value, Value), CtlError> {
+    match action {
+        CreatorAction::Login => cmd_creator_login().await,
+        CreatorAction::Status => cmd_creator_status(),
+        CreatorAction::Logout => {
+            CreatorSessionStore::default_location()
+                .clear()
+                .map_err(store_err)?;
+            Ok((json!({"cleared": true, "platform": "creator"}), json!({})))
+        }
+        CreatorAction::Me => {
+            let mut api = load_creator_api()?;
+            let result = api.get_user_info().await.map_err(|err| api_err(&err))?;
+            ensure_success(&result)?;
+            Ok((result.data().clone(), json!({})))
+        }
+        CreatorAction::Notes { tab, limit } => {
+            let mut api = load_creator_api()?;
+            let result = api
+                .get_all_posted_notes(tab)
+                .await
+                .map_err(|err| api_err(&err))?;
+            ensure_success(&result)?;
+            let mut notes = result
+                .data()
+                .get("notes")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            if let Some(limit) = limit {
+                notes.truncate(limit);
+            }
+            let count = notes.len();
+            Ok((
+                json!({"items": notes, "platform": "creator"}),
+                json!({"count": count}),
+            ))
+        }
+        CreatorAction::Topics { keyword } => {
+            let mut api = load_creator_api()?;
+            let result = api.get_topic(&keyword).await.map_err(|err| api_err(&err))?;
+            ensure_success(&result)?;
+            Ok((result.data().clone(), json!({})))
+        }
+        CreatorAction::Publish {
+            title,
+            desc,
+            topics,
+            images,
+            location,
+            privacy,
+            post_time,
+            dry_run,
+            yes,
+        } => {
+            cmd_creator_publish(
+                &title,
+                &desc,
+                topics.as_deref(),
+                &images,
+                location.as_deref(),
+                privacy,
+                post_time.as_deref(),
+                dry_run,
+                yes,
+            )
+            .await
+        }
+    }
+}
+
+async fn cmd_creator_login() -> Result<(Value, Value), CtlError> {
+    let mut client = CreatorLoginClient::new().map_err(|err| creator_login_err(&err))?;
+    let vm = WebsectigaVm::new();
+    log("[1/5] 正在初始化 Creator 匿名设备并完成安全引导...");
+    let cookies = client
+        .qrcode_login(&vm, &mut |qr| {
+            log("[3/5] 请使用小红书 App 扫描以下二维码：");
+            log(&qr.qr_url);
+            log("[4/5] 等待扫码和手机确认...");
+        })
+        .await
+        .map_err(|err| creator_login_err(&err))?;
+    if cookies.is_none() {
+        return Err(CtlError::new(
+            ErrorKind::Failure,
+            "Creator 登录未完成（二维码未确认或安全引导失败）",
+        ));
+    }
+    log("[5/5] 正在验证 Creator 会话...");
+    let info = client
+        .get_user_info()
+        .await
+        .map_err(|err| creator_login_err(&err))?;
+    if !info.success {
+        return Err(CtlError::new(
+            ErrorKind::Failure,
+            "Creator user/info 验收失败，不能判定为登录成功",
+        ));
+    }
+    let profile = client.profile();
+    let saved = SavedCreatorSession {
+        cookies: cookie_header(&profile.cookies),
+        host_cookies: client.cookie_store().host_cookies_snapshot(),
+        host_cookie_order: client.cookie_store().order_state(),
+        local_storage: profile.local_storage.clone(),
+        session_storage: profile.session_storage.clone(),
+        dsl: profile.dsl.clone(),
+        ds_program: profile.ds_program.clone(),
+        user_name: info
+            .data
+            .get("userName")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        red_id: info
+            .data
+            .get("redId")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        login_source: "qrcode".to_owned(),
+    };
+    CreatorSessionStore::default_location()
+        .save(&saved)
+        .map_err(store_err)?;
+    Ok((
+        json!({
+            "logged_in": true,
+            "platform": "creator",
+            "user_name": saved.user_name,
+            "red_id": saved.red_id,
+        }),
+        json!({}),
+    ))
+}
+
+fn cmd_creator_status() -> Result<(Value, Value), CtlError> {
+    let store = CreatorSessionStore::default_location();
+    let saved = store.load().map_err(store_err)?;
+    match saved {
+        Some(session) => Ok((
+            json!({
+                "logged_in": true,
+                "platform": "creator",
+                "user_name": session.user_name,
+                "red_id": session.red_id,
+                "login_source": session.login_source,
+                "has_ds_program": !session.ds_program.is_empty(),
+                "session_file": store.path().display().to_string(),
+            }),
+            json!({}),
+        )),
+        None => Ok((
+            json!({
+                "logged_in": false,
+                "platform": "creator",
+                "session_file": store.path().display().to_string(),
+            }),
+            json!({}),
+        )),
+    }
+}
+
+fn load_creator_api() -> Result<CreatorApi, CtlError> {
+    let store = CreatorSessionStore::default_location();
+    let Some(saved) = store.load().map_err(store_err)? else {
+        return Err(CtlError::new(
+            ErrorKind::NotLoggedIn,
+            "尚未登录 Creator：本地没有 Creator 会话",
+        )
+        .with_hint("运行 xhsctl creator login 扫码登录"));
+    };
+    let mut profile = CreatorProfile::new(&saved.cookies)
+        .map_err(|err| CtlError::new(ErrorKind::Failure, err.to_string()))?;
+    profile.dsl.clone_from(&saved.dsl);
+    profile.ds_program.clone_from(&saved.ds_program);
+    profile.local_storage.clone_from(&saved.local_storage);
+    profile.session_storage.clone_from(&saved.session_storage);
+    let cookie_store = HostCookieStore::from_state(&saved.host_cookies, &saved.host_cookie_order);
+    CreatorApi::new(profile)
+        .map(|api| api.with_cookie_store(cookie_store))
+        .map_err(|err| api_err(&err))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "CLI 发布参数与上游 noteInfo 字段一一对应"
+)]
+async fn cmd_creator_publish(
+    title: &str,
+    desc: &str,
+    topics_csv: Option<&str>,
+    images: &[String],
+    location: Option<&str>,
+    privacy: i64,
+    post_time: Option<&str>,
+    dry_run: bool,
+    yes: bool,
+) -> Result<(Value, Value), CtlError> {
+    if !(0..=2).contains(&privacy) {
+        return Err(CtlError::new(
+            ErrorKind::Usage,
+            "privacy 只能是 0（公开）/ 1（仅自己）/ 2（互关）",
+        ));
+    }
+    let topics: Vec<String> = topics_csv
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|topic| !topic.is_empty())
+        .map(ToOwned::to_owned)
+        .collect();
+    let mut loaded = Vec::with_capacity(images.len());
+    let mut preview = Vec::with_capacity(images.len());
+    for path in images {
+        let bytes = std::fs::read(path).map_err(|err| {
+            CtlError::new(ErrorKind::Failure, format!("读取图片失败 {path}: {err}"))
+        })?;
+        let (width, height) =
+            xhsctl_core::api::creator::image_dimensions(&bytes).ok_or_else(|| {
+                CtlError::new(
+                    ErrorKind::Failure,
+                    format!("图片解析失败（支持 PNG/JPEG/GIF/WEBP）: {path}"),
+                )
+            })?;
+        preview.push(json!({
+            "path": path,
+            "bytes": bytes.len(),
+            "width": width,
+            "height": height,
+        }));
+        loaded.push(bytes);
+    }
+    if dry_run || !yes {
+        let note = if yes {
+            "dry-run：未发送任何请求，也未上传任何图片"
+        } else {
+            "预览：加上 --yes 才会真正发布（写操作只执行一次）"
+        };
+        return Ok((
+            json!({
+                "dry_run": true,
+                "title": title,
+                "desc": desc,
+                "topics": topics,
+                "images": preview,
+                "location": location,
+                "privacy_type": privacy,
+                "post_time": post_time,
+                "note": note,
+            }),
+            json!({}),
+        ));
+    }
+    let mut api = load_creator_api()?;
+    let input = PostNoteInput {
+        title: title.to_owned(),
+        desc: desc.to_owned(),
+        post_time: post_time.map(ToOwned::to_owned),
+        location: location.map(ToOwned::to_owned),
+        privacy_type: privacy,
+        topics: topics.clone(),
+        images: loaded,
+        media_type: "image".to_owned(),
+        video: None,
+    };
+    let result = api.post_note(&input).await.map_err(|err| api_err(&err))?;
+    let audit_args = json!({
+        "title": title,
+        "topics": topics,
+        "images": images.len(),
+        "privacy_type": privacy,
+    })
+    .to_string();
+    if let Ok(db) = Db::open_default() {
+        let _ = db.log_audit(
+            now_ms(),
+            "creator_publish",
+            title,
+            &audit_args,
+            result.success,
+            &result.msg,
+        );
+    }
+    ensure_success(&result)?;
+    Ok((
+        json!({
+            "success": result.success,
+            "msg": result.msg,
+            "data": result.data().clone(),
+        }),
         json!({}),
     ))
 }

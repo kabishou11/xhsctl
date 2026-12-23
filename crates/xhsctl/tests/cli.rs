@@ -245,3 +245,90 @@ fn mcp_http_announces_url() {
     let _ = child.wait();
     assert!(found, "应打印监听地址");
 }
+
+fn temp_png(home: &str) -> String {
+    let mut bytes = vec![
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, b'I', b'H', b'D', b'R',
+    ];
+    bytes.extend_from_slice(&100u32.to_be_bytes());
+    bytes.extend_from_slice(&50u32.to_be_bytes());
+    bytes.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]);
+    let path = std::path::Path::new(home).join("sample.png");
+    std::fs::write(&path, bytes).expect("写入测试图片");
+    path.display().to_string()
+}
+
+#[test]
+fn creator_publish_previews_without_yes() {
+    let home = temp_home();
+    let png = temp_png(&home);
+    let (code, json, _) = run(
+        &[
+            "--format",
+            "json",
+            "creator",
+            "publish",
+            "--title",
+            "测试标题",
+            "--desc",
+            "正文",
+            "--topics",
+            "话题1,话题2",
+            "--images",
+            &png,
+        ],
+        &home,
+    );
+    assert_eq!(code, 0, "默认是 dry-run 预览");
+    assert_eq!(json["ok"], true);
+    assert_eq!(json["data"]["dry_run"], true);
+    assert_eq!(json["data"]["title"], "测试标题");
+    assert_eq!(
+        json["data"]["topics"],
+        serde_json::json!(["话题1", "话题2"])
+    );
+    assert_eq!(json["data"]["images"][0]["width"], 100);
+    assert_eq!(json["data"]["images"][0]["height"], 50);
+    assert!(
+        json["data"]["note"]
+            .as_str()
+            .unwrap_or("")
+            .contains("--yes")
+    );
+
+    // --yes 才会走真实路径；没有 Creator 会话时退出码 3
+    let (code, json, _) = run(
+        &[
+            "--format",
+            "json",
+            "creator",
+            "publish",
+            "--title",
+            "测试标题",
+            "--images",
+            &png,
+            "--yes",
+        ],
+        &home,
+    );
+    assert_eq!(code, 3, "未登录 Creator 退出码");
+    assert_eq!(json["error"]["kind"], "not-logged-in");
+    assert!(
+        json["error"]["hint"]
+            .as_str()
+            .unwrap_or("")
+            .contains("creator login")
+    );
+}
+
+#[test]
+fn creator_status_reports_envelope() {
+    let home = temp_home();
+    let (code, json, _) = run(&["--format", "json", "creator", "status"], &home);
+    assert_eq!(code, 0);
+    assert_eq!(json["data"]["platform"], "creator");
+    assert_eq!(json["data"]["logged_in"], false);
+    let (code, json, _) = run(&["--format", "json", "creator", "logout"], &home);
+    assert_eq!(code, 0);
+    assert_eq!(json["data"]["cleared"], true);
+}

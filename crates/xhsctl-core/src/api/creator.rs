@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use crate::api::ApiError;
 use crate::api::pc::ApiResult;
 use crate::http::client::{REQUEST_TIMEOUT, WireClient, WireRequest, WireResponse};
-use crate::http::cookies::{cookie_header, parse_cookie_kv};
+use crate::http::cookies::{HostCookieStore, cookie_header, parse_cookie_kv};
 use crate::http::{ACCEPT_ENCODING, ACCEPT_XHR, CREATOR_ORIGIN, ordered_wire_headers, tables};
 use crate::profile::{CreatorReleaseProfile, Endpoints};
 use crate::session::b1_runtime::CreatorB1RuntimeState;
@@ -508,6 +508,8 @@ pub struct CreatorApi {
     pub http: WireClient,
     /// 站点基址。
     pub endpoints: Endpoints,
+    /// 主机级 Cookie 存储（`acw_tc` 按 host 隔离）。
+    pub cookie_store: HostCookieStore,
 }
 
 impl CreatorApi {
@@ -522,7 +524,23 @@ impl CreatorApi {
             profile,
             http,
             endpoints: Endpoints::default(),
+            cookie_store: HostCookieStore::new(),
         })
+    }
+
+    /// 注入主机级 Cookie 状态（会话恢复用）。
+    #[must_use]
+    pub fn with_cookie_store(mut self, store: HostCookieStore) -> Self {
+        self.cookie_store = store;
+        self
+    }
+
+    /// 合并响应 Cookie：host 专属进桶，其余进档案并联动会话状态。
+    fn absorb_response(&mut self, url: &str, response: &WireResponse) {
+        let pairs = response.set_cookie_pairs();
+        self.cookie_store
+            .merge_response(&mut self.profile.cookies, url, &pairs, &[]);
+        self.profile.update_cookies(&[]);
     }
 
     /// 由 Cookie 头串快捷构造。
@@ -563,10 +581,13 @@ impl CreatorApi {
         }
         let origin = target_origin.unwrap_or(self.endpoints.creator_api.as_str());
         let target = format!("{origin}{api}");
+        let combined = self
+            .cookie_store
+            .cookies_for_url(&target, &self.profile.cookies);
         let cookie_str = if origin == self.endpoints.creator_api {
-            creator_publish_cookie_header(&self.profile.cookies)
+            creator_publish_cookie_header(&combined)
         } else {
-            cookie_header(&self.profile.cookies)
+            cookie_header(&combined)
         };
         let ordered =
             ordered_wire_headers(&headers, order, &cookie_str, ACCEPT_ENCODING, true, &[])?;
@@ -659,8 +680,8 @@ impl CreatorApi {
                 None,
             )
             .await?;
-        let pairs = response.set_cookie_pairs();
-        self.profile.merge_response_cookies(&pairs);
+        let url = format!("{}{api}", self.endpoints.creator_api);
+        self.absorb_response(&url, &response);
         Self::parse_result(&response)
     }
 
@@ -1140,8 +1161,8 @@ impl CreatorApi {
                 )
                 .await?;
             last_xt = header_value(&headers, "x-t");
-            let pairs = response.set_cookie_pairs();
-            self.profile.merge_response_cookies(&pairs);
+            let url = format!("{}{api}", self.endpoints.creator_api);
+            self.absorb_response(&url, &response);
             let json: Value = serde_json::from_slice(&response.body)
                 .map_err(|err| ApiError::BadResponse(err.to_string()))?;
             last = json;
@@ -1514,12 +1535,13 @@ impl CreatorApi {
         let fingerprint = hex_decode(&fingerprint_hex)?;
         let rap = crate::sign::rap::build_rap_pure("/web_api/sns/v2/note", &body, &fingerprint);
         headers.push(("x-rap-param".to_owned(), rap));
-        headers.push((
-            "cookie".to_owned(),
-            creator_publish_cookie_header(&self.profile.cookies),
-        ));
-        headers.push(("accept-encoding".to_owned(), ACCEPT_ENCODING.to_owned()));
         let edith = self.endpoints.api.clone();
+        let target = format!("{edith}/web_api/sns/v2/note");
+        let combined = self
+            .cookie_store
+            .cookies_for_url(&target, &self.profile.cookies);
+        headers.push(("cookie".to_owned(), cookie_header(&combined)));
+        headers.push(("accept-encoding".to_owned(), ACCEPT_ENCODING.to_owned()));
         let request = WireRequest {
             method: "POST".to_owned(),
             url: format!("{edith}/web_api/sns/v2/note"),
@@ -1532,8 +1554,7 @@ impl CreatorApi {
             .execute(&request)
             .await
             .map_err(|err| ApiError::Transport(err.to_string()))?;
-        let pairs = response.set_cookie_pairs();
-        self.profile.merge_response_cookies(&pairs);
+        self.absorb_response(&target, &response);
         let json: Value = serde_json::from_slice(&response.body)
             .map_err(|err| ApiError::BadResponse(err.to_string()))?;
         let success = json

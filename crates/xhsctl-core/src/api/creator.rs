@@ -4,8 +4,9 @@
 //! `get_all_posted_notes`。登录链（二维码/手机号/from_pc_auth）与发布链
 //! （上传/转码/`post_note`/XYW 签名）见 `docs/parity.md` 的待办项。
 //!
-//! 注意：当前 `ds_sig` 恒走静态哈希（`DsSig::Static`）；正式发布链需要执行服务端
-//! 下发的 `_dsf` 程序（tier 0101 且 deviceTag 为 `a1` 时）。
+//! `deviceTag != nop`（即 `security_ready` 为真、tier `0101`）时，按规格在 QuickJS 中
+//! 执行服务端下发的 `_dsf` 程序（24 字节输入 → 16 字节，`DsSig::Provided`）；
+//! `nop` 档走静态哈希（`DsSig::Static`）。
 
 use std::collections::HashMap;
 
@@ -156,6 +157,29 @@ impl CreatorProfile {
         cookie_header(&self.cookies)
     }
 
+    /// deviceTag 非 nop 时执行服务端下发的 `_dsf` 程序（24 字节输入 → 16 字节）。
+    fn ds_sig_bytes(
+        &self,
+        context: &crate::session::context::CreatorSignContext,
+        api: &str,
+    ) -> Result<Option<[u8; 16]>, ApiError> {
+        if context.device_tag == "nop" {
+            return Ok(None);
+        }
+        if self.ds_program.is_empty() {
+            return Err(ApiError::Api(
+                "Creator mns0101 requires the server-issued DS program for exact _dsf".to_owned(),
+            ));
+        }
+        let mut input = [0u8; 24];
+        input[..8].copy_from_slice(&u64::try_from(context.now).unwrap_or(0).to_le_bytes());
+        let digest = crate::sign::hash::md5(api.as_bytes());
+        input[8..].copy_from_slice(&digest);
+        crate::vm::run_dsf_program(&self.ds_program, input)
+            .map(Some)
+            .map_err(|err| ApiError::Api(err.to_string()))
+    }
+
     /// 生成请求头与 body（`generate_request_params` 的 Creator 子集）。
     #[expect(clippy::too_many_arguments, reason = "请求装配参数与上游签名一一对应")]
     fn signed_headers(
@@ -193,6 +217,11 @@ impl CreatorProfile {
         )?;
         let b1 = self.current_b1(Some(context.now), Some(b1_profile));
         let dsl_pair = self.dsl_pair(Some(context.now));
+        let ds_sig_bytes = self.ds_sig_bytes(&context, api)?;
+        let ds_sig = match &ds_sig_bytes {
+            Some(bytes) => DsSig::Provided(bytes.as_slice()),
+            None => DsSig::Static,
+        };
         let body = if body_text.is_empty() {
             Body::None
         } else {
@@ -211,7 +240,7 @@ impl CreatorProfile {
             env_fp_tail: context.env_fp_tail,
             tier: context.tier,
             device_tag: &context.device_tag,
-            ds_sig: DsSig::Static,
+            ds_sig,
             b1: Some(&b1),
             dsl_pair: &dsl_pair,
             keystreams: Keystreams::embedded(),
@@ -650,6 +679,8 @@ mod tests {
             "a1=abc; web_session=s; loadts=1760000000000; gid=g; websectiga=w",
         )
         .expect("客户端");
+        api.profile.ds_program =
+            "function _dsf(u, input){ return [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]; }".to_owned();
         // 不联网：只检查 headers 构建（通过 signed_headers 直接构造，走完整装配路径）
         let headers = api
             .profile
@@ -694,5 +725,58 @@ mod tests {
             .expect("x-s-common");
         assert_ne!(x3, "");
         assert_eq!(api.profile.a1(), "abc");
+    }
+}
+
+#[cfg(test)]
+mod ds_tests {
+    use super::*;
+
+    const DS_PROGRAM: &str = "function _dsf(u, input){ var out=[]; for(var i=0;i<16;i++) out.push(input[i]); return out; }";
+
+    fn build(
+        profile: &mut CreatorProfile,
+        mns_profile: Option<&str>,
+    ) -> Result<Vec<(String, String)>, ApiError> {
+        profile.signed_headers(
+            "/api/galaxy/user/info",
+            "",
+            "GET",
+            CREATOR_NOTE_MANAGER_REFERER,
+            "same-origin",
+            "login",
+            mns_profile,
+            None,
+            true,
+        )
+    }
+
+    #[test]
+    fn ready_profile_requires_ds_program() {
+        let mut profile = CreatorProfile::new("a1=abc; gid=g; loadts=1760000000000").expect("构造");
+        assert!(profile.session.security_ready);
+        let error = build(&mut profile, Some("publish_user_info")).expect_err("缺 _dsf 程序");
+        assert!(
+            error
+                .to_string()
+                .contains("requires the server-issued DS program"),
+            "{error}"
+        );
+        profile.ds_program = DS_PROGRAM.to_owned();
+        let headers = build(&mut profile, Some("publish_user_info")).expect("装配");
+        assert!(headers.iter().any(|(name, _)| name == "x-s-common"));
+    }
+
+    #[test]
+    fn cold_profile_uses_static_ds_sig() {
+        let mut profile = CreatorProfile::new("a1=abc; loadts=1760000000000").expect("构造");
+        assert!(!profile.session.security_ready);
+        let headers = build(&mut profile, None).expect("装配（nop 档无需 _dsf 程序）");
+        let xs = headers
+            .iter()
+            .find(|(name, _)| name == "x-t")
+            .map(|(_, value)| value.clone())
+            .expect("x-t");
+        assert_ne!(xs, "");
     }
 }

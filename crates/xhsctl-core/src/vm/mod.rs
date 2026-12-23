@@ -368,3 +368,174 @@ mod tests {
         );
     }
 }
+
+/// 默认 `_dsf` 程序超时（`sign.js` 的 `timeoutMs` 默认 10000）。
+pub const DSF_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// `_dsf` 程序执行错误（Creator 的 DS 计划）。
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum DsfError {
+    /// 程序文本为空，或既不含 `__$c` 也不含 `_dsf`。
+    #[error("Creator DS program is missing or invalid")]
+    InvalidProgram,
+    /// 程序没有导出 `_dsf` 函数。
+    #[error("Creator DS program did not export _dsf")]
+    NotExported,
+    /// 输出不是 16 个 0..255 整数。
+    #[error("Creator _dsf output must be 16 bytes")]
+    BadOutput,
+    /// 执行超时。
+    #[error("Creator DS program timed out after {0:?}")]
+    Timeout(Duration),
+    /// JS 异常或运行时错误。
+    #[error("Creator DS program failed: {0}")]
+    Runtime(String),
+}
+
+/// 在全新 QuickJS 上下文中运行服务端下发的 `_dsf` 程序（`sign.js` 的 `runDsfProgram`）。
+///
+/// 输入固定为 24 字节（`now` 的 8 字节小端 + `md5(api)` 的 16 字节）；沙箱里
+/// 只暴露 `global`（`globalThis.global = globalThis`）；调用 `_dsf(null, input)`，
+/// 返回 16 字节。
+///
+/// # Errors
+/// 见 [`DsfError`]。
+pub fn run_dsf_program(program: &str, input: [u8; 24]) -> Result<[u8; 16], DsfError> {
+    run_dsf_program_with_timeout(program, input, DSF_TIMEOUT)
+}
+
+/// 可指定超时的 [`run_dsf_program`]（测试用）。
+pub fn run_dsf_program_with_timeout(
+    program: &str,
+    input: [u8; 24],
+    timeout: Duration,
+) -> Result<[u8; 16], DsfError> {
+    if program.is_empty() || !(program.contains("__$c") || program.contains("_dsf")) {
+        return Err(DsfError::InvalidProgram);
+    }
+    let deadline = Instant::now() + timeout;
+    let runtime = Runtime::new().map_err(|err| DsfError::Runtime(err.to_string()))?;
+    runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() >= deadline)));
+    let context = Context::full(&runtime).map_err(|err| DsfError::Runtime(err.to_string()))?;
+
+    let outcome: Result<[u8; 16], DsfError> = context.with(|ctx| {
+        let eval = |source: String| -> Result<(), DsfError> {
+            if let Err(err) = ctx.eval::<(), _>(source) {
+                if Instant::now() >= deadline {
+                    return Err(DsfError::Timeout(timeout));
+                }
+                let detail = describe_exception(&ctx);
+                return Err(DsfError::Runtime(format!("{err}: {detail}")));
+            }
+            Ok(())
+        };
+        eval("globalThis.global = globalThis;".to_owned())?;
+        eval(program.to_owned())?;
+        let globals = ctx.globals();
+        let dsf: rquickjs::Function = globals.get("_dsf").map_err(|_| DsfError::NotExported)?;
+        let args =
+            rquickjs::Array::new(ctx.clone()).map_err(|err| DsfError::Runtime(err.to_string()))?;
+        for (index, byte) in input.iter().enumerate() {
+            args.set(index, i32::from(*byte))
+                .map_err(|err| DsfError::Runtime(err.to_string()))?;
+        }
+        let call = dsf.call::<_, rquickjs::Value>((rquickjs::Value::new_null(ctx.clone()), args));
+        let result = match call {
+            Ok(value) => value,
+            Err(err) => {
+                if Instant::now() >= deadline {
+                    return Err(DsfError::Timeout(timeout));
+                }
+                let detail = describe_exception(&ctx);
+                return Err(DsfError::Runtime(format!("{err}: {detail}")));
+            }
+        };
+        let array = result.into_array().ok_or(DsfError::BadOutput)?;
+        if array.len() != 16 {
+            return Err(DsfError::BadOutput);
+        }
+        let mut out = [0u8; 16];
+        for (index, slot) in out.iter_mut().enumerate() {
+            let item: rquickjs::Value = array
+                .get(index)
+                .map_err(|err| DsfError::Runtime(err.to_string()))?;
+            let number = item.as_number().ok_or(DsfError::BadOutput)?;
+            if number.fract() != 0.0 || !(0.0..=255.0).contains(&number) {
+                return Err(DsfError::BadOutput);
+            }
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "已校验为 0..255 的整数"
+            )]
+            let byte = number as u8;
+            *slot = byte;
+        }
+        Ok(out)
+    });
+    runtime.set_interrupt_handler(None);
+    outcome
+}
+
+#[cfg(test)]
+mod dsf_tests {
+    use super::*;
+
+    const PROGRAM: &str = r"
+        function _dsf(unused, input) {
+            var out = [];
+            for (var i = 0; i < 16; i++) {
+                out.push((input[i] ^ input[23 - i]) & 0xff);
+            }
+            return out;
+        }
+    ";
+
+    #[test]
+    fn runs_dsf_program_with_24_byte_input() {
+        let mut input = [0u8; 24];
+        for (index, slot) in input.iter_mut().enumerate() {
+            *slot = u8::try_from(index + 1).expect("24");
+        }
+        let out = run_dsf_program(PROGRAM, input).expect("执行");
+        let mut expected = [0u8; 16];
+        for i in 0..16 {
+            expected[i] = input[i] ^ input[23 - i];
+        }
+        assert_eq!(out, expected);
+    }
+
+    #[test]
+    fn rejects_invalid_dsf_program() {
+        assert_eq!(
+            run_dsf_program("", [0u8; 24]),
+            Err(DsfError::InvalidProgram)
+        );
+        assert_eq!(
+            run_dsf_program("var x = 1; // nothing here", [0u8; 24]),
+            Err(DsfError::InvalidProgram)
+        );
+        assert_eq!(
+            run_dsf_program("var __$c = 1; var other = 2;", [0u8; 24]),
+            Err(DsfError::NotExported)
+        );
+        let bad = "function _dsf(){ return [1,2,3]; }";
+        assert_eq!(run_dsf_program(bad, [0u8; 24]), Err(DsfError::BadOutput));
+        let bad_range = "function _dsf(){ var a=[]; for(var i=0;i<16;i++)a.push(300); return a; }";
+        assert_eq!(
+            run_dsf_program(bad_range, [0u8; 24]),
+            Err(DsfError::BadOutput)
+        );
+    }
+
+    #[test]
+    fn dsf_timeout_interrupts_loop() {
+        let loop_program = "function _dsf(){ while(true){} } // _dsf";
+        let started = Instant::now();
+        let error =
+            run_dsf_program_with_timeout(loop_program, [0u8; 24], Duration::from_millis(120))
+                .expect_err("应超时");
+        assert!(matches!(error, DsfError::Timeout(_)), "{error:?}");
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+}

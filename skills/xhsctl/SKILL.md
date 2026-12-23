@@ -122,6 +122,7 @@ xhsctl im inbox --limit 20                          # 私信未读会话 + 待�
 
 - 搜索/翻页尽量带 `limit`（默认硬上限 500）；读长评论用 `fields` 裁剪。
 - 列表命令（`search` / `feed` / `user --notes|--likes|--collects` / `research`）会把结果写入短序号索引（`~/.xhsctl/index.json`，0600），随后可用 `note 1`、`comments 1`、`sub-comments 1 <comment_id>`；空结果会清空旧索引。
+- 只有 `note_id` 且本地无 token 缓存时，会抓取笔记页 HTML 从元数据解析 `xsec_token` 再走正常 API（HTML 请求同样受限流/预算与 461/471 停机约束）。
 - 若 `user`/`user --notes` 返回 406（XYS_ 被拒），可显式加 `--sign-format xyw`（只对 `user_posted`/`otherinfo`/`like`/`collect` 生效）；不确定时保持默认。
 - 只读查询为主；`creator publish` / `im send` 必须先得到用户明确同意再加 `--yes`（单次执行、留审计）。
 - 定时刷新不要做后台循环：需要时手动运行 `xhsctl track --all`（单次幂等）。

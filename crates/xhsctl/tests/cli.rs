@@ -1057,6 +1057,26 @@ fn mock_endpoints_end_to_end_flow() {
     assert_eq!(json["meta"]["count"], 1);
     assert_eq!(json["data"]["items"][0]["id"], "c1-1");
 
+    // 4.5) 无 token 且本地无缓存：抓取笔记页 HTML 解析 xsec_token 后读取
+    let (code, json, _) = run_env(
+        &[
+            "--format",
+            "json",
+            "note",
+            "https://www.xiaohongshu.com/explore/note-3",
+        ],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["items"][0]["id"], "note-3");
+    assert!(
+        server
+            .requests()
+            .iter()
+            .any(|request| request.starts_with("GET /explore/note-3"))
+    );
+
     // 5) track / track --all / report
     let (code, json, _) = run_env(&["--format", "json", "track", note_url], &home, &env);
     assert_eq!(code, 0, "{json}");

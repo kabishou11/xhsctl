@@ -926,6 +926,39 @@ pub fn no_water_img_url(img_url: &str) -> String {
     format!("https://ci.xiaohongshu.com/{token}?imageView2/format/jpeg")
 }
 
+/// 从笔记页 HTML 提取 `xsec_token` 与 `xsec_source`（页面 SSR 元数据；找不到 token 返回 `None`）。
+#[must_use]
+pub fn extract_xsec_token_from_html(html: &str) -> Option<(String, String)> {
+    fn valid_token(token: &str) -> bool {
+        !token.is_empty()
+            && token.len() <= 200
+            && token
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '=' | '+' | '/'))
+    }
+    let token = html
+        .find("\"xsec_token\":\"")
+        .map(|start| &html[start + "\"xsec_token\":\"".len()..])
+        .and_then(|rest| rest.split('"').next())
+        .or_else(|| {
+            html.find("xsec_token=")
+                .map(|start| &html[start + "xsec_token=".len()..])
+                .and_then(|rest| rest.split(['&', '"', '\'', '<']).next())
+        })
+        .map(str::trim)
+        .filter(|token| valid_token(token))?
+        .to_owned();
+    let source = html
+        .find("xsec_source=")
+        .map(|start| &html[start + "xsec_source=".len()..])
+        .and_then(|rest| rest.split(['&', '"', '\'', '<']).next())
+        .map(str::trim)
+        .filter(|source| !source.is_empty() && source.len() <= 50)
+        .unwrap_or("pc_feed")
+        .to_owned();
+    Some((token, source))
+}
+
 /// 从笔记页 HTML 文本里取 `<meta name="og:video" content="...">`（非贪婪到首个 `">`）。
 fn extract_og_video(html: &str) -> Option<String> {
     let marker = "<meta name=\"og:video\" content=\"";
@@ -940,6 +973,86 @@ impl PcApi {
     fn target_url(&self, api: &str, target_origin: Option<&str>) -> String {
         let origin = target_origin.unwrap_or(self.endpoints.api.as_str());
         format!("{origin}{api}")
+    }
+
+    /// 抓取笔记页 HTML（导航头 + 当前 Cookie）并从元数据解析 `xsec_token` / `xsec_source`。
+    ///
+    /// 仅在本地无 token 缓存、API 无法直接读取时使用；遇到 461/471 仍按风控验证直接返回错误。
+    ///
+    /// # Errors
+    /// 传输失败、风控验证（461/471）、HTTP 4xx/5xx 或页面未暴露 `xsec_token`。
+    pub async fn resolve_note_token_from_html(
+        &mut self,
+        note_id: &str,
+    ) -> Result<(String, String), ApiError> {
+        use crate::http::{
+            ACCEPT_LANGUAGE_LOGIN, ACCEPT_NAVIGATION, PRIORITY_NAVIGATION, SEC_CH_UA_MOBILE,
+            SEC_CH_UA_PLATFORM, tables,
+        };
+        let release = crate::profile::PcReleaseProfile::v6_57_6();
+        let headers = vec![
+            ("upgrade-insecure-requests".to_owned(), "1".to_owned()),
+            ("user-agent".to_owned(), release.user_agent.clone()),
+            ("sec-ch-ua".to_owned(), release.sec_ch_ua.clone()),
+            ("sec-ch-ua-mobile".to_owned(), SEC_CH_UA_MOBILE.to_owned()),
+            (
+                "sec-ch-ua-platform".to_owned(),
+                SEC_CH_UA_PLATFORM.to_owned(),
+            ),
+            ("accept".to_owned(), ACCEPT_NAVIGATION.to_owned()),
+            (
+                "accept-language".to_owned(),
+                ACCEPT_LANGUAGE_LOGIN.to_owned(),
+            ),
+            ("priority".to_owned(), PRIORITY_NAVIGATION.to_owned()),
+            ("sec-fetch-dest".to_owned(), "document".to_owned()),
+            ("sec-fetch-mode".to_owned(), "navigate".to_owned()),
+            ("sec-fetch-site".to_owned(), "none".to_owned()),
+            ("sec-fetch-user".to_owned(), "?1".to_owned()),
+        ];
+        let origin = self.endpoints.web.clone();
+        let target = format!("{origin}/explore/{note_id}");
+        let combined = self
+            .auth
+            .cookie_store
+            .cookies_for_url(&target, &self.auth.profile.cookie_map);
+        let wire_cookie = cookie_header(&combined);
+        let ordered = ordered_wire_headers(
+            &headers,
+            tables::PC_NAVIGATION,
+            &wire_cookie,
+            ACCEPT_ENCODING,
+            true,
+            &["cookie"],
+        )?;
+        self.acquire_token().await?;
+        let request = WireRequest {
+            method: "GET".to_owned(),
+            url: target.clone(),
+            headers: ordered,
+            body: None,
+            timeout: Some(REQUEST_TIMEOUT),
+        };
+        let response = self
+            .http
+            .execute(&request)
+            .await
+            .map_err(|err| ApiError::Transport(err.to_string()))?;
+        match classify_status(response.status) {
+            StatusClass::Ok => {}
+            StatusClass::RiskVerify => return Err(risk_verify_error(response.status, &response)),
+            _ => {
+                return Err(ApiError::Api(format!(
+                    "note page request failed (HTTP {})",
+                    response.status
+                )));
+            }
+        }
+        self.merge_response_cookies(&target, &response);
+        let html = String::from_utf8_lossy(&response.body);
+        extract_xsec_token_from_html(&html).ok_or_else(|| {
+            ApiError::Api("note page did not expose xsec_token (HTML 元数据中未找到)".to_owned())
+        })
     }
 
     /// 回写响应 Cookie（`_merge_response_cookies`）：非空时经
@@ -2457,6 +2570,20 @@ mod tests {
         assert!(needs_xyw("/api/sns/web/v2/note/collect/page"));
         assert!(!needs_xyw("/api/sns/web/v2/user/me"));
         assert!(!needs_xyw("/api/sns/web/v2/search/notes"));
+        // HTML 元数据 xsec_token 提取
+        let html =
+            r#"<script>window.__INITIAL_STATE__={"note":{"xsec_token":"AB12cd_-="}}</script>"#;
+        assert_eq!(
+            extract_xsec_token_from_html(html),
+            Some(("AB12cd_-=".to_owned(), "pc_feed".to_owned()))
+        );
+        let link = r#"<link href="/explore/n1?xsec_token=tok123&xsec_source=pc_search">"#;
+        assert_eq!(
+            extract_xsec_token_from_html(link),
+            Some(("tok123".to_owned(), "pc_search".to_owned()))
+        );
+        assert!(extract_xsec_token_from_html("<html>no token</html>").is_none());
+        assert!(extract_xsec_token_from_html(r#"{"xsec_token":"bad token!"}"#).is_none());
     }
 
     #[test]

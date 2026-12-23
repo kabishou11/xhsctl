@@ -54,7 +54,7 @@
 
 | 能力组 | 状态 | 说明 |
 |---|---|---|
-| CLI（login/logout/status/me/search/note/comments/sub-comments/user/feed/doctor/track/report/export/overview/db/audit/config/research/topic/benchmark/discover/pgy/qf/collect/download/creator/asset/live/im/notify/risk/im） | 测试通过 | 输出信封 `schema_version=1`、退出码 0–8、`--format auto/json/table`；搜索支持 6 维筛选；短序号导航（`index.json` 0600，`note 1`/`comments 1`/`sub-comments 1 <cid>`，空列表清空）、裸 note_id 与 `user me`；`xsec_token` 缺省时回退索引/已追踪笔记 |
+| CLI（login/logout/status/me/search/note/comments/sub-comments/user/feed/doctor/track/report/export/overview/db/audit/config/research/topic/benchmark/discover/pgy/qf/collect/download/creator/asset/live/im/notify/risk/im） | 测试通过 | 输出信封 `schema_version=1`、退出码 0–8、`--format auto/json/table`；搜索支持 6 维筛选；短序号导航（`index.json` 0600，`note 1`/`comments 1`/`sub-comments 1 <cid>`，空列表清空）、裸 note_id 与 `user me`；`xsec_token` 缺省时回退索引/已追踪笔记，仍缺失则抓取笔记页 HTML 元数据解析（遇 461/471 仍停机） |
 | 会话/风控/预算/指标库持久化 | 测试通过 | `session.json` / `creator_session.json` / `risk.json` / `budget.json`（0600）；SQLite `xhsctl.db` 表：notes、note_metrics、audit_log、topics、benchmarks、assets、publish_history |
 | 数据追踪与复盘 | 测试通过 | `track <url>`、`track --all`（复用 xsec_token、失效提示重登）、`report`（速率/每日分桶/拐点/陈旧度/同账号排名/互动构成占比）、`export`（快照/`--series`/`--json`）、`overview`、`db backup/restore`（restore 需 `--yes` 并自动备份） |
 | 选题与对标 | 测试通过 | `research`（4 项互动分布 + 词频去停用词 + 去重 + `--save` 入选题库）、`topic add/list/update/remove`（本地检索/状态/计划日期）、`benchmark add/list/remove`、`collect user/search`（`昵称_user_id/标题_note_id` 目录 + info.json + detail.txt + CSV + 可选媒体） |

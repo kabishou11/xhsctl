@@ -119,7 +119,7 @@ xhsctl skill install                         # 安装 SKILL.md 到 ~/.agents/ski
 | `index.json` | 最近一次列表结果索引（短序号 `note 1` / `comments 1` / `sub-comments 1 <cid>` 用） | 0600 |
 | `covers/` | 素材库视频封面缓存（JPEG） | — |
 
-`track <url>` 需要分享链接里的 `xsec_token`；`track --all` 复用库内保存的 `xsec_token`，失效时会给出重新登记提示。`note` / `comments` / `download` / `track` 与 MCP 笔记工具在 URL 缺少 `xsec_token` 时会自动回退使用本地已追踪笔记保存的 token。
+`track <url>` 需要分享链接里的 `xsec_token`；`track --all` 复用库内保存的 `xsec_token`，失效时会给出重新登记提示。`note` / `comments` / `download` / `track` 与 MCP 笔记工具在 URL 缺少 `xsec_token` 时会自动回退使用最近列表索引或已追踪笔记保存的 token；本地也没有时会抓取笔记页 HTML 从元数据解析 `xsec_token`（该 HTML 请求遇到 461/471 仍立即停止，不做绕过）。
 
 全局参数 `--sign-format xys|xyw`：默认 `xys`（XYS_ 信封）。`xyw` 仅对 PC 数据接口白名单（`user_posted` / `user/otherinfo` / `note/like/page` / `note/collect/page`）把 `x-s` 换成 `XYW_` 签名，其余请求仍走 XYS_；真实账号上的效果待风控恢复后验证。
 

@@ -2013,13 +2013,29 @@ async fn cmd_search(req: SearchRequest) -> Result<(Value, Value), CtlError> {
     ))
 }
 
+/// 本地无 token 时抓取笔记页 HTML 解析 `xsec_token`（遇到风控仍直接返回错误）。
+async fn ensure_note_token(
+    api: &mut PcApi,
+    note_id: &str,
+    token: String,
+    source: String,
+) -> Result<(String, String), CtlError> {
+    if !token.is_empty() {
+        return Ok((token, source));
+    }
+    api.resolve_note_token_from_html(note_id)
+        .await
+        .map_err(|err| api_err(&err))
+}
+
 async fn cmd_note(
     url: &str,
     comments: bool,
     limit: Option<usize>,
 ) -> Result<(Value, Value), CtlError> {
-    let (note_id, xsec_token, xsec_source) = resolve_note_ref(url, None)?;
+    let (note_id, token, source) = resolve_note_ref(url, None)?;
     let mut api = load_api()?;
+    let (xsec_token, xsec_source) = ensure_note_token(&mut api, &note_id, token, source).await?;
     if comments {
         let max_items = limit.unwrap_or(100).clamp(1, MAX_ITEMS_LIMIT);
         api.aggregate_limits.max_items = max_items;
@@ -2311,8 +2327,9 @@ async fn cmd_track(
             "需要提供笔记链接，或用 --all 刷新全部已追踪笔记",
         ));
     };
-    let (note_id, xsec_token, xsec_source) = resolve_note_ref(url, None)?;
+    let (note_id, token, source) = resolve_note_ref(url, None)?;
     let mut api = load_api()?;
+    let (xsec_token, xsec_source) = ensure_note_token(&mut api, &note_id, token, source).await?;
     let result = api
         .get_note_info(&note_id, &xsec_token, &xsec_source)
         .await
@@ -3460,8 +3477,9 @@ async fn collect_items(
 }
 
 async fn cmd_download(url: &str, out: &str) -> Result<(Value, Value), CtlError> {
-    let (note_id, xsec_token, xsec_source) = resolve_note_ref(url, None)?;
+    let (note_id, token, source) = resolve_note_ref(url, None)?;
     let mut api = load_api()?;
+    let (xsec_token, xsec_source) = ensure_note_token(&mut api, &note_id, token, source).await?;
     let result = api
         .get_note_info(&note_id, &xsec_token, &xsec_source)
         .await
@@ -4834,14 +4852,18 @@ pub(crate) async fn comments_analysis_data(
     if note_id.is_empty() {
         return Err(CtlError::new(ErrorKind::Usage, "无法从链接解析 note_id"));
     }
-    let cached;
-    let xsec_token = if xsec_token.is_empty() {
-        cached = cached_xsec_token(note_id).unwrap_or_default();
-        cached.as_str()
+    let mut token = if xsec_token.is_empty() {
+        cached_xsec_token(note_id).unwrap_or_default()
     } else {
-        xsec_token
+        xsec_token.to_owned()
     };
+    let mut source = xsec_source.to_owned();
     let mut api = load_api()?;
+    if token.is_empty() {
+        (token, source) = ensure_note_token(&mut api, note_id, token, source).await?;
+    }
+    let xsec_token = token.as_str();
+    let xsec_source = source.as_str();
     let detail = api
         .get_note_info(note_id, xsec_token, xsec_source)
         .await

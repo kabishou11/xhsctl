@@ -800,8 +800,15 @@ async fn dispatch_search_suggest(args: &JsonObject) -> Result<Value, CtlError> {
 }
 
 async fn dispatch_get_note(args: &JsonObject) -> Result<Value, CtlError> {
-    let (note_id, xsec_token) = note_ref(args)?;
+    let (note_id, mut xsec_token) = note_ref(args)?;
     let mut api = load_api()?;
+    if xsec_token.is_empty() {
+        xsec_token = api
+            .resolve_note_token_from_html(&note_id)
+            .await
+            .map_err(|err| api_err(&err))?
+            .0;
+    }
     let result = api
         .get_note_info(&note_id, &xsec_token, "pc_search")
         .await
@@ -811,9 +818,16 @@ async fn dispatch_get_note(args: &JsonObject) -> Result<Value, CtlError> {
 }
 
 async fn dispatch_get_note_comments(args: &JsonObject) -> Result<Value, CtlError> {
-    let (note_id, xsec_token) = note_ref(args)?;
+    let (note_id, mut xsec_token) = note_ref(args)?;
     let limit = get_usize(args, "limit").unwrap_or(100).clamp(1, 500);
     let mut api = load_api()?;
+    if xsec_token.is_empty() {
+        xsec_token = api
+            .resolve_note_token_from_html(&note_id)
+            .await
+            .map_err(|err| api_err(&err))?
+            .0;
+    }
     api.aggregate_limits.max_items = limit;
     let collected = api
         .get_note_all_comment(&note_id, &xsec_token)
@@ -898,8 +912,15 @@ async fn dispatch_get_notifications() -> Result<Value, CtlError> {
 }
 
 async fn dispatch_download_note(args: &JsonObject) -> Result<Value, CtlError> {
-    let (note_id, xsec_token) = note_ref(args)?;
+    let (note_id, mut xsec_token) = note_ref(args)?;
     let mut api = load_api()?;
+    if xsec_token.is_empty() {
+        xsec_token = api
+            .resolve_note_token_from_html(&note_id)
+            .await
+            .map_err(|err| api_err(&err))?
+            .0;
+    }
     let result = api
         .get_note_info(&note_id, &xsec_token, "pc_search")
         .await

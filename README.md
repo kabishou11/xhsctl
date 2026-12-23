@@ -42,6 +42,7 @@ xhsctl pgy users --limit 20                    # 蒲公英只读（categories/us
 xhsctl qf users --choice -1 --limit 20         # 千帆只读（categories/users/user/cooperation/shop/item/fans）
 xhsctl topic add "露营装备" --conclusion "中位点赞 300" --plan-date 2026-12-31
 xhsctl benchmark add https://www.xiaohongshu.com/user/profile/<user_id> --name "对标A" --tags 户外
+xhsctl benchmark analyze <user_url|user_id> --limit 30  # 只读抓取对标近期笔记：互动分布/标题词频/代表笔记
 xhsctl collect search "露营装备" --limit 10 --out ./collect   # 目录 + info.json + detail.txt + note.md + CSV（--xlsx 另写 notes.xlsx）
 xhsctl collect note 1 --out ./archive --with-media             # 单篇笔记归档（支持短序号/链接/note_id）
 

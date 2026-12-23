@@ -12,8 +12,8 @@ description: 小红书 CLI 与 MCP 工具（xhsctl）使用指南。当用户需
 
 | 级别 | 含义 | 例子 |
 |---|---|---|
-| **只读联网** | 读取平台数据，受默认限流/日预算约束 | `search`、`note`、`comments`、`user`、`research`、`notify`、`im chats`、`live room`、`pgy/qf` 只读、`discover`、`collect`、`live listen` |
-| **本地写** | 只改本机文件/数据库，不触网 | `track`、`topic`、`benchmark`、`asset`、`export`、`db backup`、`db restore --yes`、`risk clear`、`audit list` |
+| **只读联网** | 读取平台数据，受默认限流/日预算约束 | `search`、`note`、`comments`、`user`、`research`、`benchmark analyze`、`notify`、`im chats`、`live room`、`pgy/qf` 只读、`discover`、`collect`、`live listen` |
+| **本地写** | 只改本机文件/数据库，不触网 | `track`、`topic`、`benchmark add|list|remove`、`asset`、`export`、`db backup`、`db restore --yes`、`risk clear`、`audit list` |
 | **远端写** | 改平台状态，**必须用户明确同意**，单次、需 `--yes`、写审计 | `creator publish --yes`、`im send --yes` |
 
 写操作未确认时 CLI 以退出码 8（write-blocked）拒绝执行；MCP 不暴露任何远端写工具。
@@ -26,6 +26,7 @@ xhsctl research "露营装备" --limit 30 --save --md brief.md  # 互动分布 +
 xhsctl discover trending                            # 热搜词
 xhsctl user <user_url> --likes --limit 50           # 拆解对标（--notes/--likes/--collects 互斥）
 xhsctl benchmark add <user_url> --name "对标A" --tags 户外
+xhsctl benchmark analyze <user_url> --limit 30      # 抓取对标近期笔记分析（只读）
 xhsctl pgy users --limit 20                         # 蒲公英博主；qf users 千帆分销
 
 # 2) 选题库 / 内容日历（本地 SQLite）
@@ -69,7 +70,7 @@ xhsctl im inbox --limit 20                          # 私信未读会话 + 待�
 | 笔记与评论 | `note <url|note_id|短序号>`、`note ... --comments --limit 100`、`comments <url|note_id|短序号>`、`sub-comments <引用> <comment_id>` |
 | 用户 | `user <url|user_id|me>`（`--notes` / `--likes` / `--collects`，`--limit`）；数据接口 406 时可加全局 `--sign-format xyw` |
 | 发现 | `discover trending` / `channels` / `board <user_id>` / `dqa <source>` / `suggest "关键词"` |
-| 选题与对标 | `research "词" --save [--md file]`、`topic add|list|update|remove`、`benchmark add|list|remove`；`overview` 展示待发选题；`creator publish --topic-id` 成功后回写选题为已发布 |
+| 选题与对标 | `research "词" --save [--md file]`、`topic add|list|update|remove`、`benchmark add|list|remove`、`benchmark analyze <user> [--limit N]`（只读互动分布/词频/代表笔记）；`overview` 展示待发选题；`creator publish --topic-id` 成功后回写选题为已发布 |
 | 蒲公英 / 千帆（只读） | `pgy categories|users|user|fans|fans-history|notes|self-info`、`qf categories|users|user|cooperation|shop|item|fans` |
 | 批量采集 | `collect note <引用>`（单篇归档，含 note.md）、`collect user <url>`、`collect search "词"`（`--out`、`--limit`、`--with-media`、`--xlsx` 另写 `notes.xlsx`） |
 | 追踪 / 复盘 | `track <url>`、`track --all [--stale-hours N]`、`report --days 7 [--html file] [--xlsx file]`、`overview [--offline]`（本地表现 + 运维状态 + 在线账号/通知）、`export`（CSV/JSON/XLSX） |

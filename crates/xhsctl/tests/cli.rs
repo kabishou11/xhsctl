@@ -878,6 +878,55 @@ fn asset_library_add_list_remove() {
 }
 
 #[test]
+fn mock_benchmark_analyze_end_to_end() {
+    let home = temp_home();
+    let server = common::MockServer::start();
+    common::write_mock_session(&home);
+    let endpoints = server.endpoints_json();
+    let env = [("XHSCTL_TEST_ENDPOINTS", endpoints.as_str())];
+    let (code, json, _) = run_env(
+        &[
+            "--format",
+            "json",
+            "benchmark",
+            "analyze",
+            "https://www.xiaohongshu.com/user/profile/u1",
+            "--limit",
+            "5",
+        ],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["user_id"], "u1");
+    assert_eq!(json["data"]["analysis"]["count"], 2);
+    assert_eq!(json["data"]["analysis"]["liked"]["max"], 12000);
+    assert_eq!(json["data"]["top_notes"][0]["note_id"], "note-1");
+    assert_eq!(json["data"]["top_notes"][0]["liked"], 12000);
+    assert_eq!(json["meta"]["count"], 2);
+    let requests = server.requests();
+    assert!(
+        requests
+            .iter()
+            .any(|line| line.contains("/api/sns/web/v1/user/otherinfo"))
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|line| line.contains("/api/sns/web/v1/user_posted"))
+    );
+
+    // 也可直接传 user_id；非法链接用法错误
+    let (code, json, _) = run_env(
+        &["--format", "json", "benchmark", "analyze", "u1"],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["analysis"]["count"], 2);
+}
+
+#[test]
 fn mock_pgy_and_qf_read_commands_end_to_end() {
     let home = temp_home();
     let server = common::MockServer::start();

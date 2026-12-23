@@ -482,6 +482,14 @@ enum BenchmarkAction {
         /// 对标账号 user_id
         user_id: String,
     },
+    /// 抓取对标账号近期笔记并分析（互动分布 / 标题高频词 / 代表笔记，只读）
+    Analyze {
+        /// 用户主页链接或 user_id
+        user: String,
+        /// 最多抓取条数（默认 30，上限 500）
+        #[arg(long)]
+        limit: Option<usize>,
+    },
 }
 
 /// 发现类只读接口子命令（热搜 / 频道 / onebox / 筛选 / board / dqa）。
@@ -1439,7 +1447,7 @@ async fn run(cli: Cli) -> Result<(Value, Value), CtlError> {
             md,
         } => cmd_research(&keyword, limit, save, md.as_deref()).await,
         Command::Topic { action } => cmd_topic(&action),
-        Command::Benchmark { action } => cmd_benchmark(&action),
+        Command::Benchmark { action } => cmd_benchmark(&action).await,
         Command::Discover { action } => cmd_discover(action).await,
         Command::Pgy { action } => cmd_pgy(action).await,
         Command::Qf { action } => cmd_qf(action).await,
@@ -3867,7 +3875,19 @@ fn cmd_topic(action: &TopicAction) -> Result<(Value, Value), CtlError> {
     }
 }
 
-fn cmd_benchmark(action: &BenchmarkAction) -> Result<(Value, Value), CtlError> {
+struct BenchmarkTopNote {
+    liked: i64,
+    collected: i64,
+    comment: i64,
+    title: String,
+    note_id: String,
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "对标账号 CRUD 与只读分析分支集中在一处"
+)]
+async fn cmd_benchmark(action: &BenchmarkAction) -> Result<(Value, Value), CtlError> {
     let db = Db::open_default().map_err(db_err)?;
     let ts = now_ms();
     match action {
@@ -3903,6 +3923,86 @@ fn cmd_benchmark(action: &BenchmarkAction) -> Result<(Value, Value), CtlError> {
                 ));
             }
             Ok((json!({"removed": true, "user_id": user_id}), json!({})))
+        }
+        BenchmarkAction::Analyze { user, limit } => {
+            let (user_id, _) = parse_note_url(user);
+            let user_id = if user_id.is_empty() {
+                if user.starts_with("http") || user.contains('/') {
+                    return Err(CtlError::new(
+                        ErrorKind::Usage,
+                        "无法从链接解析 user_id（可传主页链接或 user_id）",
+                    ));
+                }
+                user.trim().to_owned()
+            } else {
+                user_id
+            };
+            if user_id.is_empty() {
+                return Err(CtlError::new(
+                    ErrorKind::Usage,
+                    "缺少 user_id（可传主页链接或 user_id）",
+                ));
+            }
+            let profile_url = if user.starts_with("http") {
+                user.clone()
+            } else {
+                format!("https://www.xiaohongshu.com/user/profile/{user_id}")
+            };
+            let max_items = limit.unwrap_or(30).clamp(1, MAX_ITEMS_LIMIT);
+            let mut api = load_api()?;
+            let info = api
+                .get_user_info(&user_id)
+                .await
+                .map_err(|err| api_err(&err))?;
+            ensure_success(&info)?;
+            api.aggregate_limits.max_items = max_items;
+            let collected = api
+                .get_user_all_notes(&profile_url)
+                .await
+                .map_err(|err| api_err(&err))?;
+            if !collected.success {
+                return Err(CtlError::new(ErrorKind::Failure, collected.msg));
+            }
+            let items = collected.items;
+            let analysis = analyze_notes(&items);
+            let mut top_notes: Vec<BenchmarkTopNote> = items
+                .iter()
+                .filter_map(|item| {
+                    let summary = extract_note_summary(&json!({"items": [item]}))?;
+                    Some(BenchmarkTopNote {
+                        liked: summary.liked,
+                        collected: summary.collected,
+                        comment: summary.comment,
+                        title: summary.title,
+                        note_id: summary.note_id,
+                    })
+                })
+                .collect();
+            top_notes.sort_by_key(|note| std::cmp::Reverse(note.liked));
+            let top_notes: Vec<Value> = top_notes
+                .into_iter()
+                .take(10)
+                .map(|note| {
+                    json!({
+                        "note_id": note.note_id,
+                        "title": note.title,
+                        "liked": note.liked,
+                        "collected": note.collected,
+                        "comment": note.comment,
+                    })
+                })
+                .collect();
+            let count = items.len();
+            Ok((
+                json!({
+                    "user_id": user_id,
+                    "profile": info.data(),
+                    "analysis": analysis,
+                    "top_notes": top_notes,
+                    "items": items,
+                }),
+                json!({"count": count, "limit": max_items, "truncated": collected.truncated}),
+            ))
         }
     }
 }

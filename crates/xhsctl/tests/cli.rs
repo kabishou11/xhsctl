@@ -1817,6 +1817,28 @@ fn mock_endpoints_end_to_end_flow() {
     assert_eq!(code, 0);
     assert!(table.contains("追踪"), "{table}");
     assert!(table.contains("运维:"), "{table}");
+    let overview_md = format!("{home}/overview-brief.md");
+    let (code, json, _) = run_env(
+        &[
+            "--format",
+            "json",
+            "overview",
+            "--days",
+            "7",
+            "--offline",
+            "--md",
+            &overview_md,
+        ],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["md_out"], overview_md);
+    let brief = std::fs::read_to_string(&overview_md).expect("运营概览简报");
+    assert!(brief.starts_with("# 账号运营概览（近 7 天）"), "{brief}");
+    assert!(brief.contains("## 追踪表现"), "{brief}");
+    assert!(brief.contains("咖啡探店指南"), "{brief}");
+    assert!(brief.contains("## 运维状态"), "{brief}");
     // 不带 xsec_token 的链接复用本地已追踪笔记缓存的 token
     let (code, json, _) = run_env(
         &[

@@ -60,7 +60,7 @@ xhsctl track --all --stale-hours 24            # 仅刷新超过 24 小时未采
 xhsctl report --days 7                         # 速率 / 每日分桶 / 拐点 / 同账号排名
 xhsctl report --days 7 --html report.html      # 额外输出自包含 HTML 复盘报告（内嵌条图，无外网依赖）
 xhsctl report --days 7 --xlsx report.xlsx     # 额外输出 XLSX 复盘工作簿（Summary / Notes / Daily）
-xhsctl overview --days 7                       # 本地表现 + 运维状态（风控/预算/发布失败/选题）+ 在线账号与通知；--offline 纯本地
+xhsctl overview --days 7 --offline --md overview.md  # 本地表现 + 运维状态（风控/预算/发布失败/选题/待发）+ 账号与通知；--md 导出 Markdown 概览
 xhsctl export --out notes.csv                  # 默认快照；--series 时间序列；--json 写 JSON；--xlsx 写 Excel（Notes/Series 工作表）
 xhsctl db backup --out backup.db               # db restore backup.db --yes（先自动备份当前库）
 

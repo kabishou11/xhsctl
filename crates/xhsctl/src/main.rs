@@ -941,6 +941,9 @@ enum Command {
         /// 不联网（只读本地指标库）
         #[arg(long)]
         offline: bool,
+        /// 额外输出 Markdown 运营概览
+        #[arg(long)]
+        md: Option<String>,
     },
     /// 指标库维护：backup（备份）/ restore（恢复，需 --yes）
     Db {
@@ -1609,7 +1612,7 @@ async fn run(cli: Cli) -> Result<(Value, Value), CtlError> {
             json,
             xlsx,
         } => cmd_export(&out, series, json, xlsx),
-        Command::Overview { days, offline } => cmd_overview(days, offline).await,
+        Command::Overview { days, offline, md } => cmd_overview(days, offline, md.as_deref()).await,
         Command::Db { action } => cmd_db(&action),
         Command::Config { action } => cmd_config(&action),
         Command::Research {
@@ -3552,7 +3555,159 @@ fn cmd_export(
     clippy::too_many_lines,
     reason = "运营总览聚合本地指标、运维状态与在线账号/通知"
 )]
-async fn cmd_overview(days: i64, offline: bool) -> Result<(Value, Value), CtlError> {
+fn render_overview_markdown(data: &Value) -> String {
+    let mut out = String::new();
+    let days = data["days"].as_i64().unwrap_or(7);
+    let _ = writeln!(out, "# 账号运营概览（近 {days} 天）\n");
+    let _ = writeln!(
+        out,
+        "- 生成时间: {}",
+        datetime_from_ms(data["generated_at"].as_i64().unwrap_or(0))
+    );
+    let _ = writeln!(
+        out,
+        "- 模式: {}",
+        if data["offline"].as_bool().unwrap_or(false) {
+            "离线（仅本地）"
+        } else {
+            "在线"
+        }
+    );
+    let notes = &data["notes"];
+    let _ = writeln!(out, "\n## 追踪表现\n");
+    let _ = writeln!(
+        out,
+        "- 追踪 {} 篇 · 最新互动总量 {} · 窗口增量 {}",
+        notes["tracked_total"].as_u64().unwrap_or(0),
+        notes["engagement_total_latest"].as_i64().unwrap_or(0),
+        notes["engagement_delta"].as_i64().unwrap_or(0)
+    );
+    if let Some(top) = notes["top"].as_array()
+        && !top.is_empty()
+    {
+        let _ = writeln!(out, "\n| 排名 | 标题 | 最新互动 | 窗口增量 |");
+        let _ = writeln!(out, "|---|---|---|---|");
+        for row in top {
+            let delta = row["delta"]["engagement"]
+                .as_i64()
+                .map_or_else(|| "-".to_owned(), |value| format!("{value:+}"));
+            let _ = writeln!(
+                out,
+                "| {} | {} | {} | {} |",
+                row["rank"].as_i64().unwrap_or(0),
+                md_cell(row["title"].as_str().unwrap_or("-")),
+                row["latest"]["engagement_total"].as_i64().unwrap_or(0),
+                delta
+            );
+        }
+    }
+    let ops = &data["ops"];
+    let _ = writeln!(out, "\n## 运维状态\n");
+    let risk = ops["risk_status"].as_i64().map_or_else(
+        || {
+            if ops["risk_active"].as_bool().unwrap_or(false) {
+                "暂停".to_owned()
+            } else {
+                "正常".to_owned()
+            }
+        },
+        |status| format!("暂停（HTTP {status}）"),
+    );
+    let _ = writeln!(
+        out,
+        "- 风控: {risk} · 限流减半: {}",
+        if ops["risk_rate_halved"].as_bool().unwrap_or(false) {
+            "是"
+        } else {
+            "否"
+        }
+    );
+    let _ = writeln!(
+        out,
+        "- 今日预算: 已用 {} / 剩余 {}",
+        ops["budget_used_today"].as_i64().unwrap_or(0),
+        ops["budget_remaining_today"].as_i64().unwrap_or(0)
+    );
+    let last_publish = if ops["last_publish"].is_null() {
+        "无".to_owned()
+    } else {
+        format!(
+            "#{} {} [{}] note_id={}",
+            ops["last_publish"]["id"].as_i64().unwrap_or(0),
+            ops["last_publish"]["title"].as_str().unwrap_or("-"),
+            ops["last_publish"]["status"].as_str().unwrap_or("-"),
+            ops["last_publish"]["note_id"].as_str().unwrap_or("-")
+        )
+    };
+    let _ = writeln!(
+        out,
+        "- 发布失败: {} · 最近发布: {last_publish}",
+        ops["publish_failed"].as_i64().unwrap_or(0)
+    );
+    if let Some(topics) = ops["topics"].as_object() {
+        let summary: Vec<String> = topics
+            .iter()
+            .map(|(status, count)| format!("{status} {}", count.as_u64().unwrap_or(0)))
+            .collect();
+        let _ = writeln!(out, "- 选题: {}", summary.join(" · "));
+    }
+    if let Some(upcoming) = ops["upcoming_topics"].as_array()
+        && !upcoming.is_empty()
+    {
+        let list: Vec<String> = upcoming
+            .iter()
+            .map(|topic| {
+                format!(
+                    "{} {} [{}]",
+                    topic["plan_date"].as_str().unwrap_or("-"),
+                    topic["keyword"].as_str().unwrap_or("-"),
+                    topic["status"].as_str().unwrap_or("-")
+                )
+            })
+            .collect();
+        let _ = writeln!(out, "- 待发选题: {}", list.join("、"));
+    }
+    let _ = writeln!(
+        out,
+        "- 对标账号: {}",
+        ops["benchmarks"].as_u64().unwrap_or(0)
+    );
+    let _ = writeln!(out, "\n## 账号与通知\n");
+    if let Some(account) = data["account"].as_object() {
+        let _ = writeln!(
+            out,
+            "- 账号: {} ({})",
+            account["nickname"].as_str().unwrap_or("-"),
+            account["user_id"].as_str().unwrap_or("-")
+        );
+    } else if let Some(reason) = data["account_skipped"].as_str() {
+        let _ = writeln!(out, "- 账号（跳过）: {reason}");
+    }
+    if data["notifications"].is_null() {
+        if let Some(reason) = data["notifications_skipped"].as_str() {
+            let _ = writeln!(out, "- 通知（跳过）: {reason}");
+        } else {
+            let _ = writeln!(out, "- 通知: -");
+        }
+    } else {
+        let _ = writeln!(
+            out,
+            "- 通知: {}",
+            serde_json::to_string(&data["notifications"]).unwrap_or_default()
+        );
+    }
+    out
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "运营总览聚合本地指标、运维状态与在线账号/通知"
+)]
+async fn cmd_overview(
+    days: i64,
+    offline: bool,
+    md_out: Option<&str>,
+) -> Result<(Value, Value), CtlError> {
     let db = Db::open_default().map_err(db_err)?;
     let now = now_ms();
     let window_days = days.max(1);
@@ -3678,36 +3833,42 @@ async fn cmd_overview(days: i64, offline: bool) -> Result<(Value, Value), CtlErr
         }
     }
     let count = rows.len();
-    Ok((
-        json!({
-            "generated_at": now,
-            "days": window_days,
-            "offline": offline,
-            "notes": {
-                "tracked_total": tracked_total,
-                "engagement_total_latest": total_latest,
-                "engagement_delta": total_delta,
-                "top": top,
-            },
-            "ops": {
-                "risk_active": risk.active(),
-                "risk_status": risk.status,
-                "risk_rate_halved": risk.rate_halved,
-                "budget_used_today": budget_used,
-                "budget_remaining_today": xhsctl_core::policy::DEFAULT_DAILY_BUDGET.saturating_sub(budget_used),
-                "publish_failed": failed_publishes,
-                "last_publish": last_publish,
-                "topics": topic_counts,
-                "upcoming_topics": upcoming_topics,
-                "benchmarks": benchmarks,
-            },
-            "account": account,
-            "account_skipped": account_skipped,
-            "notifications": notifications,
-            "notifications_skipped": notifications_skipped,
-        }),
-        json!({"count": count}),
-    ))
+    let mut data = json!({
+        "generated_at": now,
+        "days": window_days,
+        "offline": offline,
+        "notes": {
+            "tracked_total": tracked_total,
+            "engagement_total_latest": total_latest,
+            "engagement_delta": total_delta,
+            "top": top,
+        },
+        "ops": {
+            "risk_active": risk.active(),
+            "risk_status": risk.status,
+            "risk_rate_halved": risk.rate_halved,
+            "budget_used_today": budget_used,
+            "budget_remaining_today": xhsctl_core::policy::DEFAULT_DAILY_BUDGET.saturating_sub(budget_used),
+            "publish_failed": failed_publishes,
+            "last_publish": last_publish,
+            "topics": topic_counts,
+            "upcoming_topics": upcoming_topics,
+            "benchmarks": benchmarks,
+        },
+        "account": account,
+        "account_skipped": account_skipped,
+        "notifications": notifications,
+        "notifications_skipped": notifications_skipped,
+    });
+    if let Some(path) = md_out {
+        let markdown = render_overview_markdown(&data);
+        std::fs::write(path, markdown)
+            .map_err(|err| CtlError::new(ErrorKind::Failure, format!("写运营概览失败: {err}")))?;
+        if let Some(map) = data.as_object_mut() {
+            map.insert("md_out".to_owned(), json!(path));
+        }
+    }
+    Ok((data, json!({"count": count})))
 }
 
 fn cmd_db(action: &DbAction) -> Result<(Value, Value), CtlError> {

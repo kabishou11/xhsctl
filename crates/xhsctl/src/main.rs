@@ -271,7 +271,7 @@ pub(crate) fn api_err(err: &ApiError) -> CtlError {
     match err {
         ApiError::Auth(auth) => CtlError::new(auth_kind(auth), auth.to_string()),
         ApiError::RateLimited(_) => CtlError::new(ErrorKind::RateLimited, err.to_string()),
-        ApiError::RiskVerify(_) => CtlError::new(ErrorKind::RiskVerify, err.to_string()),
+        ApiError::RiskVerify { .. } => CtlError::new(ErrorKind::RiskVerify, err.to_string()),
         ApiError::WireHeader(_) => CtlError::new(ErrorKind::ProtocolDrift, err.to_string()),
         ApiError::MissingUserId => CtlError::new(ErrorKind::NotLoggedIn, err.to_string()),
         _ => CtlError::new(ErrorKind::Failure, err.to_string()),

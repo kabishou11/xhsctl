@@ -59,9 +59,20 @@ pub enum ApiError {
     /// `bootstrap` 的 `user/me` 没返回 `user_id`。
     #[error("bootstrap: user/me 未返回 user_id")]
     MissingUserId,
-    /// 触发风控验证（461 / 471）。
-    #[error("触发风控验证（HTTP {0}），请运行 xhsctl risk verify 交人工扫码")]
-    RiskVerify(u16),
+    /// 触发风控验证（461 / 471）：附带响应头 `verifyuuid`/`verifytype` 与响应体摘要。
+    #[error(
+        "触发风控验证（HTTP {status}）：verifyuuid={verify_uuid:?}，verifytype={verify_type:?}，响应={body}"
+    )]
+    RiskVerify {
+        /// HTTP 状态码（461 / 471）。
+        status: u16,
+        /// `verifyuuid` 响应头（人工验证时使用）。
+        verify_uuid: Option<String>,
+        /// `verifytype` 响应头。
+        verify_type: Option<String>,
+        /// 响应体前 160 字符摘要。
+        body: String,
+    },
     /// 业务失败（响应 `success` 为假等）。
     #[error("{0}")]
     Api(String),
@@ -522,13 +533,15 @@ impl PcApi {
             let status = response.status;
             match classify_status(status) {
                 StatusClass::Ok => return Ok(response),
-                StatusClass::RiskVerify => return Err(ApiError::RiskVerify(status)),
+                StatusClass::RiskVerify => return Err(risk_verify_error(status, &response)),
                 _ => match next_action(&self.retry_policy, status, retries_done, random_unit()) {
                     FailureAction::Retry { delay_ms, .. } => {
                         retries_done += 1;
                         tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
                     }
-                    FailureAction::HaltRiskVerify => return Err(ApiError::RiskVerify(status)),
+                    FailureAction::HaltRiskVerify => {
+                        return Err(risk_verify_error(status, &response));
+                    }
                     // 非 2xx 且不重试：交给调用方解析 JSON（上游 curl 不按状态码抛错）
                     FailureAction::Fail => return Ok(response),
                 },
@@ -2065,6 +2078,21 @@ pub async fn fetch_note_video_url(note_id: &str) -> Result<String, ApiError> {
 
 fn random_unit() -> f64 {
     f64::from(random_u32()) / 4_294_967_296.0
+}
+
+/// 把 461 / 471 响应转成带诊断信息的 [`ApiError::RiskVerify`]。
+fn risk_verify_error(status: u16, response: &WireResponse) -> ApiError {
+    let header = |name: &str| response.header(name).map(ToOwned::to_owned);
+    let body: String = String::from_utf8_lossy(&response.body)
+        .chars()
+        .take(160)
+        .collect();
+    ApiError::RiskVerify {
+        status,
+        verify_uuid: header("verifyuuid"),
+        verify_type: header("verifytype"),
+        body,
+    }
 }
 
 fn parse_result(response: &WireResponse) -> Result<ApiResult, ApiError> {

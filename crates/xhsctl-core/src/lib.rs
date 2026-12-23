@@ -19,6 +19,7 @@ pub mod model;
 pub mod params;
 pub mod policy;
 pub mod profile;
+pub mod publish_check;
 pub mod session;
 pub mod sign;
 pub mod store;

@@ -775,3 +775,118 @@ fn new_read_commands_require_login_and_validate_usage() {
             .contains("只能选一个")
     );
 }
+
+#[test]
+fn asset_library_add_list_remove() {
+    let home = temp_home();
+    let png = temp_png(&home);
+    let (code, json, _) = run(
+        &[
+            "--format",
+            "json",
+            "asset",
+            "add",
+            &png,
+            "--tags",
+            "封面,测试",
+        ],
+        &home,
+    );
+    assert_eq!(code, 0);
+    let item = &json["data"]["items"][0];
+    assert_eq!(item["kind"], "image");
+    assert_eq!(item["width"], 100);
+    assert_eq!(item["height"], 50);
+    let id = item["id"].as_i64().expect("id");
+
+    let (code, json, _) = run(&["--format", "json", "asset", "list"], &home);
+    assert_eq!(code, 0);
+    let items = json["data"]["items"].as_array().expect("items");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["tags"], "封面,测试");
+
+    let (code, _, _) = run(
+        &["--format", "json", "asset", "remove", &id.to_string()],
+        &home,
+    );
+    assert_eq!(code, 0);
+    let (code, _, _) = run(
+        &["--format", "json", "asset", "remove", &id.to_string()],
+        &home,
+    );
+    assert_eq!(code, 5);
+
+    let bad = format!("{home}/bad.bin");
+    std::fs::write(&bad, b"not media").expect("写入垃圾文件");
+    let (code, _, _) = run(&["--format", "json", "asset", "add", &bad], &home);
+    assert_eq!(code, 1);
+}
+
+#[test]
+fn creator_publish_checklist_reports_and_blocks_yes() {
+    let home = temp_home();
+    let png = temp_png(&home);
+    let long_title = "这是一个超过二十个字符限制的非常非常长的标题用来测试检查清单";
+    let (code, json, _) = run(
+        &[
+            "--format", "json", "creator", "publish", "--title", long_title, "--images", &png,
+        ],
+        &home,
+    );
+    assert_eq!(code, 0, "预览仍然成功并展示检查结果");
+    assert_eq!(json["data"]["dry_run"], true);
+    assert_eq!(json["data"]["checklist_ok"], false);
+    let checks = json["data"]["checks"].as_array().expect("checks");
+    let title_check = checks
+        .iter()
+        .find(|check| check["name"] == "title")
+        .expect("title check");
+    assert_eq!(title_check["ok"], false);
+
+    // 检查未通过时 --yes 被拦截（不发送请求）
+    let (code, json, _) = run(
+        &[
+            "--format", "json", "creator", "publish", "--title", long_title, "--images", &png,
+            "--yes",
+        ],
+        &home,
+    );
+    assert_eq!(code, 8, "发布前检查未通过 → write-blocked");
+    assert_eq!(json["error"]["kind"], "write-blocked");
+    assert!(
+        json["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("发布前检查未通过")
+    );
+
+    // 合法标题的预览 checklist_ok 为 true
+    let (code, json, _) = run(
+        &[
+            "--format",
+            "json",
+            "creator",
+            "publish",
+            "--title",
+            "合规标题",
+            "--images",
+            &png,
+        ],
+        &home,
+    );
+    assert_eq!(code, 0);
+    assert_eq!(json["data"]["checklist_ok"], true);
+}
+
+#[test]
+fn creator_history_empty_and_login_cookie_validation() {
+    let home = temp_home();
+    let (code, json, _) = run(&["--format", "json", "creator", "history"], &home);
+    assert_eq!(code, 0);
+    assert_eq!(json["data"]["items"], serde_json::json!([]));
+
+    // 不完整的 Cookie 被本地校验拦截（不发请求）
+    let (code, json, _) = run(&["--format", "json", "login", "--cookie", "a1=only"], &home);
+    assert_eq!(code, 3);
+    assert_eq!(json["error"]["kind"], "not-logged-in");
+}

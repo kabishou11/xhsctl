@@ -521,6 +521,8 @@ pub struct CreatorApi {
     pub retry_policy: RetryPolicy,
     /// 日预算持久化（`None` 表示不落盘）。
     pub budget_store: Option<BudgetStore>,
+    /// 最近一次 `post_note` 过程中已成功上传的媒体结果（提交失败时供本地发布历史重试）。
+    pub last_upload_results: Vec<UploadMediaResult>,
 }
 
 impl CreatorApi {
@@ -539,6 +541,7 @@ impl CreatorApi {
             rate_limiter: RateLimiter::new(RateLimitConfig::default()),
             retry_policy: RetryPolicy::default(),
             budget_store: None,
+            last_upload_results: Vec::new(),
         })
     }
 
@@ -975,7 +978,7 @@ pub struct UploadMediaResult {
     pub height: u32,
     /// 字节数。
     pub file_size: usize,
-    /// MIME（图片固定 `image/png`）。
+    /// MIME（按文件头识别，如 `image/png` / `image/jpeg` / `image/webp`）。
     pub mime_type: String,
     /// 视频 ID（`X-Ros-Video-Id`，仅视频）。
     pub video_id: Option<String>,
@@ -1273,6 +1276,10 @@ pub fn build_post_note_video_data(
 
 /// 从图片字节解析宽高（PNG / JPEG / GIF / WEBP）。
 #[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "PNG/GIF/WEBP/JPEG/BMP/TIFF 文件头解析集中在一处"
+)]
 pub fn image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     if bytes.len() >= 24 && bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
         let width = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
@@ -1339,7 +1346,85 @@ pub fn image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
             index += 2 + length;
         }
     }
+    // BMP：`BM` + 文件头，宽高在 DIB 头偏移 18/22（有符号小端，高度可为负）。
+    if bytes.len() >= 26 && bytes.starts_with(b"BM") {
+        let width = i32::from_le_bytes(bytes[18..22].try_into().ok()?);
+        let height = i32::from_le_bytes(bytes[22..26].try_into().ok()?);
+        let width = u32::try_from(width).ok()?;
+        let height = height.unsigned_abs();
+        if width > 0 && height > 0 {
+            return Some((width, height));
+        }
+    }
+    // TIFF：`II*\0`（小端）或 `MM\0*`（大端），读 IFD 的 ImageWidth(256) / ImageLength(257)。
+    if bytes.len() >= 8 && (&bytes[0..4] == b"II*\0" || &bytes[0..4] == b"MM\0*") {
+        let little = &bytes[0..4] == b"II*\0";
+        let read_u16 = |offset: usize| -> Option<u16> {
+            let slice: [u8; 2] = bytes.get(offset..offset + 2)?.try_into().ok()?;
+            Some(if little {
+                u16::from_le_bytes(slice)
+            } else {
+                u16::from_be_bytes(slice)
+            })
+        };
+        let read_u32 = |offset: usize| -> Option<u32> {
+            let slice: [u8; 4] = bytes.get(offset..offset + 4)?.try_into().ok()?;
+            Some(if little {
+                u32::from_le_bytes(slice)
+            } else {
+                u32::from_be_bytes(slice)
+            })
+        };
+        let ifd = usize::try_from(read_u32(4)?).ok()?;
+        let count = usize::from(read_u16(ifd)?);
+        let mut width = None;
+        let mut height = None;
+        for index in 0..count {
+            let entry = ifd.checked_add(2 + index * 12)?;
+            let tag = read_u16(entry)?;
+            if tag != 256 && tag != 257 {
+                continue;
+            }
+            let kind = read_u16(entry + 2)?;
+            let value = match kind {
+                3 => u32::from(read_u16(entry + 8)?),
+                4 => read_u32(entry + 8)?,
+                _ => continue,
+            };
+            if tag == 256 {
+                width = Some(value);
+            } else {
+                height = Some(value);
+            }
+        }
+        if let (Some(width), Some(height)) = (width, height)
+            && width > 0
+            && height > 0
+        {
+            return Some((width, height));
+        }
+    }
     None
+}
+
+/// 按文件头识别图片 MIME（上传请求头与发布预览用；未知类型返回 `application/octet-stream`）。
+#[must_use]
+pub fn image_mime_type(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        "image/png"
+    } else if bytes.starts_with(&[0xFF, 0xD8]) {
+        "image/jpeg"
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        "image/gif"
+    } else if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+        "image/webp"
+    } else if bytes.starts_with(b"BM") {
+        "image/bmp"
+    } else if bytes.len() >= 4 && (&bytes[0..4] == b"II*\0" || &bytes[0..4] == b"MM\0*") {
+        "image/tiff"
+    } else {
+        "application/octet-stream"
+    }
 }
 
 fn json_text(value: &Value) -> String {
@@ -1549,7 +1634,7 @@ impl CreatorApi {
             } else {
                 height
             };
-            (width, height, "image/png".to_owned())
+            (width, height, image_mime_type(bytes).to_owned())
         };
         let file_size = bytes.len();
 
@@ -1615,14 +1700,16 @@ impl CreatorApi {
                 "upload response missing X-Ros-Video-Id".to_owned(),
             ));
         }
-        Ok(UploadMediaResult {
+        let result = UploadMediaResult {
             file_id,
             width,
             height,
             file_size,
             mime_type,
             video_id,
-        })
+        };
+        self.last_upload_results.push(result.clone());
+        Ok(result)
     }
 
     /// §4.7 `query_transcode`：GET `{edith}/web_api/sns/capa/postgw/query_transcode`。
@@ -1707,6 +1794,7 @@ impl CreatorApi {
     /// # Errors
     /// 上传、话题/地点查询、视频解码或响应解析失败。
     pub async fn post_note(&mut self, input: &PostNoteInput) -> Result<ApiResult, ApiError> {
+        self.last_upload_results.clear();
         let is_video = input.media_type.eq_ignore_ascii_case("video") || input.video.is_some();
         if !is_video && input.images.is_empty() {
             return Err(ApiError::Api(
@@ -2056,6 +2144,42 @@ mod tests {
             .expect("x-s-common");
         assert_ne!(x3, "");
         assert_eq!(api.profile.a1(), "abc");
+    }
+
+    #[test]
+    fn image_format_parsing_includes_bmp_and_tiff() {
+        // BMP 2x3
+        let mut bmp = vec![0u8; 26];
+        bmp[0] = b'B';
+        bmp[1] = b'M';
+        bmp[18..22].copy_from_slice(&2i32.to_le_bytes());
+        bmp[22..26].copy_from_slice(&3i32.to_le_bytes());
+        assert_eq!(image_dimensions(&bmp), Some((2, 3)));
+        assert_eq!(image_mime_type(&bmp), "image/bmp");
+
+        // TIFF 小端：II*\0 + IFD 偏移 8，宽 SHORT 640、高 LONG 480
+        let mut tiff = vec![b'I', b'I', 42, 0, 8, 0, 0, 0];
+        tiff.extend_from_slice(&2u16.to_le_bytes());
+        tiff.extend_from_slice(&256u16.to_le_bytes());
+        tiff.extend_from_slice(&3u16.to_le_bytes());
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        tiff.extend_from_slice(&640u16.to_le_bytes());
+        tiff.extend_from_slice(&0u16.to_le_bytes());
+        tiff.extend_from_slice(&257u16.to_le_bytes());
+        tiff.extend_from_slice(&4u16.to_le_bytes());
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        tiff.extend_from_slice(&480u32.to_le_bytes());
+        assert_eq!(image_dimensions(&tiff), Some((640, 480)));
+        assert_eq!(image_mime_type(&tiff), "image/tiff");
+
+        assert_eq!(image_dimensions(&[0x89, b'P', b'N', b'G']), None);
+        assert_eq!(
+            image_mime_type(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]),
+            "image/png"
+        );
+        assert_eq!(image_mime_type(&[0xFF, 0xD8, 0xFF]), "image/jpeg");
+        assert_eq!(image_mime_type(b"GIF89a"), "image/gif");
+        assert_eq!(image_mime_type(b"not-an-image"), "application/octet-stream");
     }
 }
 

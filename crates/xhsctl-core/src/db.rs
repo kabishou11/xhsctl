@@ -5,7 +5,9 @@
 //! - `note_metrics`：互动数据时间序列（点赞 / 收藏 / 评论 / 分享）；
 //! - `audit_log`：写操作与关键动作的审计记录；
 //! - `topics`：选题库 / 内容日历；
-//! - `benchmarks`：对标账号清单。
+//! - `benchmarks`：对标账号清单；
+//! - `assets`：素材库（图片 / 视频路径、尺寸、体积、封面缓存）；
+//! - `publish_history`：发布历史（含上传产物，供失败重试与去重检查）。
 
 use std::path::{Path, PathBuf};
 
@@ -106,6 +108,89 @@ pub struct Benchmark {
     pub updated_at: i64,
 }
 
+/// 发布历史条目（`publish_history` 表）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublishRecord {
+    /// 自增 ID。
+    pub id: i64,
+    /// 创建时间（毫秒）。
+    pub created_at: i64,
+    /// 更新时间（毫秒）。
+    pub updated_at: i64,
+    /// 标题。
+    pub title: String,
+    /// 正文。
+    pub desc: String,
+    /// 话题 JSON 数组。
+    pub topics: String,
+    /// 媒体类型：`image` / `video`。
+    pub media_kind: String,
+    /// 媒体数量。
+    pub media_count: i64,
+    /// 媒体路径 JSON 数组。
+    pub media_paths: String,
+    /// 状态：`attempt` / `success` / `failed`。
+    pub status: String,
+    /// 服务端返回的笔记 ID（若有）。
+    pub note_id: String,
+    /// 失败原因（若有）。
+    pub error: String,
+    /// 已上传媒体的 file_ids / video_id（JSON 数组，提交失败时可复用）。
+    pub uploads: String,
+}
+
+/// 新增发布历史的输入。
+#[derive(Debug, Clone, Copy)]
+pub struct NewPublish<'a> {
+    /// 标题。
+    pub title: &'a str,
+    /// 正文。
+    pub desc: &'a str,
+    /// 话题 JSON 数组。
+    pub topics: &'a str,
+    /// 媒体类型。
+    pub media_kind: &'a str,
+    /// 媒体数量。
+    pub media_count: i64,
+    /// 媒体路径 JSON 数组。
+    pub media_paths: &'a str,
+    /// 状态。
+    pub status: &'a str,
+    /// 笔记 ID。
+    pub note_id: &'a str,
+    /// 失败原因。
+    pub error: &'a str,
+    /// 已上传媒体 JSON 数组。
+    pub uploads: &'a str,
+    /// 时间（毫秒）。
+    pub ts: i64,
+}
+
+/// 素材库条目（`assets` 表）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asset {
+    /// 自增 ID。
+    pub id: i64,
+    /// 文件路径（唯一）。
+    pub path: String,
+    /// 类型：`image` / `video`。
+    pub kind: String,
+    /// 宽（视频取元数据宽，未知为 0）。
+    pub width: i64,
+    /// 高。
+    pub height: i64,
+    /// 字节数。
+    pub bytes: i64,
+    /// 标签（逗号分隔）。
+    pub tags: String,
+    /// 视频封面缓存路径（图片为空）。
+    pub cover_path: String,
+    /// 登记时间（毫秒）。
+    pub created_at: i64,
+    /// 最近使用时间（毫秒，0 表示未使用）。
+    pub last_used_at: i64,
+}
+
 /// 指标库。
 pub struct Db {
     conn: Connection,
@@ -143,6 +228,7 @@ impl Db {
         Ok(Self { conn })
     }
 
+    #[expect(clippy::too_many_lines, reason = "建表与迁移语句集中在一处")]
     fn init(conn: &Connection) -> Result<(), String> {
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS notes (
@@ -190,6 +276,33 @@ impl Db {
                 tags TEXT NOT NULL DEFAULT '',
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS assets (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                path TEXT NOT NULL UNIQUE,
+                kind TEXT NOT NULL DEFAULT 'image',
+                width INTEGER NOT NULL DEFAULT 0,
+                height INTEGER NOT NULL DEFAULT 0,
+                bytes INTEGER NOT NULL DEFAULT 0,
+                tags TEXT NOT NULL DEFAULT '',
+                cover_path TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL,
+                last_used_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS publish_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                desc TEXT NOT NULL DEFAULT '',
+                topics TEXT NOT NULL DEFAULT '[]',
+                media_kind TEXT NOT NULL DEFAULT 'image',
+                media_count INTEGER NOT NULL DEFAULT 0,
+                media_paths TEXT NOT NULL DEFAULT '[]',
+                status TEXT NOT NULL DEFAULT 'attempt',
+                note_id TEXT NOT NULL DEFAULT '',
+                error TEXT NOT NULL DEFAULT '',
+                uploads TEXT NOT NULL DEFAULT '[]'
             );",
         )
         .map_err(|err| format!("初始化数据库失败: {err}"))?;
@@ -760,6 +873,292 @@ impl Db {
             .map_err(|err| format!("删除 benchmarks 失败: {err}"))?;
         Ok(changed > 0)
     }
+
+    /// 新增一条发布历史，返回自增 ID。
+    ///
+    /// # Errors
+    /// SQL 失败。
+    pub fn insert_publish(&self, new: &NewPublish<'_>) -> Result<i64, String> {
+        self.conn
+            .execute(
+                "INSERT INTO publish_history
+                   (created_at, updated_at, title, desc, topics, media_kind, media_count,
+                    media_paths, status, note_id, error, uploads)
+                 VALUES (?1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    new.ts,
+                    new.title,
+                    new.desc,
+                    new.topics,
+                    new.media_kind,
+                    new.media_count,
+                    new.media_paths,
+                    new.status,
+                    new.note_id,
+                    new.error,
+                    new.uploads
+                ],
+            )
+            .map_err(|err| format!("写入 publish_history 失败: {err}"))?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// 更新发布历史的状态 / 笔记 ID / 失败原因 / 上传产物。
+    ///
+    /// # Errors
+    /// SQL 失败。
+    pub fn update_publish(
+        &self,
+        id: i64,
+        status: &str,
+        note_id: &str,
+        error: &str,
+        uploads: &str,
+        ts: i64,
+    ) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE publish_history SET
+                   status = ?2,
+                   note_id = CASE WHEN ?3 <> '' THEN ?3 ELSE note_id END,
+                   error = ?4,
+                   uploads = CASE WHEN ?5 <> '' THEN ?5 ELSE uploads END,
+                   updated_at = ?6
+                 WHERE id = ?1",
+                params![id, status, note_id, error, uploads, ts],
+            )
+            .map_err(|err| format!("更新 publish_history 失败: {err}"))?;
+        Ok(())
+    }
+
+    /// 列出发布历史（最新在前）。
+    ///
+    /// # Errors
+    /// SQL 失败。
+    pub fn list_publish(&self, limit: usize) -> Result<Vec<PublishRecord>, String> {
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT id, created_at, updated_at, title, desc, topics, media_kind,
+                        media_count, media_paths, status, note_id, error, uploads
+                 FROM publish_history ORDER BY id DESC LIMIT ?1",
+            )
+            .map_err(|err| format!("查询 publish_history 失败: {err}"))?;
+        let rows = statement
+            .query_map(params![i64::try_from(limit).unwrap_or(i64::MAX)], |row| {
+                Ok(PublishRecord {
+                    id: row.get(0)?,
+                    created_at: row.get(1)?,
+                    updated_at: row.get(2)?,
+                    title: row.get(3)?,
+                    desc: row.get(4)?,
+                    topics: row.get(5)?,
+                    media_kind: row.get(6)?,
+                    media_count: row.get(7)?,
+                    media_paths: row.get(8)?,
+                    status: row.get(9)?,
+                    note_id: row.get(10)?,
+                    error: row.get(11)?,
+                    uploads: row.get(12)?,
+                })
+            })
+            .map_err(|err| format!("查询 publish_history 失败: {err}"))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|err| format!("读取 publish_history 失败: {err}"))
+    }
+
+    /// 按标题查最近一条未失败的发布记录（发布前重复检查用）。
+    ///
+    /// # Errors
+    /// SQL 失败。
+    pub fn find_publish_by_title(&self, title: &str) -> Result<Option<PublishRecord>, String> {
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT id, created_at, updated_at, title, desc, topics, media_kind,
+                        media_count, media_paths, status, note_id, error, uploads
+                 FROM publish_history
+                 WHERE title = ?1 AND status IN ('attempt', 'success')
+                 ORDER BY id DESC LIMIT 1",
+            )
+            .map_err(|err| format!("查询 publish_history 失败: {err}"))?;
+        let mut rows = statement
+            .query_map(params![title], |row| {
+                Ok(PublishRecord {
+                    id: row.get(0)?,
+                    created_at: row.get(1)?,
+                    updated_at: row.get(2)?,
+                    title: row.get(3)?,
+                    desc: row.get(4)?,
+                    topics: row.get(5)?,
+                    media_kind: row.get(6)?,
+                    media_count: row.get(7)?,
+                    media_paths: row.get(8)?,
+                    status: row.get(9)?,
+                    note_id: row.get(10)?,
+                    error: row.get(11)?,
+                    uploads: row.get(12)?,
+                })
+            })
+            .map_err(|err| format!("查询 publish_history 失败: {err}"))?;
+        match rows.next() {
+            Some(row) => row
+                .map(Some)
+                .map_err(|err| format!("读取 publish_history 失败: {err}")),
+            None => Ok(None),
+        }
+    }
+
+    /// 登记 / 更新素材（按路径覆盖元数据，标签为空时保留原值），返回素材 ID。
+    ///
+    /// # Errors
+    /// SQL 失败。
+    #[allow(clippy::too_many_arguments, reason = "素材字段与表列一一对应")]
+    pub fn upsert_asset(
+        &self,
+        path: &str,
+        kind: &str,
+        width: i64,
+        height: i64,
+        bytes: i64,
+        tags: &str,
+        cover_path: &str,
+        ts: i64,
+    ) -> Result<i64, String> {
+        self.conn
+            .execute(
+                "INSERT INTO assets (path, kind, width, height, bytes, tags, cover_path, created_at, last_used_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0)
+                 ON CONFLICT(path) DO UPDATE SET
+                   kind = excluded.kind,
+                   width = excluded.width,
+                   height = excluded.height,
+                   bytes = excluded.bytes,
+                   tags = CASE WHEN excluded.tags <> '' THEN excluded.tags ELSE assets.tags END,
+                   cover_path = CASE WHEN excluded.cover_path <> '' THEN excluded.cover_path ELSE assets.cover_path END",
+                params![path, kind, width, height, bytes, tags, cover_path, ts],
+            )
+            .map_err(|err| format!("写入 assets 失败: {err}"))?;
+        self.conn
+            .query_row(
+                "SELECT id FROM assets WHERE path = ?1",
+                params![path],
+                |row| row.get(0),
+            )
+            .map_err(|err| format!("查询 assets 失败: {err}"))
+    }
+
+    /// 查询素材（可按类型 / 标签过滤，按最近使用时间倒序）。
+    ///
+    /// # Errors
+    /// SQL 失败。
+    pub fn list_assets(
+        &self,
+        kind: Option<&str>,
+        tag: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<Asset>, String> {
+        use rusqlite::types::Value as SqlValue;
+        let mut sql = String::from(
+            "SELECT id, path, kind, width, height, bytes, tags, cover_path, created_at, last_used_at
+             FROM assets WHERE 1=1",
+        );
+        let mut values: Vec<SqlValue> = Vec::new();
+        if let Some(kind) = kind {
+            sql.push_str(" AND kind = ?");
+            values.push(SqlValue::Text(kind.to_owned()));
+        }
+        if let Some(tag) = tag {
+            sql.push_str(" AND tags LIKE ?");
+            values.push(SqlValue::Text(format!("%{tag}%")));
+        }
+        sql.push_str(" ORDER BY last_used_at DESC, id DESC LIMIT ?");
+        values.push(SqlValue::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
+        let mut statement = self
+            .conn
+            .prepare(&sql)
+            .map_err(|err| format!("查询 assets 失败: {err}"))?;
+        let rows = statement
+            .query_map(rusqlite::params_from_iter(values), |row| {
+                Ok(Asset {
+                    id: row.get(0)?,
+                    path: row.get(1)?,
+                    kind: row.get(2)?,
+                    width: row.get(3)?,
+                    height: row.get(4)?,
+                    bytes: row.get(5)?,
+                    tags: row.get(6)?,
+                    cover_path: row.get(7)?,
+                    created_at: row.get(8)?,
+                    last_used_at: row.get(9)?,
+                })
+            })
+            .map_err(|err| format!("查询 assets 失败: {err}"))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|err| format!("读取 assets 失败: {err}"))
+    }
+
+    /// 按 ID 读取素材。
+    ///
+    /// # Errors
+    /// SQL 失败。
+    pub fn get_asset(&self, id: i64) -> Result<Option<Asset>, String> {
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT id, path, kind, width, height, bytes, tags, cover_path, created_at, last_used_at
+                 FROM assets WHERE id = ?1",
+            )
+            .map_err(|err| format!("查询 assets 失败: {err}"))?;
+        let mut rows = statement
+            .query_map(params![id], |row| {
+                Ok(Asset {
+                    id: row.get(0)?,
+                    path: row.get(1)?,
+                    kind: row.get(2)?,
+                    width: row.get(3)?,
+                    height: row.get(4)?,
+                    bytes: row.get(5)?,
+                    tags: row.get(6)?,
+                    cover_path: row.get(7)?,
+                    created_at: row.get(8)?,
+                    last_used_at: row.get(9)?,
+                })
+            })
+            .map_err(|err| format!("查询 assets 失败: {err}"))?;
+        match rows.next() {
+            Some(row) => row
+                .map(Some)
+                .map_err(|err| format!("读取 assets 失败: {err}")),
+            None => Ok(None),
+        }
+    }
+
+    /// 标记素材最近使用时间。
+    ///
+    /// # Errors
+    /// SQL 失败。
+    pub fn mark_asset_used(&self, id: i64, ts: i64) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE assets SET last_used_at = ?2 WHERE id = ?1",
+                params![id, ts],
+            )
+            .map_err(|err| format!("更新 assets 失败: {err}"))?;
+        Ok(())
+    }
+
+    /// 删除素材，返回是否命中。
+    ///
+    /// # Errors
+    /// SQL 失败。
+    pub fn delete_asset(&self, id: i64) -> Result<bool, String> {
+        let changed = self
+            .conn
+            .execute("DELETE FROM assets WHERE id = ?1", params![id])
+            .map_err(|err| format!("删除 assets 失败: {err}"))?;
+        Ok(changed > 0)
+    }
 }
 
 #[cfg(test)]
@@ -991,5 +1390,90 @@ mod tests {
         assert_eq!(by_tag.len(), 1);
         assert!(db.delete_benchmark("u2").expect("delete"));
         assert!(!db.delete_benchmark("u2").expect("miss"));
+    }
+
+    #[test]
+    fn assets_upsert_list_and_use() {
+        let db = Db::open_in_memory().expect("内存库");
+        let id = db
+            .upsert_asset("/tmp/a.png", "image", 100, 50, 1000, "封面,美妆", "", 10)
+            .expect("upsert");
+        let same = db
+            .upsert_asset("/tmp/a.png", "image", 100, 50, 1000, "", "", 20)
+            .expect("upsert2");
+        assert_eq!(id, same, "同路径返回同 ID");
+        db.upsert_asset(
+            "/tmp/b.mp4",
+            "video",
+            720,
+            1280,
+            5000,
+            "视频",
+            "/tmp/b.jpg",
+            30,
+        )
+        .expect("video");
+        let all = db.list_assets(None, None, 10).expect("list");
+        assert_eq!(all.len(), 2);
+        let image = all.iter().find(|a| a.id == id).expect("image");
+        assert_eq!(image.tags, "封面,美妆", "空标签保留原值");
+        let by_kind = db.list_assets(Some("video"), None, 10).expect("kind");
+        assert_eq!(by_kind.len(), 1);
+        assert_eq!(by_kind[0].cover_path, "/tmp/b.jpg");
+        let by_tag = db.list_assets(None, Some("美妆"), 10).expect("tag");
+        assert_eq!(by_tag.len(), 1);
+        db.mark_asset_used(id, 99).expect("used");
+        let used = db.get_asset(id).expect("get").expect("some");
+        assert_eq!(used.last_used_at, 99);
+        assert!(db.delete_asset(id).expect("delete"));
+        assert!(db.get_asset(id).expect("get").is_none());
+    }
+
+    #[test]
+    fn publish_history_roundtrip_and_duplicate_lookup() {
+        let db = Db::open_in_memory().expect("内存库");
+        let id = db
+            .insert_publish(&NewPublish {
+                title: "标题",
+                desc: "正文",
+                topics: r#"["话题"]"#,
+                media_kind: "image",
+                media_count: 1,
+                media_paths: r#"["/tmp/a.png"]"#,
+                status: "attempt",
+                note_id: "",
+                error: "",
+                uploads: "[]",
+                ts: 100,
+            })
+            .expect("insert");
+        let found = db
+            .find_publish_by_title("标题")
+            .expect("find")
+            .expect("some");
+        assert_eq!(found.id, id);
+        assert_eq!(found.status, "attempt");
+
+        db.update_publish(id, "failed", "", "risk", r#"[{"file_id":"f1"}]"#, 200)
+            .expect("update failed");
+        assert!(
+            db.find_publish_by_title("标题").expect("find").is_none(),
+            "失败记录不阻止重试"
+        );
+        db.update_publish(id, "success", "note-1", "", "", 300)
+            .expect("update success");
+        let found = db
+            .find_publish_by_title("标题")
+            .expect("find")
+            .expect("some");
+        assert_eq!(found.status, "success");
+        assert_eq!(found.note_id, "note-1");
+        assert_eq!(
+            found.uploads, r#"[{"file_id":"f1"}]"#,
+            "空 uploads 保留原值"
+        );
+        let all = db.list_publish(10).expect("list");
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].updated_at, 300);
     }
 }

@@ -16,11 +16,11 @@ use serde_json::{Value, json};
 use xhsctl_core::analytics::{assign_ranks, note_report};
 use xhsctl_core::api::{
     ApiError, ApiResult, AuthError, CreatorApi, CreatorLoginClient, CreatorLoginError,
-    CreatorProfile, LiveApi, MAX_ITEMS_LIMIT, PcApi, PcAuth, PcAuthInput, PcLoginClient, PgyClient,
-    PostNoteInput, QfClient, SearchNoteParams, TrendingQueriesParams, no_water_img_url,
-    parse_note_url,
+    CreatorProfile, CreatorUserInfo, LiveApi, MAX_ITEMS_LIMIT, PcApi, PcAuth, PcAuthInput,
+    PcLoginClient, PgyClient, PostNoteInput, QfClient, SearchNoteParams, TrendingQueriesParams,
+    no_water_img_url, parse_note_url,
 };
-use xhsctl_core::db::{Db, MetricPoint, TrackedNote};
+use xhsctl_core::db::{Db, MetricPoint, NewPublish, TrackedNote};
 use xhsctl_core::download::{DownloadLimits, download_media_to_dir_with};
 use xhsctl_core::error::{CtlError, ErrorKind};
 use xhsctl_core::http::HostCookieStore;
@@ -29,6 +29,7 @@ use xhsctl_core::model::{
     analyze_notes, dedupe_note_items, extract_note_summary, extract_xhscdn_urls, note_item_id,
     note_item_title, note_item_user, note_item_xsec_token, sanitize_segment,
 };
+use xhsctl_core::publish_check::{ImageInfo, PublishCheckInput, VideoInfo, check_publish};
 use xhsctl_core::session::now_ms;
 use xhsctl_core::store::{
     BudgetStore, CreatorSessionStore, RiskState, RiskStore, SavedCreatorSession, SavedSession,
@@ -79,8 +80,18 @@ enum SkillAction {
 /// 创作者平台（Creator）子命令。
 #[derive(Subcommand)]
 enum CreatorAction {
-    /// 扫码登录创作者平台并保存会话
-    Login,
+    /// 登录创作者平台并保存会话（默认扫码；--phone 手机号验证码）
+    Login {
+        /// 手机号（未给 --code 时发送验证码并从 stdin 读取）
+        #[arg(long)]
+        phone: Option<String>,
+        /// 短信验证码（给出后不再重复发送）
+        #[arg(long)]
+        code: Option<String>,
+        /// 手机区号
+        #[arg(long, default_value = "86")]
+        zone: String,
+    },
     /// 查看 Creator 会话状态
     Status,
     /// 清除 Creator 会话
@@ -115,6 +126,9 @@ enum CreatorAction {
         /// 图片路径（逗号分隔，可重复 --images）
         #[arg(long, value_delimiter = ',')]
         images: Vec<String>,
+        /// 从素材库按 ID 复用图片（逗号分隔）
+        #[arg(long, value_delimiter = ',')]
+        asset_ids: Vec<i64>,
         /// 视频路径（视频发布；与 --images 二选一）
         #[arg(long)]
         video: Option<String>,
@@ -133,6 +147,43 @@ enum CreatorAction {
         /// 确认执行写操作（一次性）
         #[arg(long)]
         yes: bool,
+    },
+    /// 本地发布历史（publish_history）
+    History {
+        /// 最多返回条数（默认 20，上限 500）
+        #[arg(long)]
+        limit: Option<usize>,
+    },
+}
+
+/// 素材库子命令（本地 SQLite assets 表）。
+#[derive(Subcommand)]
+enum AssetAction {
+    /// 登记图片 / 视频到素材库（视频自动抽取首帧封面缓存）
+    Add {
+        /// 文件路径（可多个）
+        #[arg(required = true)]
+        paths: Vec<String>,
+        /// 标签（逗号分隔）
+        #[arg(long, default_value = "")]
+        tags: String,
+    },
+    /// 列出素材
+    List {
+        /// 过滤类型：image / video
+        #[arg(long)]
+        kind: Option<String>,
+        /// 按标签子串过滤
+        #[arg(long)]
+        tag: Option<String>,
+        /// 最多返回条数（默认 50，上限 500）
+        #[arg(long)]
+        limit: Option<usize>,
+    },
+    /// 移除素材登记（不删除磁盘文件）
+    Remove {
+        /// 素材 ID
+        id: i64,
     },
 }
 
@@ -523,8 +574,21 @@ enum DbAction {
 
 #[derive(Subcommand)]
 enum Command {
-    /// 扫描二维码登录并保存会话
-    Login,
+    /// 登录并保存会话（默认扫码；--phone 手机号；--cookie 从文件/字符串导入）
+    Login {
+        /// 手机号（配合验证码登录；未给 --code 时发送验证码并从 stdin 读取）
+        #[arg(long)]
+        phone: Option<String>,
+        /// 短信验证码（给出后不再重复发送）
+        #[arg(long)]
+        code: Option<String>,
+        /// 手机区号
+        #[arg(long, default_value = "86")]
+        zone: String,
+        /// Cookie 导入（文件路径或 "a1=...; web_session=..." 字符串）
+        #[arg(long)]
+        cookie: Option<String>,
+    },
     /// 清除本地会话
     Logout,
     /// 查看登录状态
@@ -722,10 +786,15 @@ enum Command {
         #[command(subcommand)]
         action: ImAction,
     },
-    /// 创作者平台（Creator）：登录、作品、话题、图文发布
+    /// 创作者平台（Creator）：登录、作品、话题、发布、发布历史
     Creator {
         #[command(subcommand)]
         action: CreatorAction,
+    },
+    /// 素材库（本地登记、封面缓存、发布复用）
+    Asset {
+        #[command(subcommand)]
+        action: AssetAction,
     },
     /// 下载笔记的图片/视频（去水印）
     Download {
@@ -868,7 +937,12 @@ fn compact_item(item: &Value) -> String {
 
 async fn run(cli: Cli) -> Result<(Value, Value), CtlError> {
     match cli.command {
-        Command::Login => cmd_login().await,
+        Command::Login {
+            phone,
+            code,
+            zone,
+            cookie,
+        } => cmd_login(phone.as_deref(), code.as_deref(), &zone, cookie.as_deref()).await,
         Command::Logout => {
             SessionStore::default_location()
                 .clear()
@@ -951,6 +1025,7 @@ async fn run(cli: Cli) -> Result<(Value, Value), CtlError> {
         Command::Collect { action } => cmd_collect(action).await,
         Command::Download { url, out } => cmd_download(&url, &out).await,
         Command::Creator { action } => cmd_creator(action).await,
+        Command::Asset { action } => cmd_asset(&action),
         Command::Live { action } => cmd_live(action).await,
         Command::Risk { action } => cmd_risk(&action),
         Command::Audit { action } => cmd_audit(&action),
@@ -1193,7 +1268,207 @@ fn log(message: &str) {
     eprintln!("{message}");
 }
 
-async fn cmd_login() -> Result<(Value, Value), CtlError> {
+/// 终端半块字符渲染二维码（兼容大多数终端；扫描失败时仍会打印 URL）。
+fn render_qr_half_blocks(text: &str) -> Option<String> {
+    let code =
+        qrcode::QrCode::with_error_correction_level(text.as_bytes(), qrcode::EcLevel::M).ok()?;
+    let width = code.width();
+    let colors = code.to_colors();
+    let border = 2usize;
+    let total = width + border * 2;
+    let is_dark = |x: usize, y: usize| -> bool {
+        if x < border || y < border || x >= border + width || y >= border + width {
+            return false;
+        }
+        colors[(y - border) * width + (x - border)] == qrcode::Color::Dark
+    };
+    let mut out = String::new();
+    let mut y = 0usize;
+    while y < total {
+        let mut line = String::new();
+        for x in 0..total {
+            let top = is_dark(x, y);
+            let bottom = if y + 1 < total {
+                is_dark(x, y + 1)
+            } else {
+                false
+            };
+            line.push(match (top, bottom) {
+                (true, true) => '█',
+                (true, false) => '▀',
+                (false, true) => '▄',
+                (false, false) => ' ',
+            });
+        }
+        out.push_str(line.trim_end());
+        out.push('\n');
+        y += 2;
+    }
+    Some(out)
+}
+
+fn log_qr(url: &str) {
+    log("请使用小红书 App 扫描以下二维码：");
+    if let Some(rendered) = render_qr_half_blocks(url) {
+        eprint!("{rendered}");
+    }
+    log(url);
+}
+
+fn read_code_from_stdin() -> Result<String, CtlError> {
+    eprintln!("请输入手机收到的验证码后回车：");
+    let mut line = String::new();
+    std::io::stdin()
+        .read_line(&mut line)
+        .map_err(|err| CtlError::new(ErrorKind::Failure, format!("读取验证码失败: {err}")))?;
+    let code = line.trim().to_owned();
+    if code.is_empty() {
+        return Err(CtlError::new(ErrorKind::Usage, "验证码为空"));
+    }
+    Ok(code)
+}
+
+async fn cmd_login(
+    phone: Option<&str>,
+    code: Option<&str>,
+    zone: &str,
+    cookie: Option<&str>,
+) -> Result<(Value, Value), CtlError> {
+    if let Some(cookie) = cookie {
+        return cmd_login_cookie(cookie).await;
+    }
+    if let Some(phone) = phone {
+        return cmd_login_phone(phone, code, zone).await;
+    }
+    cmd_login_qrcode().await
+}
+
+async fn cmd_login_cookie(cookie_arg: &str) -> Result<(Value, Value), CtlError> {
+    let raw = if Path::new(cookie_arg).is_file() {
+        std::fs::read_to_string(cookie_arg).map_err(|err| {
+            CtlError::new(ErrorKind::Failure, format!("读取 Cookie 文件失败: {err}"))
+        })?
+    } else {
+        cookie_arg.to_owned()
+    };
+    let cookie_text = raw.trim().trim_start_matches("Cookie:").trim().to_owned();
+    if cookie_text.is_empty() {
+        return Err(CtlError::new(
+            ErrorKind::Usage,
+            "--cookie 为空（传文件路径或 'a1=...; web_session=...' 字符串）",
+        ));
+    }
+    let input = PcAuthInput {
+        cookies: cookie_text,
+        login_source: "cookie".to_owned(),
+        ..PcAuthInput::default()
+    };
+    let auth = PcAuth::new(&input).map_err(|err| auth_err(&err))?;
+    let mut api = PcApi::new(auth).map_err(|err| api_err(&err))?;
+    api.bootstrap().await.map_err(|err| api_err(&err))?;
+    let saved = SavedSession::from_auth(&api.auth);
+    let user_id = saved.user_id.clone();
+    SessionStore::default_location()
+        .save(&saved)
+        .map_err(store_err)?;
+    write_audit("login_cookie", "pc", "{}", "success", "cookie imported")?;
+    Ok((
+        json!({"logged_in": true, "user_id": user_id, "login_source": "cookie"}),
+        json!({}),
+    ))
+}
+
+async fn cmd_login_phone(
+    phone: &str,
+    code: Option<&str>,
+    zone: &str,
+) -> Result<(Value, Value), CtlError> {
+    let mut client = PcLoginClient::new().map_err(|err| login_err(&err))?;
+    let vm = WebsectigaVm::new();
+    log("[1/4] 正在初始化匿名设备...");
+    client
+        .generate_init_cookies(&vm)
+        .await
+        .map_err(|err| login_err(&err))?;
+    log("[2/4] 正在验证本地指纹环境...");
+    client
+        .ensure_webprofile()
+        .await
+        .map_err(|err| login_err(&err))?;
+    let code = if let Some(code) = code {
+        code.to_owned()
+    } else {
+        log("[3/4] 正在发送手机验证码...");
+        let sent = client
+            .send_phone_code(phone, zone)
+            .await
+            .map_err(|err| login_err(&err))?;
+        if sent.get("success").and_then(Value::as_bool) != Some(true) {
+            let msg = sent
+                .get("msg")
+                .and_then(Value::as_str)
+                .unwrap_or("未知错误");
+            return Err(CtlError::new(
+                ErrorKind::Failure,
+                format!("发送验证码失败: {msg}"),
+            ));
+        }
+        read_code_from_stdin()?
+    };
+    log("[4/4] 正在校验验证码并换取会话...");
+    client
+        .login_by_phone(phone, &code, zone)
+        .await
+        .map_err(|err| login_err(&err))?;
+    let info = client
+        .get_user_info()
+        .await
+        .map_err(|err| login_err(&err))?;
+    if !info.verified() {
+        return Err(CtlError::new(
+            ErrorKind::Failure,
+            "正式会话验证失败，拒绝返回访客 Cookie",
+        ));
+    }
+    let user_id = save_pc_session(&client, "phone").await?;
+    Ok((
+        json!({
+            "logged_in": true,
+            "user_id": user_id,
+            "login_source": "phone",
+            "nickname": info.data.get("nickname").cloned().unwrap_or(Value::Null),
+        }),
+        json!({}),
+    ))
+}
+
+/// 由登录客户端装配鉴权对象、bootstrap 取 user_id 并落盘会话。
+async fn save_pc_session(client: &PcLoginClient, login_source: &str) -> Result<String, CtlError> {
+    let profile = client.profile();
+    let input = PcAuthInput {
+        cookies: profile.cookie_header(),
+        login_source: login_source.to_owned(),
+        host_cookies: client.cookie_store().host_cookies_snapshot(),
+        host_cookie_order: client.cookie_store().order_state(),
+        cookie_source_url: String::new(),
+        local_storage: profile.local_storage.clone(),
+        session_storage: profile.session_storage.clone(),
+        dsl: profile.dsl.clone(),
+        fixed_b1: String::new(),
+        web_build: profile.web_build.clone(),
+    };
+    let auth = PcAuth::new(&input).map_err(|err| auth_err(&err))?;
+    let mut api = PcApi::new(auth).map_err(|err| api_err(&err))?;
+    api.bootstrap().await.map_err(|err| api_err(&err))?;
+    let saved = SavedSession::from_auth(&api.auth);
+    let user_id = saved.user_id.clone();
+    SessionStore::default_location()
+        .save(&saved)
+        .map_err(store_err)?;
+    Ok(user_id)
+}
+
+async fn cmd_login_qrcode() -> Result<(Value, Value), CtlError> {
     let mut client = PcLoginClient::new().map_err(|err| login_err(&err))?;
     let vm = WebsectigaVm::new();
     log("[1/5] 正在初始化匿名设备...");
@@ -1228,8 +1503,7 @@ async fn cmd_login() -> Result<(Value, Value), CtlError> {
         .ensure_webprofile()
         .await
         .map_err(|err| login_err(&err))?;
-    log("请使用小红书 App 扫描以下二维码：");
-    log(&qr.qr_url);
+    log_qr(&qr.qr_url);
     log("[4/5] 等待扫码和手机确认...");
     let deadline = Instant::now() + Duration::from_secs(180);
     loop {
@@ -1266,30 +1540,14 @@ async fn cmd_login() -> Result<(Value, Value), CtlError> {
             "正式会话验证失败，拒绝返回访客 Cookie",
         ));
     }
-    // 组装鉴权对象并补齐 user_id（bootstrap）
-    let profile = client.profile();
-    let input = PcAuthInput {
-        cookies: profile.cookie_header(),
-        login_source: "qrcode".to_owned(),
-        host_cookies: client.cookie_store().host_cookies_snapshot(),
-        host_cookie_order: client.cookie_store().order_state(),
-        cookie_source_url: String::new(),
-        local_storage: profile.local_storage.clone(),
-        session_storage: profile.session_storage.clone(),
-        dsl: profile.dsl.clone(),
-        fixed_b1: String::new(),
-        web_build: profile.web_build.clone(),
-    };
-    let auth = PcAuth::new(&input).map_err(|err| auth_err(&err))?;
-    let mut api = PcApi::new(auth).map_err(|err| api_err(&err))?;
-    api.bootstrap().await.map_err(|err| api_err(&err))?;
-    let saved = SavedSession::from_auth(&api.auth);
-    let user_id = saved.user_id.clone();
-    SessionStore::default_location()
-        .save(&saved)
-        .map_err(store_err)?;
+    let user_id = save_pc_session(&client, "qrcode").await?;
     Ok((
-        json!({"logged_in": true, "user_id": user_id, "nickname": info.data.get("nickname").cloned().unwrap_or(Value::Null)}),
+        json!({
+            "logged_in": true,
+            "user_id": user_id,
+            "login_source": "qrcode",
+            "nickname": info.data.get("nickname").cloned().unwrap_or(Value::Null),
+        }),
         json!({}),
     ))
 }
@@ -2806,6 +3064,26 @@ async fn cmd_download(url: &str, out: &str) -> Result<(Value, Value), CtlError> 
             }
         }
     }
+    // 视频链接兜底：详情里没有 .mp4 但笔记类型是视频时，取笔记页 og:video
+    let is_video_note = result
+        .data()
+        .pointer("/items/0/note_card/type")
+        .and_then(Value::as_str)
+        == Some("video")
+        || result.data().pointer("/items/0/note_card/video").is_some();
+    if videos.is_empty() && is_video_note {
+        if let Err(err) = api.rate_limiter.acquire().await {
+            return Err(CtlError::new(ErrorKind::RateLimited, err.to_string()));
+        }
+        if let Some(store) = &api.budget_store {
+            store.persist(&api.rate_limiter);
+        }
+        match xhsctl_core::api::fetch_note_video_url(&note_id).await {
+            Ok(url) if !url.is_empty() => videos.push(url),
+            Ok(_) => {}
+            Err(err) => log(&format!("视频链接兜底（og:video）失败: {err}")),
+        }
+    }
     let mut media = images.clone();
     media.extend(videos.iter().cloned());
     // 下载复用 API 客户端的限流状态（含风控恢复后的减半）与预算持久化
@@ -2978,9 +3256,13 @@ fn creator_login_err(err: &CreatorLoginError) -> CtlError {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "Creator 子命令分发集中在一处")]
 async fn cmd_creator(action: CreatorAction) -> Result<(Value, Value), CtlError> {
     match action {
-        CreatorAction::Login => cmd_creator_login().await,
+        CreatorAction::Login { phone, code, zone } => match phone.as_deref() {
+            Some(phone) => cmd_creator_login_phone(phone, code.as_deref(), &zone).await,
+            None => cmd_creator_login_qr().await,
+        },
         CreatorAction::Status => cmd_creator_status(),
         CreatorAction::Logout => {
             CreatorSessionStore::default_location()
@@ -3034,6 +3316,7 @@ async fn cmd_creator(action: CreatorAction) -> Result<(Value, Value), CtlError> 
             desc,
             topics,
             images,
+            asset_ids,
             video,
             location,
             privacy,
@@ -3046,6 +3329,7 @@ async fn cmd_creator(action: CreatorAction) -> Result<(Value, Value), CtlError> 
                 &desc,
                 topics.as_deref(),
                 &images,
+                &asset_ids,
                 video.as_deref(),
                 location.as_deref(),
                 privacy,
@@ -3055,16 +3339,149 @@ async fn cmd_creator(action: CreatorAction) -> Result<(Value, Value), CtlError> 
             )
             .await
         }
+        CreatorAction::History { limit } => {
+            let db = Db::open_default().map_err(db_err)?;
+            let limit = limit.unwrap_or(20).clamp(1, MAX_ITEMS_LIMIT);
+            let records = db.list_publish(limit).map_err(db_err)?;
+            let items: Vec<Value> = records
+                .iter()
+                .map(|record| {
+                    json!({
+                        "id": record.id,
+                        "created_at": record.created_at,
+                        "updated_at": record.updated_at,
+                        "title": record.title,
+                        "desc": record.desc,
+                        "topics": record.topics,
+                        "media_kind": record.media_kind,
+                        "media_count": record.media_count,
+                        "media_paths": record.media_paths,
+                        "status": record.status,
+                        "note_id": record.note_id,
+                        "error": record.error,
+                        "uploads": record.uploads,
+                    })
+                })
+                .collect();
+            let count = items.len();
+            Ok((
+                json!({"items": items}),
+                json!({"count": count, "limit": limit}),
+            ))
+        }
     }
 }
 
-async fn cmd_creator_login() -> Result<(Value, Value), CtlError> {
+fn persist_creator_session(
+    client: &CreatorLoginClient,
+    info: &CreatorUserInfo,
+    login_source: &str,
+) -> Result<(Value, Value), CtlError> {
+    let profile = client.profile();
+    let saved = SavedCreatorSession {
+        cookies: cookie_header(&profile.cookies),
+        host_cookies: client.cookie_store().host_cookies_snapshot(),
+        host_cookie_order: client.cookie_store().order_state(),
+        local_storage: profile.local_storage.clone(),
+        session_storage: profile.session_storage.clone(),
+        dsl: profile.dsl.clone(),
+        ds_program: profile.ds_program.clone(),
+        user_name: info
+            .data
+            .get("userName")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        red_id: info
+            .data
+            .get("redId")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        login_source: login_source.to_owned(),
+    };
+    CreatorSessionStore::default_location()
+        .save(&saved)
+        .map_err(store_err)?;
+    Ok((
+        json!({
+            "logged_in": true,
+            "platform": "creator",
+            "login_source": login_source,
+            "user_name": saved.user_name,
+            "red_id": saved.red_id,
+        }),
+        json!({}),
+    ))
+}
+
+async fn cmd_creator_login_phone(
+    phone: &str,
+    code: Option<&str>,
+    zone: &str,
+) -> Result<(Value, Value), CtlError> {
+    let mut client = CreatorLoginClient::new().map_err(|err| creator_login_err(&err))?;
+    let vm = WebsectigaVm::new();
+    log("[1/4] 正在初始化 Creator 匿名设备并完成安全引导...");
+    client
+        .prepare_login_session(&vm)
+        .await
+        .map_err(|err| creator_login_err(&err))?;
+    client
+        .complete_security(&vm)
+        .await
+        .map_err(|err| creator_login_err(&err))?;
+    let code = if let Some(code) = code {
+        code.to_owned()
+    } else {
+        log("[2/4] 正在发送手机验证码...");
+        let (sent, message) = client
+            .send_phone_code(phone, zone)
+            .await
+            .map_err(|err| creator_login_err(&err))?;
+        if !sent {
+            return Err(CtlError::new(
+                ErrorKind::Failure,
+                format!("发送验证码失败: {message}"),
+            ));
+        }
+        read_code_from_stdin()?
+    };
+    log("[3/4] 正在校验验证码并换取会话...");
+    let (ok, message) = client
+        .login_by_phone(phone, &code, zone)
+        .await
+        .map_err(|err| creator_login_err(&err))?;
+    if !ok {
+        return Err(CtlError::new(
+            ErrorKind::Failure,
+            format!("手机号登录失败: {message}"),
+        ));
+    }
+    log("[4/4] 正在验证 Creator 会话...");
+    let info = client
+        .get_user_info()
+        .await
+        .map_err(|err| creator_login_err(&err))?;
+    if !info.success {
+        return Err(CtlError::new(
+            ErrorKind::Failure,
+            "Creator user/info 验收失败，不能判定为登录成功",
+        ));
+    }
+    persist_creator_session(&client, &info, "phone")
+}
+
+async fn cmd_creator_login_qr() -> Result<(Value, Value), CtlError> {
     let mut client = CreatorLoginClient::new().map_err(|err| creator_login_err(&err))?;
     let vm = WebsectigaVm::new();
     log("[1/5] 正在初始化 Creator 匿名设备并完成安全引导...");
     let cookies = client
         .qrcode_login(&vm, &mut |qr| {
             log("[3/5] 请使用小红书 App 扫描以下二维码：");
+            if let Some(rendered) = render_qr_half_blocks(&qr.qr_url) {
+                eprint!("{rendered}");
+            }
             log(&qr.qr_url);
             log("[4/5] 等待扫码和手机确认...");
         })
@@ -3087,41 +3504,7 @@ async fn cmd_creator_login() -> Result<(Value, Value), CtlError> {
             "Creator user/info 验收失败，不能判定为登录成功",
         ));
     }
-    let profile = client.profile();
-    let saved = SavedCreatorSession {
-        cookies: cookie_header(&profile.cookies),
-        host_cookies: client.cookie_store().host_cookies_snapshot(),
-        host_cookie_order: client.cookie_store().order_state(),
-        local_storage: profile.local_storage.clone(),
-        session_storage: profile.session_storage.clone(),
-        dsl: profile.dsl.clone(),
-        ds_program: profile.ds_program.clone(),
-        user_name: info
-            .data
-            .get("userName")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
-        red_id: info
-            .data
-            .get("redId")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
-        login_source: "qrcode".to_owned(),
-    };
-    CreatorSessionStore::default_location()
-        .save(&saved)
-        .map_err(store_err)?;
-    Ok((
-        json!({
-            "logged_in": true,
-            "platform": "creator",
-            "user_name": saved.user_name,
-            "red_id": saved.red_id,
-        }),
-        json!({}),
-    ))
+    persist_creator_session(&client, &info, "qrcode")
 }
 
 fn cmd_creator_status() -> Result<(Value, Value), CtlError> {
@@ -3180,16 +3563,57 @@ fn load_creator_api() -> Result<CreatorApi, CtlError> {
     Ok(api)
 }
 
+fn uploads_json(results: &[xhsctl_core::api::UploadMediaResult]) -> String {
+    let items: Vec<Value> = results
+        .iter()
+        .map(|upload| {
+            json!({
+                "file_id": upload.file_id,
+                "width": upload.width,
+                "height": upload.height,
+                "file_size": upload.file_size,
+                "mime_type": upload.mime_type,
+                "video_id": upload.video_id,
+            })
+        })
+        .collect();
+    serde_json::to_string(&items).unwrap_or_else(|_| "[]".to_owned())
+}
+
+fn extract_note_id(json: &Value) -> String {
+    const POINTERS: &[&str] = &[
+        "/data/note_id",
+        "/data/id",
+        "/data/noteId",
+        "/note_id",
+        "/data/note/id",
+    ];
+    for pointer in POINTERS {
+        if let Some(id) = json
+            .pointer(pointer)
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+        {
+            return id.to_owned();
+        }
+    }
+    String::new()
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "CLI 发布参数与上游 noteInfo 字段一一对应"
 )]
-#[expect(clippy::too_many_lines, reason = "发布预览/校验/提交路径集中在一处")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "发布预览/检查/历史/提交路径集中在一处"
+)]
 async fn cmd_creator_publish(
     title: &str,
     desc: &str,
     topics_csv: Option<&str>,
     images: &[String],
+    asset_ids: &[i64],
     video: Option<&str>,
     location: Option<&str>,
     privacy: i64,
@@ -3203,13 +3627,37 @@ async fn cmd_creator_publish(
             "privacy 只能是 0（公开）/ 1（仅自己）/ 2（互关）",
         ));
     }
-    if video.is_none() && images.is_empty() {
+    let mut image_paths: Vec<String> = images.to_vec();
+    let mut used_asset_ids: Vec<i64> = Vec::new();
+    if !asset_ids.is_empty() {
+        let db = Db::open_default().map_err(db_err)?;
+        for id in asset_ids {
+            let Some(asset) = db.get_asset(*id).map_err(db_err)? else {
+                return Err(CtlError::new(
+                    ErrorKind::NotFound,
+                    format!("未找到素材 #{id}"),
+                ));
+            };
+            if asset.kind != "image" {
+                return Err(CtlError::new(
+                    ErrorKind::Usage,
+                    format!(
+                        "素材 #{id} 类型是 {}，只能作为图片复用；视频请用 --video",
+                        asset.kind
+                    ),
+                ));
+            }
+            image_paths.push(asset.path);
+            used_asset_ids.push(*id);
+        }
+    }
+    if video.is_none() && image_paths.is_empty() {
         return Err(CtlError::new(
             ErrorKind::Usage,
             "至少需要 --images（图文）或 --video（视频）之一",
         ));
     }
-    if video.is_some() && !images.is_empty() {
+    if video.is_some() && !image_paths.is_empty() {
         return Err(CtlError::new(
             ErrorKind::Usage,
             "--video 与 --images 不能同时使用",
@@ -3222,9 +3670,10 @@ async fn cmd_creator_publish(
         .filter(|topic| !topic.is_empty())
         .map(ToOwned::to_owned)
         .collect();
-    let mut loaded = Vec::with_capacity(images.len());
-    let mut preview = Vec::with_capacity(images.len());
-    for path in images {
+    let mut loaded = Vec::with_capacity(image_paths.len());
+    let mut preview = Vec::with_capacity(image_paths.len());
+    let mut image_infos = Vec::with_capacity(image_paths.len());
+    for path in &image_paths {
         let bytes = std::fs::read(path).map_err(|err| {
             CtlError::new(ErrorKind::Failure, format!("读取图片失败 {path}: {err}"))
         })?;
@@ -3232,7 +3681,7 @@ async fn cmd_creator_publish(
             xhsctl_core::api::creator::image_dimensions(&bytes).ok_or_else(|| {
                 CtlError::new(
                     ErrorKind::Failure,
-                    format!("图片解析失败（支持 PNG/JPEG/GIF/WEBP）: {path}"),
+                    format!("图片解析失败（支持 PNG/JPEG/GIF/WEBP/BMP/TIFF）: {path}"),
                 )
             })?;
         preview.push(json!({
@@ -3240,11 +3689,18 @@ async fn cmd_creator_publish(
             "bytes": bytes.len(),
             "width": width,
             "height": height,
+            "mime_type": xhsctl_core::api::creator::image_mime_type(&bytes),
         }));
+        image_infos.push(ImageInfo {
+            bytes: bytes.len(),
+            width,
+            height,
+        });
         loaded.push(bytes);
     }
     let mut video_bytes: Option<Vec<u8>> = None;
     let mut video_preview = Value::Null;
+    let mut video_info: Option<VideoInfo> = None;
     if let Some(path) = video {
         let bytes = std::fs::read(path).map_err(|err| {
             CtlError::new(ErrorKind::Failure, format!("读取视频失败 {path}: {err}"))
@@ -3253,6 +3709,19 @@ async fn cmd_creator_publish(
             .map_err(|err| {
                 CtlError::new(ErrorKind::Failure, format!("视频解析失败 {path}: {err}"))
             })?;
+        let meta_video = &metadata["video"];
+        video_info = Some(VideoInfo {
+            bytes: bytes.len(),
+            width: meta_video["width"]
+                .as_u64()
+                .and_then(|value| u32::try_from(value).ok())
+                .unwrap_or(0),
+            height: meta_video["height"]
+                .as_u64()
+                .and_then(|value| u32::try_from(value).ok())
+                .unwrap_or(0),
+            duration_ms: meta_video["duration"].as_i64().unwrap_or(0),
+        });
         video_preview = json!({
             "path": path,
             "bytes": bytes.len(),
@@ -3260,11 +3729,47 @@ async fn cmd_creator_publish(
         });
         video_bytes = Some(bytes);
     }
+    let now = now_ms();
+    let duplicate_info = match Db::open_default() {
+        Ok(db) => db
+            .find_publish_by_title(title)
+            .map_err(db_err)?
+            .map(|record| {
+                format!(
+                    "历史记录 #{}（状态 {}，note_id={}）",
+                    record.id,
+                    record.status,
+                    if record.note_id.is_empty() {
+                        "-"
+                    } else {
+                        &record.note_id
+                    }
+                )
+            }),
+        Err(err) => {
+            eprintln!("警告: 无法打开本地发布历史做重复检查: {err}");
+            None
+        }
+    };
+    let report = check_publish(&PublishCheckInput {
+        title,
+        desc,
+        topics: &topics,
+        images: &image_infos,
+        video: video_info,
+        privacy_type: privacy,
+        post_time,
+        now_ms: now,
+        duplicate: duplicate_info.as_deref(),
+    });
+    let check_json = report.to_json();
     if dry_run || !yes {
         let note = if yes {
             "dry-run：未发送任何请求，也未上传任何媒体"
+        } else if report.ok {
+            "预览：检查全部通过；加上 --yes 才会真正发布（写操作只执行一次）"
         } else {
-            "预览：加上 --yes 才会真正发布（写操作只执行一次）"
+            "预览：存在未通过的检查项（见 checklist）；修正后才能 --yes 发布"
         };
         return Ok((
             json!({
@@ -3273,28 +3778,71 @@ async fn cmd_creator_publish(
                 "desc": desc,
                 "topics": topics,
                 "images": preview,
+                "asset_ids": used_asset_ids,
                 "video": video_preview,
                 "location": location,
                 "privacy_type": privacy,
                 "post_time": post_time,
+                "checklist_ok": report.ok,
+                "checklist": check_json,
+                "checks": check_json["checks"],
                 "note": note,
             }),
             json!({}),
         ));
     }
+    let mut media_paths: Vec<String> = image_paths.clone();
+    if let Some(path) = video {
+        media_paths.push(path.to_owned());
+    }
     let audit_args = json!({
         "title": title,
         "topics": topics,
-        "images": images.len(),
+        "images": image_paths.len(),
         "video": video.is_some(),
         "privacy_type": privacy,
+        "asset_ids": used_asset_ids,
     })
     .to_string();
+    if !report.ok {
+        let summary = report.failure_summary();
+        let _ = write_audit(
+            "creator_publish",
+            title,
+            &audit_args,
+            "blocked",
+            &format!("发布前检查未通过: {summary}"),
+        );
+        return Err(CtlError::new(
+            ErrorKind::WriteBlocked,
+            format!("发布前检查未通过：{summary}"),
+        )
+        .with_hint("按 checklist 修正参数后重新预览，再 --yes 发布"));
+    }
     // 写操作审计：先落 attempt（审计失败则不发送），再按结果落 success / failed
     write_audit("creator_publish", title, &audit_args, "attempt", "starting")?;
+    let db = Db::open_default().map_err(db_err)?;
+    let topics_json = serde_json::to_string(&topics).unwrap_or_else(|_| "[]".to_owned());
+    let media_paths_json = serde_json::to_string(&media_paths).unwrap_or_else(|_| "[]".to_owned());
+    let history_id = db
+        .insert_publish(&NewPublish {
+            title,
+            desc,
+            topics: &topics_json,
+            media_kind: if video.is_some() { "video" } else { "image" },
+            media_count: i64::try_from(media_paths.len()).unwrap_or(0),
+            media_paths: &media_paths_json,
+            status: "attempt",
+            note_id: "",
+            error: "",
+            uploads: "[]",
+            ts: now_ms(),
+        })
+        .map_err(db_err)?;
     let mut api = match load_creator_api() {
         Ok(api) => api,
         Err(err) => {
+            let _ = db.update_publish(history_id, "failed", "", err.message(), "[]", now_ms());
             let _ = write_audit(
                 "creator_publish",
                 title,
@@ -3321,10 +3869,52 @@ async fn cmd_creator_publish(
         Ok(result) => result,
         Err(err) => {
             let detail = err.to_string();
+            let uploads = uploads_json(&api.last_upload_results);
+            let _ = db.update_publish(history_id, "failed", "", &detail, &uploads, now_ms());
             let _ = write_audit("creator_publish", title, &audit_args, "failed", &detail);
             return Err(api_err(&err));
         }
     };
+    let uploads = uploads_json(&api.last_upload_results);
+    let note_id = extract_note_id(&result.json);
+    if result.success {
+        db.update_publish(history_id, "success", &note_id, "", &uploads, now_ms())
+            .map_err(db_err)?;
+        if !note_id.is_empty() {
+            // 发布成功自动入指标库（后续可用 track <url> 补充 xsec_token 与数据）
+            let creator_name = CreatorSessionStore::default_location()
+                .load()
+                .ok()
+                .flatten()
+                .map(|session| session.user_name)
+                .unwrap_or_default();
+            let ts = now_ms();
+            let _ = db.upsert_note(&TrackedNote {
+                note_id: note_id.clone(),
+                xsec_token: String::new(),
+                title: title.to_owned(),
+                user_id: String::new(),
+                user_name: creator_name,
+                updated_at: ts,
+            });
+            let _ = db.record_metrics(
+                &note_id,
+                &MetricPoint {
+                    ts,
+                    liked: 0,
+                    collected: 0,
+                    comment: 0,
+                    share: 0,
+                },
+            );
+        }
+        for id in &used_asset_ids {
+            let _ = db.mark_asset_used(*id, now_ms());
+        }
+    } else {
+        db.update_publish(history_id, "failed", "", &result.msg, &uploads, now_ms())
+            .map_err(db_err)?;
+    }
     let state = if result.success { "success" } else { "failed" };
     write_audit("creator_publish", title, &audit_args, state, &result.msg)?;
     ensure_success(&result)?;
@@ -3333,9 +3923,138 @@ async fn cmd_creator_publish(
             "success": result.success,
             "msg": result.msg,
             "data": result.data().clone(),
+            "history_id": history_id,
+            "note_id": note_id,
         }),
         json!({}),
     ))
+}
+
+#[expect(clippy::too_many_lines, reason = "素材库增删查分支集中在一处")]
+fn cmd_asset(action: &AssetAction) -> Result<(Value, Value), CtlError> {
+    let db = Db::open_default().map_err(db_err)?;
+    let ts = now_ms();
+    match action {
+        AssetAction::Add { paths, tags } => {
+            let mut items = Vec::new();
+            for path in paths {
+                let bytes = std::fs::read(path).map_err(|err| {
+                    CtlError::new(ErrorKind::Failure, format!("读取素材失败 {path}: {err}"))
+                })?;
+                let cover_dir = xhsctl_core::store::app_dir().join("covers");
+                let (kind, width, height, cover_path) = if let Some((w, h)) =
+                    xhsctl_core::api::creator::image_dimensions(&bytes)
+                {
+                    ("image", u64::from(w), u64::from(h), String::new())
+                } else if let Ok((cover, metadata)) =
+                    xhsctl_core::api::video::extract_video_cover_and_metadata(&bytes)
+                {
+                    std::fs::create_dir_all(&cover_dir).map_err(|err| {
+                        CtlError::new(ErrorKind::Failure, format!("创建封面缓存目录失败: {err}"))
+                    })?;
+                    let stem = Path::new(path)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("video");
+                    let cover_file = cover_dir.join(format!(
+                        "{}-{}.jpg",
+                        sanitize_segment(stem, "video", 40),
+                        ts
+                    ));
+                    std::fs::write(&cover_file, &cover).map_err(|err| {
+                        CtlError::new(ErrorKind::Failure, format!("写入封面缓存失败: {err}"))
+                    })?;
+                    let meta_video = &metadata["video"];
+                    (
+                        "video",
+                        meta_video["width"].as_u64().unwrap_or(0),
+                        meta_video["height"].as_u64().unwrap_or(0),
+                        cover_file.display().to_string(),
+                    )
+                } else {
+                    return Err(CtlError::new(
+                        ErrorKind::Failure,
+                        format!(
+                            "无法识别素材格式（支持图片 PNG/JPEG/GIF/WEBP/BMP/TIFF 与 MP4 视频）: {path}"
+                        ),
+                    ));
+                };
+                let absolute = std::fs::canonicalize(path)
+                    .map_or_else(|_| (*path).clone(), |p| p.display().to_string());
+                let id = db
+                    .upsert_asset(
+                        &absolute,
+                        kind,
+                        i64::try_from(width).unwrap_or(0),
+                        i64::try_from(height).unwrap_or(0),
+                        i64::try_from(bytes.len()).unwrap_or(0),
+                        tags,
+                        &cover_path,
+                        ts,
+                    )
+                    .map_err(db_err)?;
+                items.push(json!({
+                    "id": id,
+                    "path": absolute,
+                    "kind": kind,
+                    "width": width,
+                    "height": height,
+                    "bytes": bytes.len(),
+                    "tags": tags,
+                    "cover_path": cover_path,
+                }));
+            }
+            let count = items.len();
+            Ok((json!({"items": items}), json!({"count": count})))
+        }
+        AssetAction::List { kind, tag, limit } => {
+            if let Some(kind) = kind
+                && kind != "image"
+                && kind != "video"
+            {
+                return Err(CtlError::new(
+                    ErrorKind::Usage,
+                    "kind 只能是 image 或 video",
+                ));
+            }
+            let limit = limit.unwrap_or(50).clamp(1, MAX_ITEMS_LIMIT);
+            let assets = db
+                .list_assets(kind.as_deref(), tag.as_deref(), limit)
+                .map_err(db_err)?;
+            let items: Vec<Value> = assets
+                .iter()
+                .map(|asset| {
+                    json!({
+                        "id": asset.id,
+                        "path": asset.path,
+                        "kind": asset.kind,
+                        "width": asset.width,
+                        "height": asset.height,
+                        "bytes": asset.bytes,
+                        "tags": asset.tags,
+                        "cover_path": asset.cover_path,
+                        "created_at": asset.created_at,
+                        "last_used_at": asset.last_used_at,
+                    })
+                })
+                .collect();
+            let count = items.len();
+            Ok((
+                json!({"items": items}),
+                json!({"count": count, "limit": limit}),
+            ))
+        }
+        AssetAction::Remove { id } => {
+            let deleted = db.delete_asset(*id).map_err(db_err)?;
+            if !deleted {
+                return Err(CtlError::new(
+                    ErrorKind::NotFound,
+                    format!("未找到素材 #{id}"),
+                ));
+            }
+            Ok((json!({"removed": true, "id": id}), json!({})))
+        }
+    }
 }
 
 async fn cmd_live(action: LiveAction) -> Result<(Value, Value), CtlError> {

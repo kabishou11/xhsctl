@@ -3903,6 +3903,16 @@ async fn cmd_research(
 
 const TOPIC_STATUSES: &[&str] = &["idea", "planned", "drafted", "published", "dropped"];
 
+fn validate_plan_date(plan_date: &str) -> Result<(), CtlError> {
+    if plan_date.trim().is_empty() || days_from_date(plan_date).is_some() {
+        return Ok(());
+    }
+    Err(CtlError::new(
+        ErrorKind::Usage,
+        format!("计划日期格式应为 YYYY-MM-DD（日历上存在的日期）: {plan_date}"),
+    ))
+}
+
 fn validate_topic_status(status: &str) -> Result<(), CtlError> {
     if TOPIC_STATUSES.contains(&status) {
         Ok(())
@@ -4217,6 +4227,9 @@ fn cmd_topic(action: &TopicAction) -> Result<(Value, Value), CtlError> {
             plan_date,
         } => {
             validate_topic_status(status)?;
+            if let Some(date) = plan_date {
+                validate_plan_date(date)?;
+            }
             let id = db
                 .insert_topic(
                     keyword,
@@ -4248,6 +4261,9 @@ fn cmd_topic(action: &TopicAction) -> Result<(Value, Value), CtlError> {
         } => {
             if let Some(status) = status {
                 validate_topic_status(status)?;
+            }
+            if let Some(date) = plan_date {
+                validate_plan_date(date)?;
             }
             if status.is_none()
                 && conclusion.is_none()

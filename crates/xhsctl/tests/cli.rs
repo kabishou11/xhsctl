@@ -698,6 +698,10 @@ fn db_backup_and_restore_require_yes() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "选题 CRUD/筛选/日期校验/删除/表格输出端到端覆盖"
+)]
 fn topic_library_crud_and_search() {
     let home = temp_home();
     let (code, json, _) = run(
@@ -792,6 +796,36 @@ fn topic_library_crud_and_search() {
     assert_eq!(code, 0);
     assert!(table.contains("咖啡探店"), "{table}");
     assert!(table.contains("drafted"), "{table}");
+
+    // 计划日期格式本地校验（非法日期拒绝写入）
+    let (code, json, _) = run(
+        &[
+            "--format",
+            "json",
+            "topic",
+            "add",
+            "坏日期选题",
+            "--plan-date",
+            "2026-02-30",
+        ],
+        &home,
+    );
+    assert_eq!(code, 2);
+    assert_eq!(json["error"]["kind"], "usage");
+    let (code, json, _) = run(
+        &[
+            "--format",
+            "json",
+            "topic",
+            "update",
+            &id.to_string(),
+            "--plan-date",
+            "2026/12/31",
+        ],
+        &home,
+    );
+    assert_eq!(code, 2);
+    assert_eq!(json["error"]["kind"], "usage");
 
     // 删除 + 删除不存在 → not-found(5)
     let (code, json, _) = run(

@@ -25,10 +25,30 @@ fi
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
+archive="xhsctl-$target.tar.gz"
 echo "下载 $url ..."
-curl -fsSL "$url" -o "$tmp/xhsctl.tar.gz"
-tar -xzf "$tmp/xhsctl.tar.gz" -C "$tmp"
+curl -fsSL "$url" -o "$tmp/$archive"
+if curl -fsSL "$url.sha256" -o "$tmp/$archive.sha256" 2>/dev/null; then
+  echo "校验 SHA-256 ..."
+  if command -v shasum >/dev/null 2>&1; then
+    (cd "$tmp" && shasum -a 256 -c "$archive.sha256")
+  elif command -v sha256sum >/dev/null 2>&1; then
+    (cd "$tmp" && sha256sum -c "$archive.sha256")
+  else
+    echo "警告：未找到 shasum/sha256sum，跳过校验" >&2
+  fi
+fi
+tar -xzf "$tmp/$archive" -C "$tmp"
+binary="$tmp/xhsctl-$target/xhsctl"
+if [ ! -f "$binary" ]; then
+  # 兼容旧压缩包（根目录直接是 xhsctl）
+  binary="$tmp/xhsctl"
+fi
+if [ ! -f "$binary" ]; then
+  echo "错误：压缩包内未找到 xhsctl 可执行文件" >&2
+  exit 1
+fi
 mkdir -p "$INSTALL_DIR"
-install -m 755 "$tmp/xhsctl" "$INSTALL_DIR/xhsctl"
-echo "已安装到 $INSTALL_DIR/xhsctl"
+install -m 755 "$binary" "$INSTALL_DIR/xhsctl"
+echo "已安装到 $INSTALL_DIR/xhsctl（$target）"
 echo "提示：确保 $INSTALL_DIR 在 PATH 中；首次使用请运行 xhsctl login。"

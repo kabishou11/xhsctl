@@ -35,7 +35,7 @@ jobs:
           sudo apt-get install -y cmake musl-tools
           rustup target add ${{ matrix.target }}
       - name: 构建
-        run: cargo build --release -p xhsctl --target ${{ matrix.target }}
+        run: cargo build --release --locked -p xhsctl --target ${{ matrix.target }}
       - name: 打包
         run: |
           name="xhsctl-${{ matrix.target }}"

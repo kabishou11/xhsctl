@@ -921,3 +921,34 @@ fn interaction_commands_require_login() {
         assert_eq!(json["error"]["kind"], "not-logged-in", "{args:?}");
     }
 }
+
+#[test]
+fn config_show_and_doctor_local_fields() {
+    let home = temp_home();
+    let (code, json, _) = run(&["--format", "json", "config", "show"], &home);
+    assert_eq!(code, 0);
+    assert_eq!(json["data"]["rate_limit"]["daily_budget"], 800);
+    assert_eq!(json["data"]["rate_limit"]["burst"], 3);
+    assert_eq!(json["data"]["retry"]["max_retries"], 3);
+    assert!(
+        json["data"]["files"]["risk"]
+            .as_str()
+            .unwrap_or("")
+            .ends_with("risk.json")
+    );
+
+    let (code, json, _) = run(&["--format", "json", "doctor"], &home);
+    assert_eq!(code, 0);
+    let data = json["data"].as_object().expect("doctor data");
+    for key in [
+        "budget_remaining_today",
+        "risk_triggered_at",
+        "risk_recovered_at",
+        "tracked_notes",
+        "db_bytes",
+        "skill_installed",
+        "mcp_clients",
+    ] {
+        assert!(data.contains_key(key), "doctor 缺字段 {key}");
+    }
+}

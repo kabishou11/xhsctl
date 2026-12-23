@@ -26,7 +26,7 @@
 - 触发 `461/471` 时 CLI 自动把事件写入 `~/.xhsctl/risk.json`（0600）；之后的业务命令在本地即被拦截（退出码 6），不会继续发请求。
 - `xhsctl risk status`：查看暂停/恢复状态与记录到的 `verifyuuid`/`verifytype`。
 - `xhsctl risk verify`：显示人工验证步骤（不发任何请求；在官方 App 内完成验证）。
-- `xhsctl risk clear`：人工验证完成后解除暂停，并让本机后续 PC 请求按默认限流的一半（0.5 rps）执行；再次触发风控会重新进入暂停。
+- `xhsctl risk clear`：人工验证完成后解除暂停，并让本机后续 PC/Creator 请求按默认限流的一半（0.5 rps）执行；再次触发风控会重新进入暂停。
 
 ### 只读冒烟（默认忽略）
 
@@ -40,7 +40,7 @@ XHSCTL_LIVE=1 cargo test -p xhsctl --test live_smoke -- --ignored --nocapture
 
 1. 账号风控冷却后按 `xhsctl risk status` 确认状态；如仍暂停，先在官方 App 完成安全验证，再 `xhsctl risk clear`。
 2. 低频只读验证：`xhsctl me` → `xhsctl search "关键词" --limit 5`（如遇 461 立刻停止，回到上一步）。
-3. 若需试点发布：先 `xhsctl creator login`，再 `xhsctl creator publish --dry-run` 核对标题/正文/话题/图片或视频元数据，人工确认后才能加 `--yes` 单次发布 1 篇（仅自己可见 `--privacy 1`），观察 48 小时无异常再考虑公开。
+3. 若需试点发布：先 `xhsctl creator login`，再 `xhsctl creator publish --dry-run` 核对标题/正文/话题/图片或视频元数据与检查清单，人工确认后才能加 `--yes` 单次发布 1 篇（仅自己可见 `--privacy 1`），观察 48 小时无异常再考虑公开。
 
 ## 2026-12-23（稍晚）· M9 低频只读重试
 
@@ -52,3 +52,16 @@ XHSCTL_LIVE=1 cargo test -p xhsctl --test live_smoke -- --ignored --nocapture
 | 风控处理 | 客户端退出码 6；自动把事件写入 `~/.xhsctl/risk.json`（`active=true`、`status=461`，含响应头 `verifyuuid`/`verifytype` 供人工验证定位）；**未重试、未绕过** |
 | 守卫验证 | 再次运行 `xhsctl me` 时被本地守卫直接拦截（退出码 6，未发出任何网络请求） |
 | 结论 | 当前账号会话的搜索接口仍处于 461 风控；`me` 可通说明会话有效。暂停自动化请求，需用户在官方 App 内人工完成安全验证后运行 `xhsctl risk clear`（恢复后限流减半为 0.5 rps）再低频观察 |
+
+## 2026-12-24 · M10 合规护栏（未新增真实账号请求）
+
+M10 系列全部用 mock 契约测试与本地测试验证（`governance_mock`、CLI 黑盒、MCP 协议测试、KAT），
+**没有在账号风控暂停期间发出任何真实账号请求**（本机 `~/.xhsctl/risk.json` 仍为 active）。
+
+M10 新增护栏（待风控恢复后再做真实账号低频验证）：
+
+- Creator 域（发布链 + 读接口 + 上传 PUT）与直播域（GET 退避 / POST 不重试）、蒲公英/千帆均接入 461/471 识别，触发即退出码 6 并写 `risk.json`；
+- 日预算 800 写入 `~/.xhsctl/budget.json`，跨进程生效；风控恢复后减半（0.5 rps）对 Creator 同样生效；
+- 翻页聚合有页数/条数上限（`truncated` 标记），评论与下载有默认上限；下载逐 URL 计入限流与预算；
+- 写操作继续只有 `creator publish`（发布前 7 项检查未过会阻止 `--yes`）与 `im send`，均单次 + `--yes` + 审计四态；其他库层写方法收口为 `pub(crate)` 写门，MCP 不暴露写工具；
+- 真实账号恢复步骤不变：用户在官方 App 完成验证 → `xhsctl risk clear` → `xhsctl me` 单条确认 → 再低频只读；Creator 登录/发布验证仍待用户参与。

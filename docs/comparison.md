@@ -1,7 +1,7 @@
 # 竞品对比
 
 > 数据为 2026-12 的调研快照（Star 数为约数，按当时 GitHub 页面记录）。
-> 「xhsctl（目标）」一行为产品设计目标，当前仍处于 M1 开发阶段，尚未交付 CLI / MCP。
+> xhsctl 已交付 CLI、stdio MCP、Streamable HTTP MCP 与本地运营数据层（M0–M10）。
 
 ## 1. 一览
 
@@ -15,32 +15,37 @@
 | aki66938/XHS_RS_TOOLS | Rust + Python | API 服务 | 148 | 仍依赖 Python、Docker 和浏览器；无 CLI、MCP |
 | Cloxl/xhshow | Python | 签名库 | 1.1k | 只是库，不是产品 |
 | 千瓜、新红、灰豚、蝉小红 | 商业 SaaS | 数据分析 | — | 不做自动化；价格从每月 168 元到 1599 元起（第三方转述，未核实） |
-| **xhsctl（目标）** | Rust | CLI + stdio MCP + HTTP MCP | — | 零依赖单二进制、内置限流、上下文裁剪、会话持久化、指标追踪 |
+| **xhsctl（当前）** | Rust | CLI + stdio MCP + HTTP MCP | 公开仓库 | 仅学习/非商用许可；不提供自动互动与 PC 写接口（合规边界） |
 
 ## 2. xhsctl 的差异点
 
 1. **单二进制，零运行时依赖。** 签名全部纯 Rust 实现（MNS 三档、`x-s` 信封、
-   `x-s-common`、`b1`、`profileData`、`x-rap-param`、SSK 握手），不再需要
-   Python / Node 环境；194 项已知答案测试逐字节对齐参考实现。
-2. **CLI 与 MCP 合一。** 同一二进制既是命令行工具，也是 stdio MCP 与 HTTP MCP 服务，
-   一次 `xhsctl mcp install --client auto` 即可接入各 Agent。
-3. **为 Agent 设计的上下文控制。** 每个工具带 `limit` / `cursor` / `fields`，
-   长文本默认截断——这是竞品普遍缺失的。
-4. **内置保守限流与合规边界。** 默认每秒 1 请求、突发 3、每日预算 800；
-   不做无人值守循环、自动回复、模拟互动、多账号矩阵；写操作单次 + 人工确认 + 审计日志。
-5. **会话持久化。** `ClientProfile` + 会话状态可落盘（权限 0600，密钥走系统钥匙串），
-   MCP 进程重启不用重新扫码。
+   `x-s-common`、`b1`、`profileData`、`x-rap-param`、SSK 握手、XYW），不再需要
+   Python / Node 环境（`websectiga` 与 Creator `_dsf` 用内嵌 QuickJS 执行）；
+   194 项已知答案测试逐字节对齐参考实现，`sign_full` 约 10 µs/次（release）。
+2. **CLI 与 MCP 合一。** 同一二进制既是命令行工具，也是 stdio MCP 与 Streamable HTTP MCP
+   （非回环监听强制 `--token`），`xhsctl mcp install --client auto` 一键接入各 Agent。
+3. **为 Agent 设计的上下文控制。** 32 个只读工具统一支持 `limit`（前置到抓取阶段，
+   超出标 `truncated`）、`fields`（支持 `note_card.display_title` 点路径投影）与
+   `summary=true` 默认摘要字段集。
+4. **内置保守限流与合规边界。** 默认每秒 1 请求、突发 3、日预算 800（跨进程 `budget.json`）；
+   Creator/直播/蒲公英/千帆同样识别 461/471 并停止交人工；不做无人值守循环、自动回复、
+   模拟互动、多账号矩阵；写操作单次 + `--yes` + 审计日志与四态记录；库层写方法收口为 `pub(crate)`。
+5. **会话持久化与本地运营数据层。** 会话 / Creator 会话 / 风控 / 预算均为 0600 文件；
+   SQLite 库含追踪笔记与互动时间序列、审计、选题库、对标账号、素材库、发布历史；
+   提供 `track --all`、`report`（速率/每日分桶/拐点/同账号排名）、`export`（快照/时间序列/JSON）、
+   `overview`、`comments` 聚合、`notify inbox` 待处理清单、`collect` 批量采集导出、
+   `creator publish` 发布前检查清单与素材复用。
+6. **发布链完整。** Creator 12 步安全引导、图文与视频发布（自写 MP4 解析 + OpenH264 抽取封面）、
+   转码轮询、`XYW_`/上传签名、纯本地的发布预览（MCP 也只暴露预览）。
 
 ## 3. 两个诚实的提醒
 
 - **「更快」指的是开销，不是绕过限流。** 签名从上游每请求约 200ms 的进程启动
-  降到毫秒以内，冷启动降到 50ms 以内，下载有并发；但稳态吞吐被内置限流封顶，
-  这是有意为之。
+  降到微秒级；但稳态吞吐被内置限流封顶，这是有意为之。
 - **「单二进制」本身不是空白**，xpzouying 已经有三平台预编译包。差异在于
-  不下载浏览器，以及 CLI 和 MCP 合一。
+  不下载浏览器、CLI 与 MCP 合一，以及面向运营的本地数据与合规护栏。
 
-## 4. 基准方法（待 M8 完成）
+## 4. 基准
 
-同一台机器、同一账号、同一请求序列，两边限流设成一样。量五项：冷启动、
-每请求签名开销、100 张图下载耗时、MCP 工具延迟、二进制大小。结果连同脚本
-放进 `docs/benchmark.md`。
+实测数据与复现方法见 [benchmark.md](benchmark.md)。

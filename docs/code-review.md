@@ -1,15 +1,25 @@
-# 代码审查记录（2026-12-23）
+# 代码审查记录（2026-12-24 更新）
 
-> 范围：`crates/xhsctl-core`（约 1.6 万行）与 `crates/xhsctl`（约 1.6 千行）。
-> 方法：人工通读关键路径 + `clippy -D warnings`（pedantic）+ 微基准 + grep 扫描。
+> 范围：`crates/xhsctl-core` 与 `crates/xhsctl`。
+> 方法：人工通读关键路径 + `clippy -D warnings`（pedantic）+ 微基准 + grep 扫描 + 三份参考仓库对照审计。
 
-## 1. 本轮修复（性能 / 简洁性）
+## 1. 已修复（性能 / 简洁性 / 合规）
 
 | 发现 | 处理 | 效果 |
 |---|---|---|
 | `Keystreams::embedded()` 每次签名都 `clone()` 两份密钥流（约 2KB 堆分配 ×2） | 改为返回 `&'static Keystreams`（`LazyLock` 共享） | 每请求少 2 次分配 + 2 次拷贝 |
-| `download::download_media_to_dir` 每张图都 `WireClient::new`（重建 TLS 指纹客户端） | 抽出 `fetch_media_with(&WireClient, url)`，一批下载复用一个客户端 | 100 张图从 100 次客户端构造降到 1 次 |
-| 空结果/无操作: 无
+| `download::download_media_to_dir` 每张图都 `WireClient::new` | 抽出 `fetch_media_with(&WireClient, url)`，一批下载复用一个客户端 | 100 张图从 100 次客户端构造降到 1 次 |
+| Creator / 直播 / 蒲公英 / 千帆域缺少统一限流与 461/471 识别（M10-A 审计） | Creator 走 `RateLimiter`/`RetryPolicy`/`classify_status`/`RiskVerify`（上传 PUT 同规则）；直播 GET 可退避、POST 不重试；pgy/qf 识别 461/471 | 风控承诺与实现一致；写 POST 不会自动重试 |
+| 日预算只存在于进程内存（重启归零） | `BudgetStore`（`budget.json` 0600），启动恢复、每次扣令牌写回 | 跨 CLI/MCP 进程共享 800/日预算 |
+| 聚合翻页无上限（爆款笔记/大账号可产生数百请求） | `AggregateLimits { max_pages, max_items }`；`Collected.truncated`；`--limit` 前置 + 硬上限 500；`--comments` 默认 100 | 防止一次命令耗尽预算 |
+| 审计只写不可读、写失败静默、`im send` 硬编码 ok | `audit_log.state` 四态 + `audit_query` + `audit list`；写操作 `attempt/blocked/success/failed`；审计失败 stderr 告警 + 非零退出；`im send` 按响应判定 | 失败可见、可审计 |
+| MCP HTTP 可绑任意地址且无鉴权 | 非回环地址必须 `--token`；`Authorization: Bearer` 或 `x-xhsctl-token` 校验 | 防未授权访问 |
+| 库层写方法可被外部直接调用 | `pgy::send_invite`、`live::send_comment`、`pc::report_*`/`sync_search_history*`、`push::send_*`（多数）降级 `pub(crate)` + 写门说明；协议测试用方法 `#[doc(hidden)]` | CLI/MCP 不暴露写面 |
+| 媒体下载不受限流/预算/张数约束 | `download_media_to_dir_with`：逐 URL 令牌 + 预算落盘 + 张数 60 / 体积 300 MiB 上限；`cmd_download` 复用 API 限流状态（含减半） | CDN 下载纳入同一护栏 |
+| 发布无前置校验/无历史/无素材复用 | `publish_check` 7 项检查（未过阻止 `--yes`）；`publish_history`（含上传产物）；`assets`（含视频封面缓存）；发布成功自动入指标库 | 发布更稳、可追溯 |
+| `image_dimensions` 仅 PNG/JPEG/GIF/WEBP 且 MIME 固定 `image/png` | 增加 BMP/TIFF 解析 + `image_mime_type` 按文件头识别 | 上传请求头正确 |
+| `xhs_research` 丢弃 analysis、`fields` 仅顶层 | MCP `xhs_research` 返回 analysis + 去重；`fields` 支持点路径；`summary=true` 默认摘要；`limit` 前置 | 省上下文且信息完整 |
+| 文档过期/失实（architecture/comparison/parity 多处矛盾） | 统一更新为 M0–M10 实际状态；新增 `config show` 补齐 `policy.rs` 注释中的命令 | 文档与实现一致 |
 
 ## 2. 微基准（本机 macOS arm64）
 
@@ -29,15 +39,19 @@
 - `unsafe_code = "deny"`（全仓 0 处 unsafe）；
 - production 代码没有 `TODO` / `FIXME` / `unimplemented!` / `todo!`；
 - 裸 `unwrap()` 只出现在 `#[cfg(test)]` 测试里（生产代码用 `?` / `expect("不变量")`）；
-- 签名层纯函数、无 I/O；状态机（`session/`）不触网；I/O 只在 `http/client.rs`、
-  `api/*`、`download.rs`；
-- 错误分类统一走 `error::ErrorKind` → 退出码 0–8，风控错误带 `verifyuuid`/`verifytype` 诊断。
+- 签名层纯函数、无 I/O；状态机（`session/`）不触网；analytics / publish_check 纯逻辑；
+- 错误分类统一走 `error::ErrorKind` → 退出码 0–8，风控错误带 `verifyuuid`/`verifytype` 诊断；
+- 所有真实账号测试默认 `#[ignore]`，需 `XHSCTL_LIVE=1` 且风控未暂停。
 
 ## 4. 已知技术债 / 后续可做
 
 | 项 | 说明 |
 |---|---|
-| `api/pc.rs` 偏长（~2 千行） | 40+ 方法 + 聚合循环；如需拆分可按域分文件，纯重排、不影响行为 |
-| `PcSignContext` 每次签名克隆 6 个版本串 | 微基准里占比极小（~10µs 总耗时），暂不优化，避免引入生命周期噪声 |
-| `main.rs` / `mcp.rs` 命令分发重复的「加载 API → 调方法 → ensure_success」 | 可抽小宏/helper 收敛，等 M5 加入 Creator 命令时一并整理 |
+| `api/pc.rs`、`src/main.rs`、`src/mcp.rs` 偏长 | 40+ 方法/大量只读命令/32 个工具集中定义；如需拆分可按域分文件，纯重排不影响行为 |
+| `main.rs` 与 `mcp.rs` 的「加载 API → 调方法 → ensure_success」仍有少量重复 | 可抽公共 helper/宏收敛 |
+| `PcSignContext` 每次签名克隆 6 个版本串 | 微基准里占比极小（~10µs 总耗时），暂不优化 |
+| 蒲公英 / 千帆客户端尚未接入令牌桶 | CLI 已检查 `risk.json` 守卫并识别 461/471，但未走 `RateLimiter`/日预算；低频单请求使用风险可控 |
+| `live listen` 依赖会话里的 `RWP_LOGIN_TOKEN` | 无令牌时给出重新扫码登录提示；真实直播间事件尚未实测（等待账号风控恢复） |
+| 发布失败时上传产物的「重试复用」只落库（`publish_history.uploads`） | 暂未提供按历史 fileIds 直接重提的命令，避免绕过发布前检查 |
+| 账号粉丝变化 / Creator 后台统计 | 尚未验证接口可得性，未纳入 `overview`（避免臆造数据） |
 | release.yml 的 musl 交叉构建 | 尚未在真实 tag 上验证（需 `musl-gcc` + BoringSSL cmake） |

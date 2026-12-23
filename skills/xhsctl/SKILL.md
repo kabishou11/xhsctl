@@ -1,59 +1,127 @@
 ---
 name: xhsctl
-description: 小红书 CLI 与 MCP 工具（xhsctl）使用指南。当用户需要搜索小红书笔记或用户、查看笔记详情与评论、浏览用户主页、获取首页推荐、做选题调研、追踪笔记数据或下载去水印素材时使用。
+description: 小红书 CLI 与 MCP 工具（xhsctl）使用指南。当用户需要搜索小红书笔记或用户、查看笔记详情与评论、浏览用户主页、获取首页推荐、做选题与对标调研、追踪与复盘笔记数据、管理发布素材与预览发布、查看通知与私信待处理清单、或下载去水印素材时使用。
 ---
 
 # xhsctl — 小红书控制面
 
-`xhsctl` 是小红书的 CLI + MCP 工具（学习用途，禁止商用）。只读优先；
-写操作默认关闭（需要 `--yes` 单次确认）；不做无人值守循环、自动互动、多账号矩阵。
+`xhsctl` 是小红书的 CLI + MCP 工具（**学习用途，禁止商用**）。默认只读；
+遇到写操作先向用户确认。**不做**无人值守循环、自动互动、多账号矩阵、验证码绕过。
+
+## 操作分级（务必遵守）
+
+| 级别 | 含义 | 例子 |
+|---|---|---|
+| **只读联网** | 读取平台数据，受默认限流/日预算约束 | `search`、`note`、`comments`、`user`、`research`、`notify`、`im chats`、`live room`、`pgy/qf` 只读、`discover`、`collect`、`live listen` |
+| **本地写** | 只改本机文件/数据库，不触网 | `track`、`topic`、`benchmark`、`asset`、`export`、`db backup`、`db restore --yes`、`risk clear`、`audit list` |
+| **远端写** | 改平台状态，**必须用户明确同意**，单次、需 `--yes`、写审计 | `creator publish --yes`、`im send --yes` |
+
+写操作未确认时 CLI 以退出码 8（write-blocked）拒绝执行；MCP 不暴露任何远端写工具。
+
+## 运营工作流（调研 → 选题 → 发布 → 追踪 → 复盘 → 互动）
+
+```bash
+# 1) 调研与对标
+xhsctl research "露营装备" --limit 30 --save        # 互动分布 + 词频，并存入选题库
+xhsctl discover trending                            # 热搜词
+xhsctl user <user_url> --likes --limit 50           # 拆解对标（--notes/--likes/--collects 互斥）
+xhsctl benchmark add <user_url> --name "对标A" --tags 户外
+xhsctl pgy users --limit 20                         # 蒲公英博主；qf users 千帆分销
+
+# 2) 选题库 / 内容日历（本地 SQLite）
+xhsctl topic list --status planned
+xhsctl topic add "露营装备" --conclusion "中位点赞 300，封面用清单图" --plan-date 2026-12-31
+xhsctl topic update <id> --status drafted
+
+# 3) 发布（Creator，先预览检查，再人工确认）
+xhsctl asset add cover.png --tags 封面
+xhsctl creator publish --title "标题" --desc "正文" --topics "露营,装备" --images cover.png
+#   → 输出 checklist（title/desc/media/topics/privacy/post_time/duplicate）与 checklist_ok
+xhsctl creator publish --title "标题" --desc "正文" --images cover.png --yes   # 检查全过才放行
+
+# 4) 追踪（只读联网 + 本地写）
+xhsctl track "<note_url_with_xsec_token>"           # 需要分享链接里的 xsec_token
+xhsctl track --all --limit 50                       # 批量刷新（token 失效会给重新登记提示）
+
+# 5) 复盘（纯本地）
+xhsctl report --days 7                              # 速率/每日分桶/拐点/同账号排名/互动构成
+xhsctl overview --days 7 --offline                  # 近 7 天表现（--offline 不查通知）
+xhsctl export --out report.csv --series             # 时间序列 CSV；--json 写 JSON
+
+# 6) 互动与私域（只读）
+xhsctl notify inbox --limit 20                      # 未读计数 + @ + 私信未读聚合，给待处理清单
+xhsctl comments "<note_url>" --limit 100            # 高频词 / 作者回复率 / 待回复评论
+xhsctl im inbox --limit 20                          # 私信未读会话 + 待处理
+```
 
 ## CLI 速查
 
 | 场景 | 命令 |
 |---|---|
-| 登录（扫码） | `xhsctl login` |
-| 登录状态 | `xhsctl status` |
-| 自己的信息 | `xhsctl me` |
-| 搜索笔记 | `xhsctl search "关键词" [--sort 0..4] [--note-type 0..2] [--limit N]` |
-| 搜索用户 | `xhsctl search "关键词" --users` |
-| 笔记详情 | `xhsctl note <url>`（`--comments` 拉全部评论） |
-| 用户信息 / 笔记 | `xhsctl user <url>`（`--notes` 拉全部笔记） |
-| 首页推荐 | `xhsctl feed [--category homefeed_recommend] [--limit 20]` |
-| 选题调研 | `xhsctl research "关键词" --limit 20` |
-| 追踪笔记数据 | `xhsctl track <url>`，之后 `xhsctl report --days 7` |
-| 导出 CSV | `xhsctl export --out notes.csv` |
+| 登录（扫码 / 手机 / Cookie） | `xhsctl login`（终端渲染二维码）、`login --phone 138...`、`login --cookie <文件或字符串>` |
+| 状态 / 自检 / 配置 | `xhsctl status`、`doctor`、`config show` |
+| 搜索（6 维筛选） | `xhsctl search "关键词" [--sort 0..4] [--note-type 0..2] [--note-time 0..3] [--note-range 0..3] [--distance 0..2] [--geo JSON] [--limit N]` |
+| 搜索用户 / 联想 / onebox / 筛选 | `search "词" --users`、`discover onebox "词"`、`discover filter "词" --search-id <id>` |
+| 笔记与评论 | `note <url>`、`note <url> --comments --limit 100`、`comments <url>` |
+| 用户 | `user <url>`（`--notes` / `--likes` / `--collects`，`--limit`） |
+| 发现 | `discover trending` / `channels` / `board <user_id>` / `dqa <source>` |
+| 选题与对标 | `research "词" --save`、`topic add|list|update|remove`、`benchmark add|list|remove` |
+| 蒲公英 / 千帆（只读） | `pgy categories|users|user|fans|fans-history|notes|self-info`、`qf categories|users|user|cooperation|shop|item|fans` |
+| 批量采集 | `collect user <url>`、`collect search "词"`（`--out`、`--limit`、`--with-media`） |
+| 追踪 / 复盘 | `track <url>`、`track --all`、`report --days 7`、`overview`、`export` |
+| 数据库维护 | `db backup --out file`、`db restore file --yes` |
+| 素材 / 发布历史 | `asset add|list|remove`、`creator history`、`creator publish ... [--asset-ids 1,2]` |
+| 通知 / 私信 / 直播 | `notify unread|mentions|likes|connections|inbox`、`im chats|history|unread|following|inbox`、`live categories|square|room|listen` |
 | 下载去水印 | `xhsctl download <url> --out dir` |
-| 自检 | `xhsctl doctor` |
-| Creator 登录 | `xhsctl creator login`（`creator status` / `creator logout`） |
-| Creator 账号 / 作品 / 话题 | `xhsctl creator me`、`xhsctl creator notes --limit N`、`xhsctl creator topics "关键词"` |
-| Creator 发布图文 | 先预览：`xhsctl creator publish --title T --desc D --topics "a,b" --images a.png,b.png`；确认后加 `--yes` 单次发布 |
-| Creator 发布视频 | 先预览：`xhsctl creator publish --title T --desc D --video demo.mp4`（自动抽帧封面并展示元数据）；确认后加 `--yes` 单次发布 |
-| 直播 | `xhsctl live categories`、`xhsctl live square`、`xhsctl live room <room_id>` |
-| 私信（只读） | `xhsctl im chats`、`xhsctl im history <user_id>`、`xhsctl im unread`、`xhsctl im following` |
-| 私信发送 | 仅用户明确同意后：`xhsctl im send <user_id> --content "..." --yes`（单次写操作） |
-| MCP 服务 | `xhsctl mcp`（stdio）或 `xhsctl mcp --http 127.0.0.1:8765` |
+| 审计 / 风控 | `xhsctl audit list`、`risk status|verify|clear` |
+| MCP | `xhsctl mcp`（stdio）、`xhsctl mcp --http 127.0.0.1:8765`（非回环需 `--token`） |
 
 所有命令支持 `--format auto|json|table`（`auto`：终端表格、管道 JSON 信封
-`{ok, schema_version, data, error, meta}`）。
+`{ok, schema_version, data, error, meta}`）。列表命令的 `meta` 常带 `truncated`（触达上限）。
 
 ## 退出码
 
 `0` 成功 · `1` 通用 · `2` 用法 · `3` 未登录 · `4` 限流 · `5` 不存在 ·
 `6` 风控验证（交人工）· `7` 协议漂移 · `8` 写操作被拦截
 
-## MCP 工具（13 个只读）
+## MCP 工具（32 个只读）
 
-`xhs_status` · `xhs_get_me` · `xhs_search_notes` · `xhs_search_users` ·
-`xhs_search_suggest` · `xhs_get_note` · `xhs_get_note_comments` ·
-`xhs_get_user` · `xhs_get_user_notes` · `xhs_get_feed` ·
-`xhs_get_notifications` · `xhs_download_note` · `xhs_research`
+- 基础：`xhs_status` · `xhs_doctor` · `xhs_risk_status` · `xhs_get_me` · `xhs_download_note`
+- 搜索与发现：`xhs_search_notes` · `xhs_search_users` · `xhs_search_suggest` · `xhs_search_filter` · `xhs_get_trending`
+- 笔记与用户：`xhs_get_note` · `xhs_get_note_comments` · `xhs_get_user` · `xhs_get_user_notes` · `xhs_get_user_likes` · `xhs_get_user_collects` · `xhs_get_feed`
+- 调研与运营：`xhs_research` · `xhs_list_tracked` · `xhs_report` · `xhs_audit_list` · `xhs_publish_preview`
+- 通知与创作：`xhs_get_notifications` · `xhs_get_notifications_detail` · `xhs_get_creator_notes` · `xhs_get_creator_topics`
+- 私域与竞品：`xhs_live_room` · `xhs_im_chats` · `xhs_im_history` · `xhs_pgy_users` · `xhs_pgy_user_detail` · `xhs_qf_users`
 
-常用参数：`limit`（截断 items）、`fields`（字段投影，节省上下文）。
+写操作（点赞/收藏/评论/关注/私信发送/发布提交/蒲公英邀请）不在 MCP 暴露；`xhs_publish_preview` 是纯本地预览。
+
+## 省上下文示例
+
+```json
+{
+  "name": "xhs_search_notes",
+  "arguments": {
+    "query": "露营装备",
+    "limit": 20,
+    "fields": ["id", "note_card.display_title", "note_card.user.nickname", "note_card.interact_info.liked_count", "xsec_token"]
+  }
+}
+```
+
+- `limit` 会前置到抓取阶段（最多 500）；`fields` 支持点路径；`summary: true` 对笔记条目套用默认摘要字段集。
+- 只要标题/互动数时用 `summary: true`；传 `fields` 时以 `fields` 为准。
+- `xhs_get_note_comments` / `xhs_get_user_notes` / `xhs_get_user_likes` / `xhs_get_user_collects` 的 `limit` 会限制拉取页数，避免爆款笔记/大账号耗尽日预算。
+
+## 461/471 处置三步
+
+1. 停止调用（命令已退出码 6，自动写 `~/.xhsctl/risk.json`，后续命令本地拦截，不重试不绕过）。
+2. 提示用户在官方 App 完成安全验证（`xhsctl risk verify` 有步骤说明）。
+3. 验证完成后 `xhsctl risk clear`（限流减半 0.5 rps），再用 `xhsctl me` 单条低频确认恢复。
 
 ## 最佳实践
 
-- 搜索/翻页尽量带 `limit`；读长评论用 `fields` 裁剪。
-- 每次会话只做只读查询；发布、评论、点赞等写操作必须用户明确确认。
-- 遇「风控验证」（HTTP 461/471，退出码 6）：停止自动化调用，提示用户在 App 内完成验证。
+- 搜索/翻页尽量带 `limit`（默认硬上限 500）；读长评论用 `fields` 裁剪。
+- 只读查询为主；`creator publish` / `im send` 必须先得到用户明确同意再加 `--yes`（单次执行、留审计）。
+- 定时刷新不要做后台循环：需要时手动运行 `xhsctl track --all`（单次幂等）。
+- 数据在 `~/.xhsctl/`（`session.json`、`creator_session.json`、`risk.json`、`budget.json`、`xhsctl.db`、`covers/`），勿外传。
 - 项目主页：https://github.com/kabishou11/xhsctl

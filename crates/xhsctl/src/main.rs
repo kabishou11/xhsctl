@@ -601,6 +601,13 @@ enum CollectAction {
     },
 }
 
+/// 配置展示子命令（只读）。
+#[derive(Subcommand)]
+enum ConfigAction {
+    /// 显示默认限流 / 重试参数与本地文件路径
+    Show,
+}
+
 /// 指标库维护子命令。
 #[derive(Subcommand)]
 enum DbAction {
@@ -785,6 +792,11 @@ enum Command {
     Db {
         #[command(subcommand)]
         action: DbAction,
+    },
+    /// 配置与本地路径（只读）
+    Config {
+        #[command(subcommand)]
+        action: ConfigAction,
     },
     /// 选题调研：搜索 + 聚合统计（中位数/分位数/标题词频）；--save 写入选题库
     Research {
@@ -1075,6 +1087,7 @@ async fn run(cli: Cli) -> Result<(Value, Value), CtlError> {
         Command::Export { out, series, json } => cmd_export(&out, series, json),
         Command::Overview { days, offline } => cmd_overview(days, offline).await,
         Command::Db { action } => cmd_db(&action),
+        Command::Config { action } => cmd_config(&action),
         Command::Research {
             keyword,
             limit,
@@ -1714,6 +1727,8 @@ pub(crate) fn cmd_doctor() -> Result<(Value, Value), CtlError> {
     );
     report.insert("risk_active".to_owned(), json!(risk.active()));
     report.insert("risk_status".to_owned(), json!(risk.status));
+    report.insert("risk_triggered_at".to_owned(), json!(risk.triggered_at));
+    report.insert("risk_recovered_at".to_owned(), json!(risk.recovered_at));
     report.insert("risk_rate_halved".to_owned(), json!(risk.rate_halved));
     let budget_store = BudgetStore::default_location();
     let today = xhsctl_core::policy::unix_day_from_ms(now_ms());
@@ -1732,12 +1747,32 @@ pub(crate) fn cmd_doctor() -> Result<(Value, Value), CtlError> {
         "budget_remaining_today".to_owned(),
         json!(xhsctl_core::policy::DEFAULT_DAILY_BUDGET.saturating_sub(used_today)),
     );
-    let audit_count = if db_path.exists() {
-        Db::open(&db_path).ok().and_then(|db| db.audit_count().ok())
-    } else {
-        None
-    };
+    let mut audit_count = None;
+    let mut tracked_notes = None;
+    if db_path.exists()
+        && let Ok(db) = Db::open(&db_path)
+    {
+        audit_count = db.audit_count().ok();
+        tracked_notes = db.tracked_notes().ok().map(|notes| notes.len());
+    }
     report.insert("audit_count".to_owned(), json!(audit_count));
+    report.insert("tracked_notes".to_owned(), json!(tracked_notes));
+    report.insert(
+        "db_bytes".to_owned(),
+        json!(std::fs::metadata(&db_path).map_or(0, |meta| meta.len())),
+    );
+    let skill_path = home_dir().join(".agents/skills/xhsctl/SKILL.md");
+    report.insert("skill_installed".to_owned(), json!(skill_path.exists()));
+    let mcp_targets = mcp_config_targets("auto");
+    let mcp_clients: Vec<Value> = mcp_targets
+        .iter()
+        .map(|(name, path)| {
+            let installed =
+                std::fs::read_to_string(path).is_ok_and(|text| text.contains("\"xhsctl\""));
+            json!({"client": name, "config": path.display().to_string(), "installed": installed})
+        })
+        .collect();
+    report.insert("mcp_clients".to_owned(), json!(mcp_clients));
     Ok((Value::Object(report), json!({})))
 }
 
@@ -3201,6 +3236,52 @@ async fn cmd_download(url: &str, out: &str) -> Result<(Value, Value), CtlError> 
         }),
         json!({"count": saved.len()}),
     ))
+}
+
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "与其它命令函数保持统一签名，便于 run() 分发"
+)]
+fn cmd_config(action: &ConfigAction) -> Result<(Value, Value), CtlError> {
+    match action {
+        ConfigAction::Show => {
+            let rate = xhsctl_core::policy::RateLimitConfig::default();
+            let retry = xhsctl_core::policy::RetryPolicy::default();
+            let dir = xhsctl_core::store::app_dir();
+            Ok((
+                json!({
+                    "rate_limit": {
+                        "requests_per_second": rate.requests_per_second,
+                        "burst": rate.burst,
+                        "daily_budget": rate.daily_budget,
+                        "jitter_fraction": rate.jitter_fraction,
+                    },
+                    "retry": {
+                        "max_retries": retry.max_retries,
+                        "base_delay_ms": retry.base_delay_ms,
+                        "max_delay_ms": retry.max_delay_ms,
+                    },
+                    "overrides": {
+                        "env": [
+                            "XHSCTL_HOME：会话 / 指标库 / 预算 / 封面缓存目录（默认 ~/.xhsctl）",
+                            "XHSCTL_LIVE=1：允许运行真实账号只读冒烟测试",
+                        ],
+                        "note": "限流与重试为内置保守默认值，不提供在线调大参数的命令",
+                    },
+                    "files": {
+                        "home": dir.display().to_string(),
+                        "session": dir.join("session.json").display().to_string(),
+                        "creator_session": dir.join("creator_session.json").display().to_string(),
+                        "risk": dir.join("risk.json").display().to_string(),
+                        "budget": dir.join("budget.json").display().to_string(),
+                        "db": dir.join("xhsctl.db").display().to_string(),
+                        "covers": dir.join("covers").display().to_string(),
+                    },
+                }),
+                json!({}),
+            ))
+        }
+    }
 }
 
 /// 内嵌的 SKILL.md（`skills/xhsctl/SKILL.md`）。

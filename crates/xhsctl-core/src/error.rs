@@ -127,7 +127,9 @@ impl ErrorKind {
             Self::Failure => "查看上方错误信息；需要更多细节可加 --verbose",
             Self::Usage => "运行 xhsctl --help 查看用法",
             Self::NotLoggedIn => "运行 xhsctl login 完成登录",
-            Self::RateLimited => "已达限流或每日预算，稍后重试（可用 xhsctl config 调整限流参数）",
+            Self::RateLimited => {
+                "已达限流或每日预算，稍后重试（可运行 xhsctl config show 查看限流参数）"
+            }
             Self::NotFound => "确认目标 ID 或链接是否正确",
             Self::RiskVerify => "已暂停：运行 xhsctl risk verify 交人工扫码验证；恢复后限流减半",
             Self::ProtocolDrift => "平台协议可能已更新，运行 xhsctl doctor 检查或升级 xhsctl",

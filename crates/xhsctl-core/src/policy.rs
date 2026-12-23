@@ -25,7 +25,7 @@ pub const DEFAULT_BASE_DELAY_MS: u64 = 500;
 /// 默认退避上限（毫秒）。
 pub const DEFAULT_MAX_DELAY_MS: u64 = 8_000;
 
-/// 限流配置（可序列化，CLI `xhsctl config` 用）。
+/// 限流配置（可序列化，CLI `xhsctl config show` 展示用）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RateLimitConfig {
     /// 平均每秒请求数。

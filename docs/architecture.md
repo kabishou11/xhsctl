@@ -1,6 +1,6 @@
 # 架构
 
-> 本文件随里程碑更新。当前状态：M1 地基进行中（协议核心层已落地，CLI / MCP 尚未接入）。
+> 本文件随里程碑更新。当前状态：**M0–M10 完成**（协议核心、PC 读接口、CLI、MCP、Creator 登录/发布、IM/直播、蒲公英/千帆、风控与合规防护、运营化功能集）。
 
 ## 1. 仓库形态
 
@@ -9,8 +9,8 @@
 ```
 xhsctl/
 ├── crates/
-│   ├── xhsctl-core/   库：协议、签名、会话状态机、接口域（后续：存储、限流、错误）
-│   └── xhsctl/        二进制：CLI 与 MCP 服务（后续里程碑接入）
+│   ├── xhsctl-core/   库：协议、签名、会话状态机、接口域、存储、限流、错误、运营分析
+│   └── xhsctl/        二进制：clap CLI 与 MCP 服务（stdio / Streamable HTTP）
 ├── docs/spec/         上游行为规格（重写的唯一依据）
 ├── docs/m0/           M0 技术验证与许可报告
 ├── spikes/            一次性验证程序（不入 workspace）
@@ -23,20 +23,30 @@ xhsctl/
 ## 2. 分层
 
 ```
-┌─────────────────────────────────────────────────────────────┐
-│ api/         接口域客户端（当前：pc_login 冷启动链）           │
-├─────────────────────────────────────────────────────────────┤
-│ params.rs    签名请求参数装配（对应上游 generate_request_params）│
-├──────────────────────────────┬──────────────────────────────┤
-│ session/  会话状态机          │ http/   HTTP 线上形态         │
-│  材料表 / tier 决策树 / 状态机 │  28 张头顺序表 / 有序 Cookie  │
-│  b1 运行时 / 签名上下文 / 档案 │  契约校验 / wreq 传输层       │
-├──────────────────────────────┴──────────────────────────────┤
-│ sign/        纯 Rust 签名（MNS / x-s / x-s-common / b1 /      │
-│              ids / ssk / profileData / x-rap-param）          │
-├─────────────────────────────────────────────────────────────┤
-│ profile.rs   版本常量（webBuild / signVersion / UA / 站点基址） │
-└─────────────────────────────────────────────────────────────┘
+┌───────────────────────────────────────────────────────────────┐
+│ crates/xhsctl：CLI（32+ 命令）+ MCP（32 个只读工具）+ 输出信封  │
+├───────────────────────────────────────────────────────────────┤
+│ 运营层：analytics（复盘）/ publish_check（发布前检查）           │
+│         db（SQLite：notes/metrics/audit/topics/benchmarks/     │
+│             assets/publish_history）/ model（摘要/聚合/词频）   │
+├───────────────────────────────────────────────────────────────┤
+│ api/    业务域客户端：pc / pc_auth / pc_login / creator /       │
+│         creator_login / live / im / push / pgy / qf / video     │
+├───────────────────────────────────────────────────────────────┤
+│ params.rs   签名请求参数装配（generate_request_params）          │
+├──────────────────────────────┬────────────────────────────────┤
+│ session/  会话状态机          │ http/  HTTP 线上形态            │
+│  材料表 / tier 决策树 / 状态机 │  28 张头顺序表 / 有序 Cookie    │
+│  b1 运行时 / 签名上下文 / 档案 │  契约校验 / wreq 传输层 + WS    │
+├──────────────────────────────┴────────────────────────────────┤
+│ sign/   纯 Rust 签名（MNS / x-s / x-s-common / b1 / ids / ssk / │
+│         profileData / x-rap-param / Creator 上传签名 / XYW）     │
+├───────────────────────────────────────────────────────────────┤
+│ policy.rs  限流/预算/退避/状态分类   error.rs  退出码 0–8        │
+│ store.rs   会话/风控/预算持久化（0600）  vm/ 内嵌 QuickJS        │
+├───────────────────────────────────────────────────────────────┤
+│ profile.rs  版本常量（webBuild / signVersion / UA / 站点基址）   │
+└───────────────────────────────────────────────────────────────┘
 ```
 
 | 模块 | 职责 | 对应上游 |
@@ -46,82 +56,74 @@ xhsctl/
 | `http/tables.rs` | 28 张请求头顺序表 | `params.py` 的 `*_HEADER_ORDER` |
 | `http/cookies.rs` | `HostCookieStore`：按 host 隔离、登记序穿插、双视图 | `xhs_core/cookies.py` |
 | `http/mod.rs` | `ordered_wire_headers` 契约校验、选表逻辑 | `xhs_core/http.py` |
-| `http/client.rs` | `WireClient`：wreq Chrome 模拟、有序头发送、Set-Cookie 提取 | `BrowserHttpClient` |
-| `session/material.rs` | MNS 档位材料与 tier 决策树 | `state.py` 的 `mnsStages` / `resolve_mns_tier` |
-| `session/state.rs` | `PcSessionState` / `CreatorSessionState` | `state.py` 的 `*SessionState` |
-| `session/b1_runtime.rs` | b1 模板常量与 `to_b1_options` | `B1RuntimeState` / `CreatorB1RuntimeState` |
-| `session/context.rs` | `next_sign_context` 装配 | `state.py` 的 `next_sign_context` |
-| `session/device.rs` | `PcDeviceProfile` 编排（纯状态） | `PcDeviceProfile` |
-| `session/dsl.rs` | DS 锚点解析与格式化 | `dsl.py` / `state.py` |
+| `http/client.rs` | `WireClient`：wreq Chrome 模拟、有序头发送、Set-Cookie、WebSocket | `BrowserHttpClient` |
+| `session/` | 材料表 / tier 决策树 / 状态机 / b1 运行时 / 签名上下文 / 设备档案 / DS 锚点 | `state.py` 等 |
 | `params.rs` | 校验 + 签名 + 头模板 → 可发送请求 | `generate_request_params` |
-| `api/pc_login.rs` | PC 冷启动链、webprofile、二维码/手机号登录、签名请求编排 | `XHSLoginApi` |
-| `api/pc_auth.rs` | `PcAuth`：Cookie 校验、`acw_tc` 抽离、用户 ID 与快照 | `XHSPcAuth` |
-| `api/creator.rs` | `CreatorProfile` / `CreatorApi`：Creator 签名装配与读接口（user_info、topic、location、posted notes） | `XHS_Creator_Apis`（子集） |
-| `api/pgy.rs` | 蒲公英客户端（轻签名 `x-s`/`x-t` + ensure_ascii JSON） | `PuGongYingAPI` |
-| `api/qf.rs` | 千帆客户端（无签名） | `QianFanAPI` |
-| `api/pc.rs` | `PcApi`：通用签名请求装配（`_request_params` 12 步）、限流重试、`bootstrap` / `get_user_me` / `search_note` | `XHS_Apis` |
-| `store.rs` | 会话持久化（`~/.xhsctl/session.json`，0600） | — |
-| `db.rs` | SQLite 指标库（`~/.xhsctl/xhsctl.db`：notes / note_metrics / audit_log） | — |
-| `model.rs` | 笔记摘要提取、计数解析、选题聚合（中位数/分位数/词频） | — |
-| `download.rs` | 去水印媒体下载（UA + referer 的浏览器式请求） | `download_util.py` |
-| `vm/` | 内嵌 QuickJS（rquickjs）执行 `websectiga` 程序；宿主环境 `harness.js` | `websectiga_cli.js` + `websectiga_env.js` |
-| `crates/xhsctl/` | 二进制：clap CLI（login/status/me/search/note/user/feed/doctor）+ MCP stdio 服务（13 工具）、输出信封与退出码 | `main.py` + 各 demo |
-| `policy.rs` | 令牌桶限流 + 日预算、状态分类、指数退避与 461/471 停机 | —（上游缺失） |
-| `error.rs` | 退出码约定（0–8）、错误类别与下一步提示 | —（上游缺失） |
+| `api/pc.rs` | `PcApi`：40+ PC 读接口、12 步装配、RAP/xy/缓存头、翻页聚合上限 | `XHS_Apis` |
+| `api/pc_login.rs` / `api/pc_auth.rs` | 冷启动 9 步、webprofile、二维码/手机号登录、`PcAuth` | `XHSLoginApi` / `XHSPcAuth` |
+| `api/creator.rs` / `api/creator_login.rs` | Creator 12 步登录、`_dsf`、读接口、图文/视频发布链 | `XHS_Creator_Apis` / `XHS_Creator_Login_Apis` |
+| `api/video.rs` | 自写 MP4（ISO BMFF）解析 → OpenH264 首帧 → JPEG 封面与元数据 | `xhs_creator_util.py` |
+| `api/live.rs` / `api/im.rs` / `api/push.rs` | 直播域与消息域 HTTP、手写 protobuf/RWP 帧、RSA 私信、WebSocket 推送客户端 | `XHSLiveAPI` |
+| `api/pgy.rs` / `api/qf.rs` | 蒲公英（轻签名）与千帆（无签名）只读客户端 | `PuGongYingAPI` / `QianFanAPI` |
+| `store.rs` | 会话 / Creator 会话 / 风控 `risk.json` / 预算 `budget.json`（均 0600） | — |
+| `db.rs` | SQLite：notes、note_metrics、audit_log、topics、benchmarks、assets、publish_history | — |
+| `analytics.rs` / `publish_check.rs` | 复盘指标（速率/分桶/拐点/排名）与发布前检查清单 | — |
+| `model.rs` | 笔记摘要、计数解析、选题与评论聚合、列表去重、路径清洗 | — |
+| `download.rs` | 去水印媒体下载（限流 + 日预算 + 张数/体积上限） | `xhs_utils/data_util.py` |
+| `vm/` | 内嵌 QuickJS（rquickjs）执行 `websectiga` 与 Creator `_dsf` | `websectiga_cli.js` + `websectiga_env.js` |
+| `policy.rs` / `error.rs` | 令牌桶限流 + 日预算、状态分类、退避、461/471 停机；退出码 0–8 | —（上游缺失） |
+| `crates/xhsctl/` | clap CLI、rmcp MCP（stdio / Streamable HTTP）、输出信封与退出码 | `main.py` + 各 demo |
 
 ## 3. 一次签名请求的数据流
 
 ```
-调用方（后续：pc/ 业务接口）
+调用方（CLI / MCP / core API）
   │  api 路径 + body + method
   ▼
-PcDeviceProfile::next_sign_context()
-  │  tier 决策（fingerprint_ready → 0301；安全域 → 0201；其余 → 0101）
-  │  材料选择（具名档案或三档默认）
-  │  mns_seq += 1，version 随机
+next_sign_context()  →  tier 决策 + 材料选择 + seq 递增
   ▼
-PcDeviceProfile::current_b1()          b1 运行时 → generate_b1
-  │
+params::generate_request_params() → sign_full（MNS → x-s → x-s-common）+ 追踪头 + 头模板
   ▼
-params::generate_request_params()
-  │  sign_full：MNS 三档 → x-s 信封 → x-s-common
-  │  追踪头（x-b3-traceid / x-xray-traceid）
-  │  头模板（含 client hints / content-type / xy-direction）
+http::ordered_wire_headers()  按顺序表校验并重排，违反契约报 Drift
   ▼
-http::ordered_wire_headers()           按顺序表校验并重排，违反契约报 Drift
-  │  Cookie 由 HostCookieStore::cookies_for_url 按 host 组装
+acquire_token()              令牌桶 + 日预算（写回 budget.json）
   ▼
-http::client::WireClient::execute()    wreq（Chrome 模拟、默认头关闭）发出
-  │
+WireClient::execute()        wreq（Chrome 模拟、默认头关闭）发出
   ▼
-响应：Set-Cookie → HostCookieStore + PcDeviceProfile::update_cookies
+状态分类：2xx 成功 / 429·5xx 退避重试（最多 3 次）/ 461·471 立即 RiskVerify 交人工
+  ▼
+响应：Set-Cookie → HostCookieStore + profile 回写
 ```
+
+Creator、直播域走同一套 `RateLimiter` / `RetryPolicy` / `classify_status` / `RiskVerify`；
+直播域的 POST 与 Creator 发布提交不自动重试，避免重复写。
 
 ## 4. 设计原则
 
-- **常量外置。** `webBuild`、`signVersion`、UA、TLS 模拟档案互相绑定，全部放进
-  `ClientProfile` / `ReleaseProfile`，平台更新时改配置不改编译。
-- **状态与 I/O 分离。** 会话状态机、设备档案、b1 运行时是纯状态对象，
-  不做网络请求，可脱离 HTTP 单测（`session/` 下 30+ 项测试）。
-- **契约显式化。** 头顺序表是最核心的风控契约：缺头或多头直接报 `Drift`，
-  不做静默兜底。
+- **常量外置。** `webBuild`、`signVersion`、UA、TLS 模拟档案全部放进 profile，平台更新改配置不改编译。
+- **状态与 I/O 分离。** 会话状态机、设备档案、b1 运行时、analytics、publish_check 都是纯逻辑，可单测。
+- **契约显式化。** 头顺序表缺头/多头直接报 `Drift`；写操作单次发送，不自动重发。
 - **无 unsafe。** workspace 级 `unsafe_code = "deny"`。
-- **默认限流是产品的一部分。** 令牌桶（默认 1 rps / 突发 3 / 日预算 800 / 抖动）
-  与 429、5xx 的指数退避（最多 3 次）、461/471 立即停机交人工；
-  错误按退出码 0–8 分类并带「下一步命令」提示。
-- **边界用 trait。** 服务端下发的程序（`websectiga`）通过 `WebsectigaRuntime`
-  trait 注入，纯算法层不感知 JS 引擎实现。
-- **正确性以向量锁定。** 签名层有 194 项已知答案测试（与参考实现逐字节一致）；
-  b1 有「模板 → 选项 → 加密」全链对拍；HTTP 线形态有本地回显服务端断言头序；
-  冷启动链有端到端 mock 服务端测试（真实的 X25519 + AES-256-GCM 握手）。
+- **默认限流与合规是产品的一部分。** 1 rps / 突发 3 / 日预算 800（跨进程落盘）、
+  429/5xx 退避 3 次、461/471 停机并写 `risk.json`、恢复后限流减半。
+- **写门。** 库层写方法（`send_invite` / `send_comment` / `mark_messages_read` /
+  `report_note_metrics` 等）降级为 `pub(crate)` 或标记 `#[doc(hidden)]`，CLI/MCP 不暴露；
+  仅 `creator publish` 与 `im send` 保持单次 + `--yes` + 审计。
+- **正确性以向量锁定。** KAT 194 项与参考实现逐字节一致；b1 全链对拍；HTTP 线形态本地回显断言；
+  冷启动、Creator 登录、发布、直播/私信、推送 WS、合规护栏均有 mock 契约测试。
 
 ## 5. 路线图
 
 | 里程碑 | 内容 | 状态 |
 |---|---|---|
 | M0 | 技术验证、行为规格、许可审计 | 完成 |
-| M1 | 地基：签名、HTTP、会话、冷启动链、JS 引擎、限流/错误 | 进行中 |
-| M2 | 核心读接口 `pc/` + mock 契约测试 | 未开始 |
-| M3 | CLI 成型：读命令、输出信封、下载、SQLite、track/report/export | 未开始 |
-| M4 | MCP 与 Agent 适配 | 未开始 |
-| M5–M9 | Creator、IM/直播、长尾、发布工程、自有账号试运营 | 未开始 |
+| M1 | 地基：签名、HTTP、会话、冷启动链、JS 引擎、限流/错误 | 完成 |
+| M2 | PC 核心读接口 + mock 契约测试 | 完成 |
+| M3 | CLI、SQLite 指标库、track/report/export、下载 | 完成 |
+| M4 | MCP（stdio + HTTP）与 Agent 适配 | 完成 |
+| M5 | Creator 登录与图文/视频发布 | 完成 |
+| M6 | IM / 直播协议层、HTTP、WebSocket 与 CLI | 完成 |
+| M7 | 蒲公英 / 千帆客户端 | 完成 |
+| M8 | 发布工程与文档（README、CI、Dockerfile、release） | 完成（musl 交叉构建待真实 tag 验证） |
+| M9 | 风控暂停/恢复守卫、真实账号低频只读试运营 | 基础设施完成；真实账号待用户完成 App 验证后 `risk clear` |
+| M10 | 运营化：合规护栏、复盘、选题/对标、发布/素材、互动只读、MCP 只读扩展 | 完成 |

@@ -594,6 +594,7 @@ fn check_sign_full(vectors: &Value, keystreams: &Keystreams) -> Tally {
             dsl_pair: input["dslPair"].as_str().unwrap_or(""),
             keystreams,
             sign_count: opt_u32(input, "signCount").unwrap_or(0),
+            b1b1: None,
             web_ssk: web_ssk.as_ref(),
             ssk_random: opt_u32(input, "sskRandom").unwrap_or(0),
             profile: SignProfile {

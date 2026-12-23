@@ -221,6 +221,7 @@ impl PgyClient {
             dsl_pair: "",
             keystreams: Keystreams::embedded(),
             sign_count: 0,
+            b1b1: None,
             web_ssk: None,
             ssk_random: random32(),
             profile: SignProfile {

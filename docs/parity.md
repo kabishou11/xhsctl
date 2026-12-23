@@ -39,7 +39,8 @@
 | 业务：PC 读接口（bootstrap / get_user_me / search_note） | `apis/xhs_pc_apis.py` | 测试通过 | 通用签名请求装配（12 步）+ RAP + 限流重试；mock 契约测试；其余方法随 M2 补齐 |
 | 业务：PC 读接口（其余读方法） | `apis/xhs_pc_apis.py` | 测试通过 | 40+ 方法实装（翻页聚合、Cookie 回写、RAP/xy/`c_device_id`/缓存头、无痕图链接、`og:video` 提取）；`risk_qr_verify` 不做（合规） |
 | 业务：PC 写接口 | 同域 | 暂缓 | 按合规边界单次 + 人工确认 |
-| Creator 接口 / 发布 | `apis/xhs_creator_*.py` | 暂缓 | M5 |
+| Creator 读接口（get_user_info / get_topic / get_location_info / posted notes 分页） | `apis/xhs_creator_apis.py` | 测试通过 | CreatorProfile + CreatorApi：Creator 签名装配（b1b1、dsl_pair `undefined` 回落、完整 cookie 作签名串、头契约 CREATOR_NOTE_MANAGER* / CREATOR_SIGNED_POST）、note_manager → steady 档案切换、翻页聚合；登录链与发布链待 M5 余项 |
+| Creator 登录 / 发布（12 步冷链、`_dsf` 执行、上传/转码、XYW） | `xhs_creator_login_apis.py` / `xhs_creator_apis.py` | 暂缓 | M5 余项 |
 | 私信 / 直播 | `apis/xhs_live.py` 等 | 暂缓 | M6；弹幕、批量合作邀请列为高风险 |
 | 蒲公英（pgy） | `xhs_pugongying_apis.py` | 测试通过 | 签名头（只签 x-s/x-t 轻量路径，API 不含 query）、ensure_ascii JSON、类目解析、博主列表三步请求、详情/粉丝/笔记、self_info（不签名）、抓包回放、send_invite |
 | 千帆（qf） | `xhs_qianfan_apis.py` | 测试通过 | 无签名头模板、类目数据/分页、详情/合作/店铺/商品/粉丝（distribuitor 拼写原样保留） |

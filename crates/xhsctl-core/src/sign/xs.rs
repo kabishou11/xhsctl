@@ -182,6 +182,8 @@ pub struct SignFullInput<'a> {
     pub keystreams: &'a Keystreams,
     /// 会话内累计签名次数，进入 `x-s-common` 的 `x10`。
     pub sign_count: u32,
+    /// Creator 的 `b1b1`（`x-s-common` 的 `x0`），缺省 `"1"`。
+    pub b1b1: Option<&'a str>,
     /// webSsk 就绪后传入，用于派生 `x6` / `x7`。
     pub web_ssk: Option<&'a WebSsk>,
     /// 派生 webSsk 字段时使用的随机量。
@@ -292,7 +294,7 @@ pub fn sign_full(input: &SignFullInput<'_>) -> Result<SignFullOutput, MnsError> 
             input.dsl_pair,
             b1,
             &XsCommonOptions {
-                b1b1: None,
+                b1b1: input.b1b1,
                 sign_version: Some(input.profile.sign_version),
                 platform: Some(input.profile.platform),
                 app_id: Some(input.profile.app_id),

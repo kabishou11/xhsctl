@@ -2,12 +2,14 @@
 //!
 //! 按上游的六个接口域分子模块（`docs/spec/06`–`09`）。
 
+pub mod creator;
 pub mod pc;
 pub mod pc_auth;
 pub mod pc_login;
 pub mod pgy;
 pub mod qf;
 
+pub use creator::{CreatorApi, CreatorProfile, CreatorRequestOptions};
 pub use pc::{
     ApiError, ApiResult, Collected, HomefeedParams, PcApi, RequestBody, SearchNoteParams,
     TrendingQueriesParams, fetch_note_video_url, no_water_img_url, parse_note_url,

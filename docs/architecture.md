@@ -56,6 +56,9 @@ xhsctl/
 | `params.rs` | 校验 + 签名 + 头模板 → 可发送请求 | `generate_request_params` |
 | `api/pc_login.rs` | PC 冷启动链、webprofile、二维码/手机号登录、签名请求编排 | `XHSLoginApi` |
 | `api/pc_auth.rs` | `PcAuth`：Cookie 校验、`acw_tc` 抽离、用户 ID 与快照 | `XHSPcAuth` |
+| `api/creator.rs` | `CreatorProfile` / `CreatorApi`：Creator 签名装配与读接口（user_info、topic、location、posted notes） | `XHS_Creator_Apis`（子集） |
+| `api/pgy.rs` | 蒲公英客户端（轻签名 `x-s`/`x-t` + ensure_ascii JSON） | `PuGongYingAPI` |
+| `api/qf.rs` | 千帆客户端（无签名） | `QianFanAPI` |
 | `api/pc.rs` | `PcApi`：通用签名请求装配（`_request_params` 12 步）、限流重试、`bootstrap` / `get_user_me` / `search_note` | `XHS_Apis` |
 | `store.rs` | 会话持久化（`~/.xhsctl/session.json`，0600） | — |
 | `db.rs` | SQLite 指标库（`~/.xhsctl/xhsctl.db`：notes / note_metrics / audit_log） | — |

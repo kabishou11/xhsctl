@@ -236,6 +236,7 @@ fn signed_headers(
         dsl_pair: input.dsl_pair,
         keystreams: Keystreams::embedded(),
         sign_count: input.sign_count,
+        b1b1: None,
         web_ssk: input.web_ssk,
         ssk_random,
         profile: SignProfile {

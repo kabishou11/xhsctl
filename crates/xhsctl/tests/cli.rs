@@ -1471,6 +1471,10 @@ fn creator_history_empty_and_login_cookie_validation() {
     let (code, json, _) = run(&["--format", "json", "login", "--cookie", "a1=only"], &home);
     assert_eq!(code, 3);
     assert_eq!(json["error"]["kind"], "not-logged-in");
+    // 空 Cookie 在解析阶段被拦截（用法错误）
+    let (code, json, _) = run(&["--format", "json", "login", "--cookie", "   "], &home);
+    assert_eq!(code, 2);
+    assert_eq!(json["error"]["kind"], "usage");
 }
 
 #[test]

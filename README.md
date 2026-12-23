@@ -27,7 +27,7 @@ cargo build --release -p xhsctl
 # 登录（扫码 / 手机号 / 已导出的 Cookie）
 xhsctl login                                   # 终端直接渲染二维码，也打印 URL
 xhsctl login --phone 13800138000               # 发送验证码并从 stdin 读取
-xhsctl login --cookie ./cookies.txt            # 或直接传 "a1=...; web_session=..." 字符串
+xhsctl login --cookie ./cookies.txt            # 支持 Cookie 头 / JSON 导出（Cookie-Editor 等）/ Netscape cookies.txt
 xhsctl doctor                                  # 本地自检（不联网）
 xhsctl config show                             # 默认限流/重试参数与本地文件路径
 xhsctl completions zsh > ~/.zfunc/_xhsctl       # shell 补全（bash / zsh / fish / powershell / elvish）

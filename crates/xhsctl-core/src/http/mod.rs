@@ -11,7 +11,8 @@ pub mod tables;
 pub mod client;
 
 pub use cookies::{
-    HostCookieStore, OrderState, creator_document_cookie, pc_document_cookie, url_host,
+    HostCookieStore, OrderState, creator_document_cookie, normalize_cookie_input,
+    pc_document_cookie, url_host,
 };
 use cookies::{cookie_header, parse_cookie_kv};
 

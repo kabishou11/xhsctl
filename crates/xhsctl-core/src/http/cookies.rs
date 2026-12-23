@@ -133,6 +133,137 @@ pub fn parse_cookie_kv_trans(text: &str) -> IndexMap<String, String> {
     out
 }
 
+/// 把多种浏览器导出格式规范化为 `name=value; ...` Cookie 头。
+///
+/// 支持：
+/// - 直接 Cookie 头字符串（可带 `Cookie:` 前缀）；
+/// - Cookie-Editor / EditThisCookie 的 JSON 数组或 `{"cookies": [...]}`；
+/// - 浏览器导出的 Netscape `cookies.txt`（含 `#HttpOnly_` 前缀行）。
+///
+/// 若导出文件包含域名信息，优先只取 `xiaohongshu.com` / `xhslink.com` 的 Cookie。
+///
+/// # Errors
+/// 输入为空或不包含任何可用 Cookie 时返回错误文案。
+#[expect(
+    clippy::too_many_lines,
+    reason = "兼容 Cookie 头 / JSON 导出 / Netscape cookies.txt 三种格式解析集中在一处"
+)]
+pub fn normalize_cookie_input(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Cookie 为空".to_owned());
+    }
+    if (trimmed.starts_with('[') || trimmed.starts_with('{'))
+        && let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed)
+    {
+        let mut filtered: Vec<(String, String)> = Vec::new();
+        let mut all: Vec<(String, String)> = Vec::new();
+        let push = |pairs: &mut Vec<(String, String)>, name: String, value: String| {
+            if let Some(existing) = pairs.iter_mut().find(|(key, _)| key == &name) {
+                existing.1 = value;
+            } else {
+                pairs.push((name, value));
+            }
+        };
+        if let Some(items) = value
+            .as_array()
+            .or_else(|| value.get("cookies").and_then(serde_json::Value::as_array))
+        {
+            for item in items {
+                let Some(name) = item.get("name").and_then(serde_json::Value::as_str) else {
+                    continue;
+                };
+                if name.is_empty() {
+                    continue;
+                }
+                let value = item
+                    .get("value")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let domain = item
+                    .get("domain")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default();
+                push(&mut all, name.to_owned(), value.clone());
+                let relevant = domain.is_empty()
+                    || domain.contains("xiaohongshu.com")
+                    || domain.contains("xhslink.com");
+                if relevant {
+                    push(&mut filtered, name.to_owned(), value);
+                }
+            }
+        } else if let Some(map) = value.as_object() {
+            if let (Some(name), Some(value)) = (
+                map.get("name").and_then(serde_json::Value::as_str),
+                map.get("value").and_then(serde_json::Value::as_str),
+            ) {
+                push(&mut all, name.to_owned(), value.to_owned());
+                push(&mut filtered, name.to_owned(), value.to_owned());
+            } else {
+                for (key, val) in map {
+                    if let Some(text) = val.as_str() {
+                        push(&mut all, key.clone(), text.to_owned());
+                        push(&mut filtered, key.clone(), text.to_owned());
+                    }
+                }
+            }
+        }
+        let pairs = if filtered.is_empty() { all } else { filtered };
+        if !pairs.is_empty() {
+            return Ok(pairs
+                .into_iter()
+                .map(|(key, value)| format!("{key}={value}"))
+                .collect::<Vec<_>>()
+                .join("; "));
+        }
+    }
+    // Netscape cookies.txt：7 列制表符分隔；#HttpOnly_ 前缀视为有效行
+    if trimmed.lines().any(|line| line.matches('\t').count() >= 6) {
+        let mut filtered: Vec<(String, String)> = Vec::new();
+        let mut all: Vec<(String, String)> = Vec::new();
+        for raw_line in trimmed.lines() {
+            let line = raw_line.trim_end_matches('\r');
+            if line.trim().is_empty() || (line.starts_with('#') && !line.starts_with("#HttpOnly_"))
+            {
+                continue;
+            }
+            let line = line.strip_prefix("#HttpOnly_").unwrap_or(line);
+            let fields: Vec<&str> = line.split('\t').collect();
+            if fields.len() < 7 {
+                continue;
+            }
+            let domain = fields[0];
+            let name = fields[5].trim();
+            let value = fields[6].trim();
+            if name.is_empty() {
+                continue;
+            }
+            let pair = (name.to_owned(), value.to_owned());
+            all.push(pair.clone());
+            if domain.contains("xiaohongshu.com") || domain.contains("xhslink.com") {
+                filtered.push(pair);
+            }
+        }
+        let pairs = if filtered.is_empty() { all } else { filtered };
+        if !pairs.is_empty() {
+            return Ok(pairs
+                .into_iter()
+                .map(|(key, value)| format!("{key}={value}"))
+                .collect::<Vec<_>>()
+                .join("; "));
+        }
+    }
+    let mut text = trimmed;
+    if text.len() >= 7 && text[..7].eq_ignore_ascii_case("cookie:") {
+        text = text[7..].trim();
+    }
+    if text.is_empty() {
+        return Err("Cookie 为空".to_owned());
+    }
+    Ok(text.to_owned())
+}
+
 /// 有序表拼回 `name=value; name2=value2`。
 #[must_use]
 pub fn cookie_header(map: &IndexMap<String, String>) -> String {
@@ -480,6 +611,43 @@ mod tests {
         let trans = parse_cookie_kv_trans(" a = 1 ;b=2");
         assert_eq!(trans.get(" a ").map(String::as_str), Some(" 1 "));
         assert_eq!(trans.get("b").map(String::as_str), Some("2"));
+    }
+
+    #[test]
+    fn normalize_cookie_input_formats() {
+        // 直接 Cookie 头
+        assert_eq!(
+            normalize_cookie_input("Cookie: a1=v1; web_session=s1").expect("header"),
+            "a1=v1; web_session=s1"
+        );
+        // Cookie-Editor JSON 数组：按小红书域名过滤并保持顺序
+        let json = r#"[
+            {"name":"a1","value":"v1","domain":".xiaohongshu.com"},
+            {"name":"other","value":"x","domain":".example.com"},
+            {"name":"web_session","value":"s1","domain":".xiaohongshu.com"}
+        ]"#;
+        assert_eq!(
+            normalize_cookie_input(json).expect("json"),
+            "a1=v1; web_session=s1"
+        );
+        // {"cookies": [...]} 包装；无小红书域名时回退全部
+        let wrapped = r#"{"cookies":[{"name":"b1","value":"2","domain":".example.com"}]}"#;
+        assert_eq!(normalize_cookie_input(wrapped).expect("wrapped"), "b1=2");
+        // 简单对象
+        assert_eq!(
+            normalize_cookie_input(r#"{"a1":"v1","web_session":"s1"}"#).expect("object"),
+            "a1=v1; web_session=s1"
+        );
+        // Netscape cookies.txt（含 #HttpOnly_ 前缀与注释行）
+        let netscape = "# Netscape HTTP Cookie File\n\
+.xiaohongshu.com\tTRUE\t/\tTRUE\t0\ta1\tv1\n\
+#HttpOnly_.xiaohongshu.com\tTRUE\t/\tTRUE\t0\tweb_session\ts1\n\
+.example.com\tTRUE\t/\tFALSE\t0\tother\tx\n";
+        assert_eq!(
+            normalize_cookie_input(netscape).expect("netscape"),
+            "a1=v1; web_session=s1"
+        );
+        assert!(normalize_cookie_input("   ").is_err());
     }
 
     #[test]

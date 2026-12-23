@@ -26,7 +26,7 @@ use xhsctl_core::db::{Db, MetricPoint, NewPublish, TrackedNote};
 use xhsctl_core::download::{DownloadLimits, download_media_to_dir_with};
 use xhsctl_core::error::{CtlError, ErrorKind};
 use xhsctl_core::http::HostCookieStore;
-use xhsctl_core::http::cookies::cookie_header;
+use xhsctl_core::http::cookies::{cookie_header, normalize_cookie_input};
 use xhsctl_core::model::{
     analyze_comments, analyze_notes, dedupe_note_items, extract_note_summary, extract_xhscdn_urls,
     note_item_id, note_item_title, note_item_user, note_item_xsec_token, sanitize_segment,
@@ -1999,13 +1999,12 @@ async fn cmd_login_cookie(cookie_arg: &str) -> Result<(Value, Value), CtlError> 
     } else {
         cookie_arg.to_owned()
     };
-    let cookie_text = raw.trim().trim_start_matches("Cookie:").trim().to_owned();
-    if cookie_text.is_empty() {
-        return Err(CtlError::new(
+    let cookie_text = normalize_cookie_input(&raw).map_err(|message| {
+        CtlError::new(
             ErrorKind::Usage,
-            "--cookie 为空（传文件路径或 'a1=...; web_session=...' 字符串）",
-        ));
-    }
+            format!("{message}（传文件路径、Cookie 头字符串、JSON 导出或 Netscape cookies.txt）"),
+        )
+    })?;
     let input = PcAuthInput {
         cookies: cookie_text,
         login_source: "cookie".to_owned(),

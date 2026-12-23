@@ -222,7 +222,7 @@ CRC-32 调用的是 `zlib.crc32`（`deflate.js:314`），即标准 CRC-32（多�
 
 **回退分支**（`rap_crypto.js:40-53`）：`encodeGzip` 抛出**任何异常**时，改用 `zlib.deflateRawSync(payload, { level: 9 })` 得到裸 deflate 流，再手工套同样的 gzip 头尾（MTIME 同上、XFL=00、OS=03、CRC32、ISIZE）。
 
-> ⚠️ 未确认：回退分支的实际触发条件。注释（`rap_crypto.js:41-43`）称“大 payload（如 Creator 452B 指纹）会让自研 Huffman 树深超过 15 触发 overflow”。但静态推演：`buildHuffmanLengths` 在 2026-07-25 移植了 pako 的溢出修正（`deflate.js:90-123`），溢出分支中 `bl_count` 总数守恒，`leaves[h++]` 不应越界；而且字面量树要出现深度 16 需要约 2583 个以上词元（Huffman 深度的 Fibonacci 下界），452 字节载荷不可能达到；更可能超限的是码长树（上限 7 位）。因此“是否回退、何时回退”在不执行代码的前提下无法确定。重写建议：忠实实现纯 JS 路径；若要和参考实现逐字节一致，必须实现同样的“任何异常即回退”规则并自行实测 Creator 模板；若只关心服务端可接受，注释声称服务端“只做 AES-ECB + XOR + gunzip 校验，不逐字节比对 deflate”（同样 ⚠️ 未确认）。
+> ⚠️ 未确认：回退分支的实际触发条件。注释（`rap_crypto.js:41-43`）称“大 payload（如 Creator 452B 指纹）会让自研 Huffman 树深超过 15 触发 overflow”。但静态推演：`buildHuffmanLengths` 在 2026-07-25 移植了 pako 的溢出修正（`deflate.js:90-123`），溢出分支中 `bl_count` 总数守恒，`leaves[h++]` 不应越界；而且字面量树要出现深度 16 需要约 4180 个以上词元（Huffman 深度的 Fibonacci 下界：深度 d 至少需要总频次 F(d+3) − 1），452 字节载荷不可能达到；更可能超限的是码长树（上限 7 位，深度 8 需要 ≥ 88 个 RLE 符号）。因此“是否回退、何时回退”在不执行代码的前提下无法确定。重写建议：忠实实现纯 JS 路径；若要和参考实现逐字节一致，必须实现同样的“任何异常即回退”规则并自行实测 Creator 模板；若只关心服务端可接受，注释声称服务端“只做 AES-ECB + XOR + gunzip 校验，不逐字节比对 deflate”（同样 ⚠️ 未确认）。
 
 #### 3.3 纯 JS DEFLATE 的精确算法（`deflate.js`）
 
@@ -354,7 +354,7 @@ emit End
 | `writeUInt32BE` 的值超出 u32 | Node 抛 `ERR_OUT_OF_RANGE`（`encryptTimeMs` 超大、`P+4` 超 2^32 时）；生产路径不会触发 | Node 语义 |
 | Python：子进程失败/超时/输出不以 `ByQ` 开头 | `RuntimeError('JS x-rap-param 生成失败')` | `params.py:276-281` |
 | Python：Creator 模板前 6 字节不符 | `RuntimeError('creator rap fingerprint template 03ea Uuid section not found')` | `xhs_creator_util.py:57-58` |
-| 运行环境 | `zlib.crc32` 需要 Node ≥ 20.15 / 22.2；参考 `Dockerfile` 装 Node 20.x | `deflate.js:314`、`R/Dockerfile:11-13` |
+| 运行环境 | `zlib.crc32` 需要 Node ≥ 20.15 / 22.2；参考 `Dockerfile` 装 Node 20.x | `deflate.js:314`、`R/Dockerfile:12-14` |
 
 ---
 
@@ -397,4 +397,4 @@ emit End
 | Creator Uuid 随机化 | `R/xhs_utils/xhs_creator_util.py:42-60` |
 | PC 调用点 / 白名单 | `R/apis/xhs_pc_apis.py:54-62`, `:105-112`, `:164-172` |
 | Creator 调用点 | `R/apis/xhs_creator_apis.py:716-732` |
-| 依赖与运行时 | `R/package.json:6-8`；`R/Dockerfile:11-13` |
+| 依赖与运行时 | `R/package.json:6-8`；`R/Dockerfile:12-14` |

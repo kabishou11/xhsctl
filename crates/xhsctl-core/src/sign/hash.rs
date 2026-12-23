@@ -99,6 +99,73 @@ pub fn dsf(data: &[u8]) -> [u8; 16] {
     out
 }
 
+/// xxHash32（小端读取，标准素数与终结混合）。
+#[must_use]
+pub fn xxh32(data: &[u8], seed: u32) -> u32 {
+    const PRIME1: u32 = 0x9E37_79B1;
+    const PRIME2: u32 = 0x85EB_CA77;
+    const PRIME3: u32 = 0xC2B2_AE3D;
+    const PRIME4: u32 = 0x27D4_EB2F;
+    const PRIME5: u32 = 0x1656_67B1;
+
+    let read_u32 = |offset: usize| -> u32 {
+        u32::from(data[offset])
+            | u32::from(data[offset + 1]) << 8
+            | u32::from(data[offset + 2]) << 16
+            | u32::from(data[offset + 3]) << 24
+    };
+
+    let mut position = 0usize;
+    let digest = if data.len() >= 16 {
+        let mut accs = [
+            seed.wrapping_add(PRIME1).wrapping_add(PRIME2),
+            seed.wrapping_add(PRIME2),
+            seed,
+            seed.wrapping_sub(PRIME1),
+        ];
+        let end = data.len() - 16;
+        while position <= end {
+            for acc in &mut accs {
+                let word = read_u32(position);
+                position += 4;
+                *acc = acc
+                    .wrapping_add(word.wrapping_mul(PRIME2))
+                    .rotate_left(13)
+                    .wrapping_mul(PRIME1);
+            }
+        }
+        accs[0]
+            .rotate_left(1)
+            .wrapping_add(accs[1].rotate_left(7))
+            .wrapping_add(accs[2].rotate_left(12))
+            .wrapping_add(accs[3].rotate_left(18))
+    } else {
+        seed.wrapping_add(PRIME5)
+    };
+
+    let mut digest = digest.wrapping_add(data.len() as u32);
+    while position + 4 <= data.len() {
+        digest = digest
+            .wrapping_add(read_u32(position).wrapping_mul(PRIME3))
+            .rotate_left(17)
+            .wrapping_mul(PRIME4);
+        position += 4;
+    }
+    while position < data.len() {
+        digest = digest
+            .wrapping_add(u32::from(data[position]).wrapping_mul(PRIME5))
+            .rotate_left(11)
+            .wrapping_mul(PRIME1);
+        position += 1;
+    }
+    digest ^= digest >> 15;
+    digest = digest.wrapping_mul(PRIME2);
+    digest ^= digest >> 13;
+    digest = digest.wrapping_mul(PRIME3);
+    digest ^= digest >> 16;
+    digest
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -110,6 +177,12 @@ mod tests {
             md5(b"abc").to_vec(),
             hex("900150983cd24fb0d6963f7d28e17f72")
         );
+    }
+
+    #[test]
+    fn xxh32_known_values() {
+        // 空输入、种子 0 的规范值；与 xhshow 实测一致
+        assert_eq!(xxh32(b"", 0), 0x02CC_5D05);
     }
 
     #[test]

@@ -23,6 +23,7 @@ use xhsctl_core::sign::hash;
 use xhsctl_core::sign::ids;
 use xhsctl_core::sign::mns::{self, DsSig, Keystreams, MnsInput, Tier};
 use xhsctl_core::sign::profile::{self, ProfileOptions, ProfileTemplate};
+use xhsctl_core::sign::rap::{self, RapBody, RapInput};
 use xhsctl_core::sign::ssk;
 use xhsctl_core::sign::xs::{self, Body, SignFullInput, SignProfile, WebSsk};
 use xhsctl_core::sign::xs_common::{self, XsCommonOptions};
@@ -334,6 +335,7 @@ fn known_answer_vectors() {
         check_ids(&vectors, &keystreams),
         check_ssk(&vectors, &keystreams),
         check_profile(&vectors, &keystreams),
+        check_rap(),
     ];
 
     // 汇总
@@ -785,6 +787,116 @@ fn check_profile(vectors: &Value, _keystreams: &Keystreams) -> Tally {
                 .failures
                 .push(format!("[profile] {label} 装配失败：{err}")),
         }
+    }
+    t
+}
+
+fn leak_key(text: &str) -> &'static [u8; 16] {
+    let leaked: &'static [u8] = Box::leak(text.as_bytes().to_vec().into_boxed_slice());
+    leaked.try_into().expect("16 字节")
+}
+
+fn hex_bytes(text: &str) -> Vec<u8> {
+    text.as_bytes()
+        .chunks(2)
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).expect("hex"), 16).expect("hex"))
+        .collect()
+}
+
+/// rap 向量来自独立的文件（xhshow，MIT）。
+fn check_rap() -> Tally {
+    let mut t = Tally::new("rap");
+    let path = env_path("XHSCTL_RAP_VECTORS")
+        .unwrap_or_else(|| panic!("请设置 XHSCTL_RAP_VECTORS 指向 rap 参考向量 JSON"));
+    let vectors = load_json(&path, "rap 参考向量");
+
+    for case in vectors["xxh32"].as_array().into_iter().flatten() {
+        let data = hex_bytes(case["input"].as_str().expect("hex"));
+        let seed = case["seed"].as_u64().unwrap_or(0) as u32;
+        t.check("", &hash::xxh32(&data, seed).to_string(), &case["output"]);
+    }
+    for case in vectors["block16"].as_array().into_iter().flatten() {
+        let data = hex_bytes(case["input"].as_str().expect("hex"));
+        let actual = rap::encrypt_block16(&data);
+        let expected = hex_bytes(case["output"].as_str().expect("hex"));
+        let ok = actual.as_slice() == expected.as_slice();
+        t.check_bool("", ok, &format!("期望 {expected:?} 实得 {actual:?}"));
+    }
+    for case in vectors["session_key"].as_array().into_iter().flatten() {
+        let key: [u8; 16] = case["input"]
+            .as_str()
+            .expect("ASCII")
+            .as_bytes()
+            .try_into()
+            .expect("16 字节");
+        let actual = rap::encrypt_session_key(&key);
+        let expected = hex_bytes(case["output"].as_str().expect("hex"));
+        t.check_bool(
+            "",
+            actual == expected,
+            &format!("期望 {expected:?} 实得 {actual:?}"),
+        );
+    }
+
+    // 用例的注入量在 full.input 里；body_raw / gzip / full 逐层比对
+    for index in 0..vectors["full"].as_array().map_or(0, Vec::len) {
+        let case = &vectors["full"][index];
+        let label = case["label"].as_str().unwrap_or("");
+        let input = &case["input"];
+        let api = input["api"].as_str().expect("api");
+        let body = match &input["data"] {
+            Value::String(text) => RapBody::Raw(Box::leak(text.clone().into_boxed_str())),
+            Value::Object(_) => RapBody::Json(Box::leak(Box::new(input["data"].clone()))),
+            _ => panic!("data 形态"),
+        };
+        let rap_input = RapInput {
+            api,
+            body,
+            timestamp_ms: input["timestamp_ms"].as_u64().expect("ts"),
+            nonce: input["nonce"].as_u64().expect("nonce") as u32,
+            mask: input["mask"].as_u64().expect("mask") as u8,
+            inner_key: leak_key(input["inner_key"].as_str().expect("inner_key")),
+            aes_key: leak_key(input["aes_key"].as_str().expect("aes_key")),
+            salt: input["salt"].as_str().expect("salt"),
+            gzip_mtime: input["gzip_mtime"].as_u64().expect("mtime") as u32,
+            enc_time: input["enc_time"].as_u64().expect("enc_time") as u32,
+            sdk_version: rap::XRAP_SDK_VERSION,
+            interaction_trace: None,
+            environment_snapshot: None,
+        };
+
+        let raw = rap::build_body_structure(&rap_input);
+        let expected_raw = hex_bytes(vectors["body_raw"][index]["output"].as_str().expect("hex"));
+        t.check_bool(
+            &format!("{label} body_raw"),
+            raw == expected_raw,
+            &format!("长度 实得{} 期望{}", raw.len(), expected_raw.len()),
+        );
+
+        let compressed = rap::compress_body(&raw, rap_input.gzip_mtime, 6);
+        let expected_gz = hex_bytes(vectors["gzip"][index]["output"].as_str().expect("hex"));
+        if compressed == expected_gz {
+            t.passed += 1;
+        } else {
+            let offset = compressed
+                .iter()
+                .zip(&expected_gz)
+                .position(|(a, b)| a != b)
+                .unwrap_or(compressed.len().min(expected_gz.len()));
+            t.failures.push(format!(
+                "[rap] {label} gzip 在第 {offset} 字节处不同（实得 {} 字节，期望 {} 字节）实得头 {:02x?} 期望头 {:02x?}",
+                compressed.len(),
+                expected_gz.len(),
+                &compressed[..offset.min(16)],
+                &expected_gz[..offset.min(16)]
+            ));
+        }
+
+        t.check(
+            &format!("{label} full"),
+            &rap::x_rap_param(&rap_input),
+            &case["output"],
+        );
     }
     t
 }

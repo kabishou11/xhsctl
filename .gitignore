@@ -17,6 +17,8 @@ spikes/**/captures/
 
 # 上游参考仓库放在仓库之外，这里只是保险
 /_ref/
+spikes/sign/pydeps/
+spikes/sign/venv*/
 
 # macOS
 .DS_Store

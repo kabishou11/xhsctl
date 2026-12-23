@@ -26,8 +26,8 @@
 | `b1`（x8） | XH `generators/fingerprint.py`（RC4 同密钥；合成指纹档案） | **双源对拍**（算法层） | ✅ |
 | `webSsk`（X25519 + AES-256-GCM） | 仅 SPX 规格（密码学原语用 Rust crate） | 无 | ✅ |
 | `profileData`（webprofile / gid） | 仅 SPX 规格（DES 密钥 XH 同值） | 无 | ✅ |
-| `x-rap-param`（PC 形态） | **XH `core/xrap.py`（MIT）** —— S-box、轮密钥与 SPX 同值，且自带已知对测试 | XH `tests/test_xrap.py` | 🔜 M1 |
-| `x-rap-param` 的 PC 指纹模板（219B） | 采集件，SPX `_ref` 内有；作为外置数据文件加载 | — | 🔜 M1 |
+| `x-rap-param`（PC 形态） | **XH `core/xrap.py`（MIT）** —— S-box、轮密钥与 SPX 同值，且自带已知对测试 | XH `tests/test_xrap.py` | ✅ |
+| `x-rap-param` 的交互轨迹 / 环境快照 | XH 的两段默认快照（196+84B，与 SPX 模板不同值，属可替换采集件） | XH | ✅（默认值内置，可注入替换） |
 | Creator `XYW_` AES-128-CBC 签名 | **XH `core/xyw_crypto.py`（MIT）**（JW 的移植版本反而有来源瑕疵） | XH | 🔜 M5 |
 | Creator `urlSing`（MD5+盐） | 仅 SPX 规格 | 无 | 🔜 M5 |
 | `q-sign-algorithm`（ROS 直传鉴权） | 仅 SPX 规格（HMAC-SHA1/SHA1，标准原语） | 无 | 🔜 M5 |

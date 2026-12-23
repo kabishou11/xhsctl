@@ -7,13 +7,13 @@
 
 | 指标 | 方法 | xhsctl | 上游 Spider_XHS |
 |---|---|---|---|
-| 冷启动 | `time xhsctl --version` vs `python -c "import ..."` | 未测（见下） | 未测 |
+| 冷启动 | `xhsctl --version` 20 次取中位数 | **3.3 ms**（min 2.9；首轮含系统校验 465 ms） | 未测（需 Python + Node 环境） |
 | 每请求签名开销 | 同一 `api` + body 调 1000 次签名的均值（`sign_full`） | **~10.4 µs/次（release）** | Node 子进程（每请求 2–3 个，~200ms 量级） |
-| 100 张图下载耗时 | 固定 100 个图片 URL 顺序/并发下载 | 未测（下载受默认 1 rps 限流约束） | 未测 |
-| MCP 工具延迟 | `tools/call xhs_get_me` 端到端（stdio） | 未测（需真实会话） | — |
-| 二进制大小 | `ls -lh target/release/xhsctl` | 未测（本次未构建 release 二进制） | — |
+| 100 张图下载耗时 | 固定 100 个图片 URL 顺序/并发下载 | 未测（下载受默认 1 rps 限流约束，且需真实媒体 URL） | 未测 |
+| MCP 工具延迟 | stdio：initialize 后 20 次 `tools/call xhs_status` 往返中位数（不含联网） | **init 2.9 ms；调用 0.05 ms** | — |
+| 二进制大小 | `ls -lh target/release/xhsctl` | **21 MB**（静态编译 OpenH264） | — |
 
-「未测」项待 release 构建与真实账号会话就绪后补测；**不要**用基准脚本压测线上
+「未测」项需真实账号会话与媒体 URL 后补测；**不要**用基准脚本压测线上
 （默认限流本身即目标）。
 
 ## 复现

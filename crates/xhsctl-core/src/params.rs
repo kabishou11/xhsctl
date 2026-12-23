@@ -13,7 +13,9 @@ use crate::http::{
 use crate::session::{PC_DSN_STATIC, PcSignContext};
 use crate::sign::ids::{generate_x_b3_traceid, generate_xray_traceid, xy_direction};
 use crate::sign::mns::{DsSig, Keystreams};
-use crate::sign::xs::{Body, SignFullInput, SignProfile, WebSsk, sign_full};
+use crate::sign::xs::{SignFullInput, SignProfile, WebSsk, sign_full};
+
+pub use crate::sign::xs::Body;
 
 /// 参数装配错误。
 #[derive(Debug, thiserror::Error)]

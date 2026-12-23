@@ -98,8 +98,11 @@ pub fn decrypt_ssk_base64(
     if !is_canonical_ssk_base64(encrypted_base64) {
         return Err(SskError::NotCanonical);
     }
+    let trimmed = encrypted_base64
+        .strip_suffix('=')
+        .unwrap_or(encrypted_base64);
     let encrypted = base64::engine::general_purpose::STANDARD
-        .decode(encrypted_base64)
+        .decode(trimmed)
         .map_err(|_| SskError::NotCanonical)?;
     let ssk = decrypt_ssk(private_key, &encrypted, server_public_key)?;
     Ok(base64::engine::general_purpose::STANDARD.encode(ssk))
@@ -109,11 +112,14 @@ pub fn decrypt_ssk_base64(
 #[must_use]
 pub fn is_canonical_ssk_base64(text: &str) -> bool {
     let bytes = text.as_bytes();
-    bytes.len() == 80
-        && bytes[79] == b'='
-        && bytes[..79]
+    let alphabet = |slice: &[u8]| {
+        slice
             .iter()
             .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'+' || *byte == b'/')
+    };
+    // 60 字节密文的标准编码恰好 80 字符无填充；上游的观察形态是末位补一个
+    // `=`（79 字符 + `=`，解码只得 59 字节、过不了解密长度门禁，仅为兼容保留）
+    bytes.len() == 80 && (alphabet(bytes) || (bytes[79] == b'=' && alphabet(&bytes[..79])))
 }
 
 #[cfg(test)]
@@ -167,11 +173,14 @@ mod tests {
 
     #[test]
     fn canonical_base64_check() {
-        let good = "A".repeat(79) + "=";
-        assert!(is_canonical_ssk_base64(&good));
-        assert!(!is_canonical_ssk_base64(&format!("{good}\n")));
-        assert!(!is_canonical_ssk_base64(&"A".repeat(80)));
-        assert!(!is_canonical_ssk_base64(&format!("{}=", "A".repeat(78))));
+        // 标准 80 字符无填充（唯一能解出 60 字节的形态）
+        assert!(is_canonical_ssk_base64(&"A".repeat(80)));
+        // 上游观察形态：79 字符 + '='（保留兼容，但解不出 60 字节）
+        let observed = "A".repeat(79) + "=";
+        assert!(is_canonical_ssk_base64(&observed));
+        assert!(!is_canonical_ssk_base64(&format!("{observed}\n")));
+        assert!(!is_canonical_ssk_base64(&format!("{}==", "A".repeat(78))));
+        assert!(!is_canonical_ssk_base64(&"A".repeat(79)));
     }
 
     #[test]

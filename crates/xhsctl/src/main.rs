@@ -803,6 +803,9 @@ enum Command {
         /// 最多拉取一级评论条数（默认 100，上限 500）
         #[arg(long)]
         limit: Option<usize>,
+        /// 额外输出 Markdown 评论分析简报
+        #[arg(long)]
+        md: Option<String>,
     },
     /// 查看某条评论的二级回复（支持短序号 / URL / note_id）
     SubComments {
@@ -1304,6 +1307,52 @@ fn print_table(data: &Value, meta: &Value) {
         }
         return;
     }
+    // 评论分析（comments）：note_id + analysis.top_comments
+    if let (Some(note_id), Some(analysis)) = (
+        data.get("note_id").and_then(Value::as_str),
+        data.get("analysis"),
+    ) && analysis.get("top_comments").is_some()
+    {
+        let rate = analysis["author_reply_rate"]
+            .as_f64()
+            .map_or_else(|| "-".to_owned(), |rate| format!("{:.1}%", rate * 100.0));
+        let _ = writeln!(
+            out,
+            "评论分析 {note_id}: 一级 {} · 二级 {} · 参与用户 {} · 作者回复率 {rate}",
+            analysis["top_comments"].as_u64().unwrap_or(0),
+            analysis["sub_comments"].as_u64().unwrap_or(0),
+            analysis["authors"].as_u64().unwrap_or(0)
+        );
+        if let Some(words) = analysis["top_words"].as_array()
+            && !words.is_empty()
+        {
+            let list: Vec<String> = words
+                .iter()
+                .take(10)
+                .filter_map(|word| {
+                    Some(format!(
+                        "{}（{}）",
+                        word["word"].as_str()?,
+                        word["count"].as_u64()?
+                    ))
+                })
+                .collect();
+            let _ = writeln!(out, "高频词: {}", list.join("、"));
+        }
+        if let Some(pending) = analysis["pending_replies"].as_array() {
+            let _ = writeln!(out, "待回复: {}", pending.len());
+            for item in pending.iter().take(10) {
+                let _ = writeln!(
+                    out,
+                    "  [{}] {}: {}",
+                    item["like_count"],
+                    item["user_name"].as_str().unwrap_or("-"),
+                    item["content"].as_str().unwrap_or_default()
+                );
+            }
+        }
+        return;
+    }
     // 内容日历（topic calendar）：groups + overdue
     if let Some(groups) = data.get("groups").and_then(Value::as_array) {
         let _ = writeln!(
@@ -1505,7 +1554,7 @@ async fn run(cli: Cli) -> Result<(Value, Value), CtlError> {
             })
             .await
         }
-        Command::Comments { url, limit } => cmd_comments(&url, limit).await,
+        Command::Comments { url, limit, md } => cmd_comments(&url, limit, md.as_deref()).await,
         Command::SubComments {
             note,
             comment_id,
@@ -6678,9 +6727,89 @@ pub(crate) async fn comments_analysis_data(
     ))
 }
 
-async fn cmd_comments(url: &str, limit: Option<usize>) -> Result<(Value, Value), CtlError> {
+fn render_comments_markdown(data: &Value) -> String {
+    let note_id = data["note_id"].as_str().unwrap_or("-");
+    let author_id = data["author_id"].as_str().unwrap_or("-");
+    let analysis = &data["analysis"];
+    let mut out = String::new();
+    let _ = writeln!(out, "# 评论分析：{note_id}\n");
+    let _ = writeln!(out, "- 生成时间: {}", datetime_from_ms(now_ms()));
+    let _ = writeln!(out, "- 作者 ID: {author_id}");
+    let _ = writeln!(
+        out,
+        "- 一级评论: {} · 二级回复: {} · 参与用户: {}",
+        analysis["top_comments"].as_u64().unwrap_or(0),
+        analysis["sub_comments"].as_u64().unwrap_or(0),
+        analysis["authors"].as_u64().unwrap_or(0)
+    );
+    let reply_rate = analysis["author_reply_rate"]
+        .as_f64()
+        .map_or_else(|| "-".to_owned(), |rate| format!("{:.1}%", rate * 100.0));
+    let _ = writeln!(
+        out,
+        "- 作者回复: {} 条（回复率 {reply_rate}）\n",
+        analysis["author_replied"].as_u64().unwrap_or(0)
+    );
+    let _ = writeln!(out, "## 高频词\n");
+    if let Some(words) = analysis["top_words"].as_array() {
+        if words.is_empty() {
+            let _ = writeln!(out, "（无）");
+        } else {
+            let list: Vec<String> = words
+                .iter()
+                .filter_map(|word| {
+                    Some(format!(
+                        "{}（{}）",
+                        word["word"].as_str()?,
+                        word["count"].as_u64()?
+                    ))
+                })
+                .collect();
+            let _ = writeln!(out, "{}", list.join("、"));
+        }
+    }
+    out.push('\n');
+    let pending = analysis["pending_replies"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let _ = writeln!(out, "## 待回复（{}）\n", pending.len());
+    if pending.is_empty() {
+        let _ = writeln!(out, "（无）");
+    } else {
+        let _ = writeln!(out, "| 点赞 | 用户 | 内容 | 评论ID |");
+        let _ = writeln!(out, "|---|---|---|---|");
+        for item in &pending {
+            let _ = writeln!(
+                out,
+                "| {} | {} | {} | {} |",
+                item["like_count"],
+                md_cell(item["user_name"].as_str().unwrap_or("-")),
+                md_cell(item["content"].as_str().unwrap_or_default()),
+                item["comment_id"].as_str().unwrap_or("-")
+            );
+        }
+    }
+    out
+}
+
+async fn cmd_comments(
+    url: &str,
+    limit: Option<usize>,
+    md_out: Option<&str>,
+) -> Result<(Value, Value), CtlError> {
     let (note_id, xsec_token, xsec_source) = resolve_note_ref(url, None).await?;
-    comments_analysis_data(&note_id, &xsec_token, &xsec_source, limit).await
+    let (mut data, meta) =
+        comments_analysis_data(&note_id, &xsec_token, &xsec_source, limit).await?;
+    if let Some(path) = md_out {
+        let markdown = render_comments_markdown(&data);
+        std::fs::write(path, markdown)
+            .map_err(|err| CtlError::new(ErrorKind::Failure, format!("写评论简报失败: {err}")))?;
+        if let Some(map) = data.as_object_mut() {
+            map.insert("md_out".to_owned(), json!(path));
+        }
+    }
+    Ok((data, meta))
 }
 
 async fn cmd_sub_comments(

@@ -37,7 +37,7 @@
 | 业务：PC 写接口（点赞/收藏/评论/关注/上报） | 同域 | 不做（上报类收口） | 按合规边界不提供 PC 写接口；`report_note_metrics`/`report_history_web`/`sync_search_history` 降级为 `pub(crate)` 写门 |
 | 业务：发现类读接口（热搜/频道/onebox/filter/board/dqa/suggest/用户点赞收藏） | `apis/xhs_pc_apis.py` | 测试通过 | CLI `discover trending/channels/onebox/filter/board/dqa/suggest` 与 `user --likes/--collects`；MCP 对应只读工具；mock 覆盖 board 等 |
 | 通知明细（@ / 赞藏 / 新关注 / 未读计数） | `apis/xhs_pc_apis.py` | 测试通过 | CLI `notify mentions/likes/connections/unread/inbox`；MCP 只读工具 |
-| 评论聚合（高频词 / 作者回复率 / 待回复清单） | —（上游缺失） | 测试通过 | `model::analyze_comments` + CLI `comments`；只读，不发回复 |
+| 评论聚合（高频词 / 作者回复率 / 待回复清单） | —（上游缺失） | 测试通过 | `model::analyze_comments` + CLI `comments`（`--md` 输出 Markdown 评论简报，表格同步渲染高频词与待回复）；只读，不发回复 |
 | Creator 读接口 + `_dsf` | `apis/xhs_creator_apis.py` | 测试通过 | CreatorProfile/CreatorApi；`vm::run_dsf_program`（24B→16B，10s 超时） |
 | Creator 登录链（12 步 / 二维码 / 手机号 / user/info） | `apis/xhs_creator_login_apis.py` | 测试通过 | `CreatorLoginClient`；`0201→0101`、406 门禁重试不重签、websectiga 转小写、Creator profileData；CLI 支持扫码与 `--phone` |
 | Creator 发布链（许可/上传/转码/话题/地点/`post_note` 图文 + 视频） | `apis/xhs_creator_apis.py`、`xhs_creator_util.py` | 测试通过 | `upload_media` 签名与 13 项上传头、`getSignature` HMAC-SHA1、436B RAP 模板、发布 Cookie 顺序；图文/视频 body 逐字模板；视频 MP4 解析 + OpenH264 首帧封面 + 转码轮询；写操作单次不重发 |

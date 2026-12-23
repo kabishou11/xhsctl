@@ -78,7 +78,7 @@ xhsctl creator retry <history_id> --yes        # 提交失败时复用已上传 
 
 # 互动与私域（只读）
 xhsctl notify mentions --limit 20              # 也支持 likes / connections / unread / inbox
-xhsctl comments "https://www.xiaohongshu.com/explore/<note_id>?xsec_token=..."  # 高频词 / 作者回复率 / 待回复
+xhsctl comments "<分享链接/短序号>" --md comments.md  # 高频词 / 作者回复率 / 待回复 + Markdown 简报
 xhsctl im chats --limit 50                     # 也支持 history / unread / following / inbox
 xhsctl live categories && xhsctl live room <room_id>
 xhsctl live listen <room_id> --seconds 30      # 有界只读事件统计（不发任何消息）

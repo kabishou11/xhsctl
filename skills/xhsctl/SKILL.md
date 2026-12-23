@@ -57,7 +57,7 @@ xhsctl export --out report.csv --series             # 时间序列 CSV；--json 
 
 # 6) 互动与私域（只读）
 xhsctl notify inbox --limit 20                      # 未读计数 + @ + 私信未读聚合，给待处理清单
-xhsctl comments "<note_url>" --limit 100            # 高频词 / 作者回复率 / 待回复评论
+xhsctl comments "<note_url>" --limit 100 --md comments.md  # 高频词 / 作者回复率 / 待回复评论 + Markdown 简报
 xhsctl im inbox --limit 20                          # 私信未读会话 + 待处理
 ```
 

@@ -1638,9 +1638,20 @@ fn mock_endpoints_end_to_end_flow() {
     assert_eq!(code, 0, "{json}");
     assert_eq!(json["data"]["items"][0]["id"], "note-1");
 
-    // 4) 评论只读聚合（短序号：最近一次 search 的第 1 条）
-    let (code, json, _) = run_env(&["--format", "json", "comments", "1"], &home, &env);
+    // 4) 评论只读聚合（短序号：最近一次 search 的第 1 条）+ Markdown 简报
+    let comments_md = format!("{home}/comments-brief.md");
+    let (code, json, _) = run_env(
+        &["--format", "json", "comments", "1", "--md", &comments_md],
+        &home,
+        &env,
+    );
     assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["md_out"], comments_md);
+    let brief = std::fs::read_to_string(&comments_md).expect("评论简报");
+    assert!(brief.starts_with("# 评论分析：note-1"), "{brief}");
+    assert!(brief.contains("## 高频词"), "{brief}");
+    assert!(brief.contains("咖啡豆推荐"), "{brief}");
+    assert!(brief.contains("## 待回复（1）"), "{brief}");
     assert_eq!(json["data"]["analysis"]["top_comments"], 1);
     assert_eq!(json["data"]["analysis"]["author_reply_rate"], 0.0);
     assert_eq!(

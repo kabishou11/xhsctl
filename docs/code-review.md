@@ -29,6 +29,7 @@
 | 对标账号只能登记清单，无法直接分析其近期内容表现 | `benchmark analyze <url|user_id> --limit N` 复用 `get_user_all_notes` + `analyze_notes`，输出 profile / 互动分布 / 标题高频词 / 按点赞排序的代表笔记；MCP 同步新增 `xhs_analyze_user`（共用 `analyze_user_notes`）；只读、受限流/预算/风控约束；CLI/MCP mock 端到端覆盖 | 对标分析闭环 |
 | 调研结果只有 JSON/终端输出，无法直接作为选题简报交付 | `research --md <file>` 输出 Markdown 调研简报（结论、四项互动分布表、标题高频词、按点赞降序的代表笔记与链接）；端到端测试覆盖 | 调研结论可直接入知识库/选题会 |
 | MCP 只能看追踪/审计，看不到选题、对标、素材与发布历史，AI Agent 无法闭环规划 | 抽出 CLI/MCP 共用本地列表 helper（`topic_list_data`/`benchmark_list_data`/`asset_list_data`/`publish_history_data`），新增 4 个本地只读工具 `xhs_list_topics`/`xhs_list_benchmarks`/`xhs_list_assets`/`xhs_list_publish_history`（支持 limit/fields/summary，不联网） | MCP 工具 40 个，运营状态全可读 |
+| 评论分析只有 JSON/表格，无法直接转给团队作为回复清单 | `comments --md <file>` 输出 Markdown 评论简报（统计/高频词/待回复表），`--format table` 增加评论分析专用渲染；端到端测试覆盖 | 互动运营交付物 |
 | 选题 `--plan-date` 不校验，写错格式后内容日历会静默忽略 | `topic add/update` 写入前校验 `YYYY-MM-DD` 且必须是真实日历日期（复用 `calendar::days_from_date`）；非法值返回用法错误；测试覆盖 add/update 两条路径 | 内容日历数据干净 |
 | `login --cookie` 只接受 Cookie 头字符串，浏览器导出的 JSON / Netscape `cookies.txt` 无法直接导入 | `cookies::normalize_cookie_input` 支持 Cookie 头（含 `Cookie:` 前缀）、Cookie-Editor/EditThisCookie JSON（数组/`{cookies}`/简单对象）、Netscape `cookies.txt`（含 `#HttpOnly_`），按小红书域名过滤并保持顺序；`cmd_login_cookie` 接入；单测覆盖各格式与空值 | 浏览器 Cookie 导出可直接登录 |
 | `research` 只能按默认综合排序采样，不能限定时间/类型 | CLI 与 MCP `xhs_research` 增加 `sort` / `note_time` / `note_type`（范围收敛到 0–4/0–3/0–2），与 `search` 筛选语义一致；返回 `filters` 便于复现；端到端断言 | 调研样本可定向 |

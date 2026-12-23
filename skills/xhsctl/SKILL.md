@@ -45,6 +45,7 @@ xhsctl track --all --limit 50                       # 批量刷新（token 失�
 
 # 5) 复盘（纯本地）
 xhsctl report --days 7                              # 速率/每日分桶/拐点/同账号排名/互动构成
+xhsctl report --days 7 --html report.html           # 额外导出自包含 HTML 复盘报告
 xhsctl overview --days 7 --offline                  # 近 7 天表现（--offline 不查通知）
 xhsctl export --out report.csv --series             # 时间序列 CSV；--json 写 JSON
 
@@ -64,7 +65,7 @@ xhsctl im inbox --limit 20                          # 私信未读会话 + 待�
 | 搜索用户 / 联想 / onebox / 筛选 | `search "词" --users`、`discover onebox "词"`、`discover filter "词" --search-id <id>` |
 | 笔记与评论 | `note <url|note_id|短序号>`、`note ... --comments --limit 100`、`comments <url|note_id|短序号>`、`sub-comments <引用> <comment_id>` |
 | 用户 | `user <url|user_id|me>`（`--notes` / `--likes` / `--collects`，`--limit`）；数据接口 406 时可加全局 `--sign-format xyw` |
-| 发现 | `discover trending` / `channels` / `board <user_id>` / `dqa <source>` |
+| 发现 | `discover trending` / `channels` / `board <user_id>` / `dqa <source>` / `suggest "关键词"` |
 | 选题与对标 | `research "词" --save`、`topic add|list|update|remove`、`benchmark add|list|remove` |
 | 蒲公英 / 千帆（只读） | `pgy categories|users|user|fans|fans-history|notes|self-info`、`qf categories|users|user|cooperation|shop|item|fans` |
 | 批量采集 | `collect user <url>`、`collect search "词"`（`--out`、`--limit`、`--with-media`） |

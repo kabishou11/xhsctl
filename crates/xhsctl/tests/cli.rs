@@ -1087,6 +1087,19 @@ fn mock_endpoints_end_to_end_flow() {
     let (code, json, _) = run_env(&["--format", "json", "report", "--days", "7"], &home, &env);
     assert_eq!(code, 0, "{json}");
     assert_eq!(json["data"]["notes"][0]["note_id"], "note-1");
+    let html_path = format!("{home}/report.html");
+    let (code, json, _) = run_env(
+        &[
+            "--format", "json", "report", "--days", "7", "--html", &html_path,
+        ],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["html_out"], html_path);
+    let html = std::fs::read_to_string(&html_path).expect("HTML 报告");
+    assert!(html.contains("xhsctl 复盘报告 · 近 7 天"));
+    assert!(html.contains("咖啡探店指南"));
     // 不带 xsec_token 的链接复用本地已追踪笔记缓存的 token
     let (code, json, _) = run_env(
         &[

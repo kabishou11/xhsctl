@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
 
-use xhsctl_core::analytics::{assign_ranks, note_report};
+use xhsctl_core::analytics::{assign_ranks, note_report, render_report_html};
 use xhsctl_core::api::{
     ApiError, ApiResult, AuthError, CreatorApi, CreatorLoginClient, CreatorLoginError,
     CreatorProfile, CreatorUserInfo, LiveApi, MAX_ITEMS_LIMIT, PcApi, PcAuth, PcAuthInput,
@@ -521,6 +521,11 @@ enum DiscoverAction {
         /// 来源标识
         source: String,
     },
+    /// 搜索联想词（search/recommend）
+    Suggest {
+        /// 关键词
+        keyword: String,
+    },
 }
 
 /// 蒲公英（只读）子命令。
@@ -816,6 +821,9 @@ enum Command {
         /// 统计窗口（天）
         #[arg(long, default_value_t = 7)]
         days: i64,
+        /// 额外输出自包含 HTML 报告到指定文件
+        #[arg(long)]
+        html: Option<String>,
     },
     /// 导出追踪数据（默认最新快照 CSV；--series 时间序列；--json 写 JSON）
     Export {
@@ -1141,7 +1149,7 @@ async fn run(cli: Cli) -> Result<(Value, Value), CtlError> {
             action: SkillAction::Install { dir },
         } => cmd_skill_install(dir.as_deref()),
         Command::Track { url, all, limit } => cmd_track(url.as_deref(), all, limit).await,
-        Command::Report { days } => cmd_report(days),
+        Command::Report { days, html } => cmd_report(days, html.as_deref()),
         Command::Export { out, series, json } => cmd_export(&out, series, json),
         Command::Overview { days, offline } => cmd_overview(days, offline).await,
         Command::Db { action } => cmd_db(&action),
@@ -2465,7 +2473,7 @@ async fn refresh_tracked_notes(max: usize) -> Result<(Value, Value), CtlError> {
     ))
 }
 
-pub(crate) fn cmd_report(days: i64) -> Result<(Value, Value), CtlError> {
+pub(crate) fn cmd_report(days: i64, html_out: Option<&str>) -> Result<(Value, Value), CtlError> {
     let db = Db::open_default().map_err(db_err)?;
     let now = now_ms();
     let window_days = days.max(1);
@@ -2491,19 +2499,28 @@ pub(crate) fn cmd_report(days: i64) -> Result<(Value, Value), CtlError> {
         .iter()
         .filter(|row| row["stale"].as_bool().unwrap_or(false))
         .count();
+    let summary = json!({
+        "notes": rows.len(),
+        "tracked_total": tracked_total,
+        "engagement_total_latest": total_latest,
+        "engagement_delta": total_delta,
+        "stale": stale_count,
+    });
+    let mut html_written: Option<String> = None;
+    if let Some(path) = html_out {
+        let html = render_report_html(window_days, now, &summary, &rows);
+        std::fs::write(path, html)
+            .map_err(|err| CtlError::new(ErrorKind::Failure, format!("写 HTML 报告失败: {err}")))?;
+        html_written = Some(path.to_owned());
+    }
     let count = rows.len();
     Ok((
         json!({
             "days": window_days,
             "generated_at": now,
-            "summary": {
-                "notes": count,
-                "tracked_total": tracked_total,
-                "engagement_total_latest": total_latest,
-                "engagement_delta": total_delta,
-                "stale": stale_count,
-            },
+            "summary": summary,
             "notes": rows,
+            "html_out": html_written,
         }),
         json!({"count": count}),
     ))
@@ -3021,6 +3038,7 @@ async fn cmd_discover(action: DiscoverAction) -> Result<(Value, Value), CtlError
             api.get_user_board(&user_id, num, page).await
         }
         DiscoverAction::Dqa { source } => api.get_dqa_recommend(&source).await,
+        DiscoverAction::Suggest { keyword } => api.get_search_keyword(&keyword).await,
     }
     .map_err(|err| api_err(&err))?;
     ensure_success(&result)?;

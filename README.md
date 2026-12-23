@@ -31,7 +31,7 @@ xhsctl config show                             # 默认限流/重试参数与本
 # 选题与对标调研
 xhsctl research "露营装备" --limit 20 --save   # 4 项互动分布 + 词频，--save 写入选题库
 xhsctl --sign-format xyw user "<user_url>" --notes            # 可选：数据接口改用 XYW_ 签名（默认 XYS_）
-xhsctl discover trending                       # 热搜词；channels / onebox / filter / board / dqa
+xhsctl discover trending                       # 热搜词；channels / onebox / filter / board / dqa / suggest "关键词"
 xhsctl search "露营装备" --sort 2 --note-time 2 --limit 40   # 6 维筛选
 xhsctl note 1                                   # 短序号：最近一次列表的第 1 条
 xhsctl comments 1                               # 评论聚合（同样支持短序号 / note_id / 链接）
@@ -48,6 +48,7 @@ xhsctl collect search "露营装备" --limit 10 --out ./collect   # 目录 + inf
 xhsctl track "https://www.xiaohongshu.com/explore/<note_id>?xsec_token=..."  # 需要分享链接里的 xsec_token
 xhsctl track --all                             # 复用库内 xsec_token 批量刷新（遇 461 立即停止）
 xhsctl report --days 7                         # 速率 / 每日分桶 / 拐点 / 同账号排名
+xhsctl report --days 7 --html report.html      # 额外输出自包含 HTML 复盘报告（内嵌条图，无外网依赖）
 xhsctl overview --days 7                       # 本地表现 + 通知计数（--offline 纯本地）
 xhsctl export --out notes.csv                  # 默认快照；--series 时间序列；--json 写 JSON
 xhsctl db backup --out backup.db               # db restore backup.db --yes（先自动备份当前库）

@@ -1102,7 +1102,7 @@ fn dispatch_list_tracked(args: &JsonObject) -> Result<Value, CtlError> {
 
 fn dispatch_report(args: &JsonObject) -> Result<Value, CtlError> {
     let days = get_i64(args, "days").unwrap_or(7);
-    Ok(crate::cmd_report(days)?.0)
+    Ok(crate::cmd_report(days, None)?.0)
 }
 
 fn dispatch_audit_list(args: &JsonObject) -> Result<Value, CtlError> {

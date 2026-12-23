@@ -4,6 +4,7 @@
 //! 不引入曝光量、粉丝量等无法从库内验证的推断。
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 
 use serde_json::{Value, json};
 
@@ -279,6 +280,127 @@ pub fn assign_ranks(rows: &mut [Value]) {
     }
 }
 
+/// HTML 转义（文本节点与属性值共用）。
+#[must_use]
+pub fn escape_html(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn html_number(value: &Value, key: &str) -> String {
+    value
+        .get(key)
+        .and_then(Value::as_i64)
+        .map_or_else(|| "-".to_owned(), |number| number.to_string())
+}
+
+/// 生成自包含的 HTML 复盘报告（内嵌 CSS 与横向条形图，不依赖外部资源）。
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "互动计数与最大值转 f64 计算条形宽度"
+)]
+#[must_use]
+pub fn render_report_html(days: i64, generated_at: i64, summary: &Value, rows: &[Value]) -> String {
+    let max_latest = rows
+        .iter()
+        .filter_map(|row| row["latest"]["engagement_total"].as_i64())
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    let mut table_rows = String::new();
+    for row in rows {
+        let title = escape_html(row["title"].as_str().unwrap_or_default());
+        let note_id = escape_html(row["note_id"].as_str().unwrap_or_default());
+        let rank = html_number(row, "rank");
+        let latest_total = row["latest"]["engagement_total"].as_i64().unwrap_or(0);
+        let delta_total = row["delta"]["engagement"].as_i64();
+        let delta_text = delta_total.map_or_else(|| "-".to_owned(), |value| format!("{value:+}"));
+        let rate = row["rates"]["engagement_per_hour"]
+            .as_f64()
+            .map_or_else(|| "-".to_owned(), |value| format!("{value:.2}"));
+        let stale = row["stale"].as_bool().unwrap_or(false);
+        let age = row["latest_age_hours"]
+            .as_f64()
+            .map_or_else(|| "-".to_owned(), |value| format!("{value:.1}h"));
+        let width = if max_latest > 0 {
+            ((latest_total.max(0) as f64 / max_latest as f64) * 100.0).round()
+        } else {
+            0.0
+        };
+        let stale_badge = if stale {
+            r#"<span class="badge warn">陈旧</span>"#
+        } else {
+            ""
+        };
+        let _ = writeln!(
+            table_rows,
+            "<tr><td>{rank}</td><td><div class=\"title\">{title}{stale_badge}</div><div class=\"id\">{note_id}</div></td>\
+             <td><div class=\"bar-wrap\"><div class=\"bar\" style=\"width:{width}%\"></div></div>{latest_total}</td>\
+             <td>{delta_text}</td><td>{rate}</td><td>{age}</td></tr>"
+        );
+    }
+    format!(
+        r#"<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>xhsctl 复盘报告 · 近 {days} 天</title>
+<style>
+:root {{ color-scheme: light dark; --fg:#1f2328; --bg:#ffffff; --muted:#6e7781; --card:#f6f8fa; --accent:#ff2442; --border:#d0d7de; }}
+@media (prefers-color-scheme: dark) {{ :root {{ --fg:#e6edf3; --bg:#0d1117; --card:#161b22; --muted:#8b949e; --border:#30363d; }} }}
+body {{ font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; margin: 0; padding: 32px; color: var(--fg); background: var(--bg); }}
+h1 {{ font-size: 22px; margin: 0 0 4px; }}
+.meta {{ color: var(--muted); font-size: 13px; margin-bottom: 24px; }}
+.cards {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 24px; }}
+.card {{ background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }}
+.card .label {{ color: var(--muted); font-size: 12px; }}
+.card .value {{ font-size: 24px; font-weight: 600; margin-top: 4px; }}
+table {{ width: 100%; border-collapse: collapse; font-size: 14px; }}
+th, td {{ text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }}
+th {{ color: var(--muted); font-weight: 500; font-size: 12px; }}
+.title {{ font-weight: 500; }}
+.id {{ color: var(--muted); font-size: 12px; margin-top: 2px; }}
+.bar-wrap {{ display: inline-block; width: 120px; height: 8px; background: var(--card); border-radius: 4px; margin-right: 8px; vertical-align: middle; overflow: hidden; }}
+.bar {{ height: 100%; background: var(--accent); }}
+.badge {{ font-size: 11px; padding: 1px 6px; border-radius: 8px; margin-left: 6px; }}
+.badge.warn {{ background: #f59e0b33; color: #b45309; }}
+</style>
+</head>
+<body>
+<h1>xhsctl 复盘报告 · 近 {days} 天</h1>
+<div class="meta">生成时间（毫秒时间戳）：{generated_at} · 数据来自本地 SQLite 指标库</div>
+<div class="cards">
+  <div class="card"><div class="label">追踪笔记</div><div class="value">{notes}</div></div>
+  <div class="card"><div class="label">最新互动总量</div><div class="value">{latest}</div></div>
+  <div class="card"><div class="label">窗口内互动增量</div><div class="value">{delta}</div></div>
+  <div class="card"><div class="label">陈旧数据</div><div class="value">{stale}</div></div>
+</div>
+<table>
+<thead><tr><th>排名</th><th>笔记</th><th>最新互动</th><th>窗口增量</th><th>增量/小时</th><th>样本年龄</th></tr></thead>
+<tbody>
+{table_rows}</tbody>
+</table>
+</body>
+</html>
+"#,
+        notes = html_number(summary, "notes"),
+        latest = html_number(summary, "engagement_total_latest"),
+        delta = html_number(summary, "engagement_delta"),
+        stale = html_number(summary, "stale"),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -358,6 +480,32 @@ mod tests {
         assert_eq!(report["peak_interval"], Value::Null);
         assert_eq!(report["stale"], true);
         assert_eq!(report["daily"].as_array().expect("daily").len(), 1);
+    }
+
+    #[test]
+    fn report_html_escapes_and_renders_rows() {
+        let now = 10 * DAY_MS;
+        let series = vec![
+            point(now - 2 * HOUR_MS, 10, 0, 0, 0),
+            point(now - HOUR_MS, 30, 0, 0, 0),
+        ];
+        let mut rows = vec![note_report(&note("n1", "u1"), &series, series.last(), now)];
+        let first = &mut rows[0];
+        first["title"] = json!("<b>标题</b> & \"x\"");
+        assign_ranks(&mut rows);
+        let summary = json!({
+            "notes": 1,
+            "engagement_total_latest": 30,
+            "engagement_delta": 20,
+            "stale": 0
+        });
+        let html = render_report_html(7, now, &summary, &rows);
+        assert!(html.contains("xhsctl 复盘报告 · 近 7 天"));
+        assert!(html.contains("&lt;b&gt;标题&lt;/b&gt; &amp; &quot;x&quot;"));
+        assert!(!html.contains("<b>标题</b>"));
+        assert!(html.contains("<td>1</td>"), "包含排名");
+        assert!(html.contains("+20"), "包含增量");
+        assert!(html.contains("width:100%"), "条形图宽度按最大值归一");
     }
 
     #[test]

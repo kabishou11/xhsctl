@@ -35,7 +35,7 @@
 |---|---|---|---|
 | 业务：PC 读接口（40+） | `apis/xhs_pc_apis.py` | 测试通过 | 12 步装配、RAP/xy/`c_device_id`/缓存头、翻页聚合（`aggregate_limits` 页数/条数上限 + `truncated`）、无痕图链接、`og:video` 提取；`risk_qr_verify` 不做（合规） |
 | 业务：PC 写接口（点赞/收藏/评论/关注/上报） | 同域 | 不做（上报类收口） | 按合规边界不提供 PC 写接口；`report_note_metrics`/`report_history_web`/`sync_search_history` 降级为 `pub(crate)` 写门 |
-| 业务：发现类读接口（热搜/频道/onebox/filter/board/dqa/用户点赞收藏） | `apis/xhs_pc_apis.py` | 测试通过 | CLI `discover` 与 `user --likes/--collects`；MCP 对应只读工具；mock 覆盖 board 等 |
+| 业务：发现类读接口（热搜/频道/onebox/filter/board/dqa/suggest/用户点赞收藏） | `apis/xhs_pc_apis.py` | 测试通过 | CLI `discover trending/channels/onebox/filter/board/dqa/suggest` 与 `user --likes/--collects`；MCP 对应只读工具；mock 覆盖 board 等 |
 | 通知明细（@ / 赞藏 / 新关注 / 未读计数） | `apis/xhs_pc_apis.py` | 测试通过 | CLI `notify mentions/likes/connections/unread/inbox`；MCP 只读工具 |
 | 评论聚合（高频词 / 作者回复率 / 待回复清单） | —（上游缺失） | 测试通过 | `model::analyze_comments` + CLI `comments`；只读，不发回复 |
 | Creator 读接口 + `_dsf` | `apis/xhs_creator_apis.py` | 测试通过 | CreatorProfile/CreatorApi；`vm::run_dsf_program`（24B→16B，10s 超时） |
@@ -56,7 +56,7 @@
 |---|---|---|
 | CLI（login/logout/status/me/search/note/comments/sub-comments/user/feed/doctor/track/report/export/overview/db/audit/config/research/topic/benchmark/discover/pgy/qf/collect/download/creator/asset/live/im/notify/risk/im） | 测试通过 | 输出信封 `schema_version=1`、退出码 0–8、`--format auto/json/table`；搜索支持 6 维筛选；短序号导航（`index.json` 0600，`note 1`/`comments 1`/`sub-comments 1 <cid>`，空列表清空）、裸 note_id 与 `user me`；`xsec_token` 缺省时回退索引/已追踪笔记，仍缺失则抓取笔记页 HTML 元数据解析（遇 461/471 仍停机） |
 | 会话/风控/预算/指标库持久化 | 测试通过 | `session.json` / `creator_session.json` / `risk.json` / `budget.json`（0600）；SQLite `xhsctl.db` 表：notes、note_metrics、audit_log、topics、benchmarks、assets、publish_history |
-| 数据追踪与复盘 | 测试通过 | `track <url>`、`track --all`（复用 xsec_token、失效提示重登）、`report`（速率/每日分桶/拐点/陈旧度/同账号排名/互动构成占比）、`export`（快照/`--series`/`--json`）、`overview`、`db backup/restore`（restore 需 `--yes` 并自动备份） |
+| 数据追踪与复盘 | 测试通过 | `track <url>`、`track --all`（复用 xsec_token、失效提示重登）、`report`（速率/每日分桶/拐点/陈旧度/同账号排名/互动构成占比，`--html` 输出自包含 HTML 报告）、`export`（快照/`--series`/`--json`）、`overview`、`db backup/restore`（restore 需 `--yes` 并自动备份） |
 | 选题与对标 | 测试通过 | `research`（4 项互动分布 + 词频去停用词 + 去重 + `--save` 入选题库）、`topic add/list/update/remove`（本地检索/状态/计划日期）、`benchmark add/list/remove`、`collect user/search`（`昵称_user_id/标题_note_id` 目录 + info.json + detail.txt + CSV + 可选媒体） |
 | 发布与素材 | 测试通过 | 发布前检查清单（标题/正文/媒体/话题/隐私/定时/重复度）未通过阻止 `--yes`；素材库 `asset add/list/remove`（视频封面缓存到 `~/.xhsctl/covers/`）；`--asset-ids` 复用；`creator history` 发布历史（上传产物 + options 持久化）；`creator retry <id> --yes` 复用已上传 fileIds 跳过上传重新提交（`post_note_with_uploads`，图文/视频，单次写操作 + 审计）；发布成功自动入指标库；BMP/TIFF 解析与按文件头识别 MIME |
 | 互动与私域（只读） | 已实现 | `notify inbox`（未读计数 + @ + 私信未读聚合）、`comments` 聚合、`im inbox`；只读，不发送 |

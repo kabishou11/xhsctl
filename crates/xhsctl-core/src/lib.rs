@@ -11,6 +11,7 @@
 
 pub mod analytics;
 pub mod api;
+pub mod calendar;
 pub mod db;
 pub mod download;
 pub mod error;

@@ -878,6 +878,131 @@ fn asset_library_add_list_remove() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "内容日历端到端覆盖 JSON/Markdown/表格/非法日期"
+)]
+fn topic_calendar_groups_and_marks_overdue() {
+    let home = temp_home();
+    for args in [
+        vec![
+            "逾期选题",
+            "--status",
+            "planned",
+            "--plan-date",
+            "2026-12-20",
+            "--conclusion",
+            "需要补上",
+        ],
+        vec![
+            "未来选题",
+            "--status",
+            "planned",
+            "--plan-date",
+            "2026-12-31",
+            "--conclusion",
+            "下周发布",
+        ],
+        vec![
+            "已发布旧题",
+            "--status",
+            "published",
+            "--plan-date",
+            "2026-12-22",
+        ],
+        vec![
+            "超范围选题",
+            "--status",
+            "planned",
+            "--plan-date",
+            "2027-03-01",
+        ],
+        vec!["无日期选题", "--status", "planned"],
+        vec![
+            "已放弃选题",
+            "--status",
+            "dropped",
+            "--plan-date",
+            "2026-12-25",
+        ],
+    ] {
+        let mut full = vec!["--format", "json", "topic", "add"];
+        full.extend(args);
+        let (code, json, _) = run(&full, &home);
+        assert_eq!(code, 0, "{json}");
+    }
+    let md_path = format!("{home}/calendar.md");
+    let (code, json, _) = run(
+        &[
+            "--format",
+            "json",
+            "topic",
+            "calendar",
+            "--as-of",
+            "2026-12-24",
+            "--days",
+            "30",
+            "--md",
+            &md_path,
+        ],
+        &home,
+    );
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["today"], "2026-12-24");
+    assert_eq!(json["data"]["to"], "2027-01-23");
+    let groups = json["data"]["groups"].as_array().expect("groups");
+    assert_eq!(groups.len(), 1, "{json}");
+    assert_eq!(groups[0]["date"], "2026-12-31");
+    assert_eq!(groups[0]["items"][0]["keyword"], "未来选题");
+    let overdue = json["data"]["overdue"].as_array().expect("overdue");
+    assert_eq!(overdue.len(), 1, "{json}");
+    assert_eq!(overdue[0]["keyword"], "逾期选题");
+    assert_eq!(json["meta"]["count"], 2);
+    assert_eq!(json["meta"]["scheduled"], 1);
+    assert_eq!(json["meta"]["overdue"], 1);
+    let md = std::fs::read_to_string(&md_path).expect("日历 Markdown");
+    assert!(md.starts_with("# 内容日历（2026-12-24 起 30 天）"), "{md}");
+    assert!(md.contains("### 2026-12-31"), "{md}");
+    assert!(md.contains("未来选题"), "{md}");
+    assert!(md.contains("逾期未完成"), "{md}");
+
+    let (code, table, _) = run_raw_env(
+        &[
+            "--format",
+            "table",
+            "topic",
+            "calendar",
+            "--as-of",
+            "2026-12-24",
+            "--days",
+            "30",
+        ],
+        &home,
+        &[],
+    );
+    assert_eq!(code, 0);
+    assert!(
+        table.contains("内容日历 2026-12-24 ~ 2027-01-23"),
+        "{table}"
+    );
+    assert!(table.contains("未来选题"), "{table}");
+
+    let (code, json, _) = run(
+        &[
+            "--format",
+            "json",
+            "topic",
+            "calendar",
+            "--as-of",
+            "2026-99-99",
+        ],
+        &home,
+    );
+    assert_eq!(code, 2);
+    assert_eq!(json["error"]["kind"], "usage");
+}
+
+#[test]
 fn mock_collect_fast_mode_skips_detail_requests() {
     let home = temp_home();
     let server = common::MockServer::start();

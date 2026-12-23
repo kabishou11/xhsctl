@@ -21,6 +21,7 @@ use xhsctl_core::api::{
     TrendingQueriesParams, UploadMediaResult, extract_first_url, is_short_link, no_water_img_url,
     parse_note_url, resolve_short_link,
 };
+use xhsctl_core::calendar::{add_days, days_from_date, today_from_ms};
 use xhsctl_core::db::{Db, MetricPoint, NewPublish, TrackedNote};
 use xhsctl_core::download::{DownloadLimits, download_media_to_dir_with};
 use xhsctl_core::error::{CtlError, ErrorKind};
@@ -449,6 +450,18 @@ enum TopicAction {
     Remove {
         /// 选题 ID
         id: i64,
+    },
+    /// 内容日历：按计划发布日分组（未来 N 天 + 逾期未完成）
+    Calendar {
+        /// 查看未来天数（默认 30，范围 1–365）
+        #[arg(long, default_value_t = 30)]
+        days: i64,
+        /// 以指定日期作为今天（YYYY-MM-DD，默认 UTC 今天；便于复盘/测试）
+        #[arg(long)]
+        as_of: Option<String>,
+        /// 额外输出 Markdown 内容日历
+        #[arg(long)]
+        md: Option<String>,
     },
 }
 
@@ -1242,6 +1255,50 @@ fn print_table(data: &Value, meta: &Value) {
         }
         if let Some(reason) = data.get("notifications_skipped").and_then(Value::as_str) {
             let _ = writeln!(out, "通知（跳过）: {reason}");
+        }
+        return;
+    }
+    // 内容日历（topic calendar）：groups + overdue
+    if let Some(groups) = data.get("groups").and_then(Value::as_array) {
+        let _ = writeln!(
+            out,
+            "内容日历 {} ~ {}",
+            data.get("today").and_then(Value::as_str).unwrap_or("-"),
+            data.get("to").and_then(Value::as_str).unwrap_or("-")
+        );
+        if let Some(overdue) = data.get("overdue").and_then(Value::as_array)
+            && !overdue.is_empty()
+        {
+            let _ = writeln!(out, "逾期未完成: {}", overdue.len());
+            for item in overdue {
+                let _ = writeln!(
+                    out,
+                    "  逾期 {} [{}] {}",
+                    item.get("plan_date").and_then(Value::as_str).unwrap_or("-"),
+                    item.get("status").and_then(Value::as_str).unwrap_or("-"),
+                    item.get("keyword").and_then(Value::as_str).unwrap_or("-"),
+                );
+            }
+        }
+        for group in groups {
+            let _ = writeln!(
+                out,
+                "{}",
+                group.get("date").and_then(Value::as_str).unwrap_or("-")
+            );
+            for item in group
+                .get("items")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let _ = writeln!(
+                    out,
+                    "  [{}] {}",
+                    item.get("status").and_then(Value::as_str).unwrap_or("-"),
+                    item.get("keyword").and_then(Value::as_str).unwrap_or("-"),
+                );
+            }
         }
         return;
     }
@@ -3922,6 +3979,155 @@ pub(crate) fn publish_history_data(limit: Option<usize>) -> Result<(Value, Value
     ))
 }
 
+/// 内容日历：按计划发布日分组（未来 N 天 + 逾期未完成），可选写出 Markdown。
+#[expect(
+    clippy::too_many_lines,
+    reason = "内容日历分组、逾期判断与 Markdown 渲染集中在一处"
+)]
+fn topic_calendar(
+    days: i64,
+    as_of: Option<&str>,
+    md: Option<&str>,
+) -> Result<(Value, Value), CtlError> {
+    let db = Db::open_default().map_err(db_err)?;
+    let days = days.clamp(1, 365);
+    let today = if let Some(date) = as_of {
+        if days_from_date(date).is_none() {
+            return Err(CtlError::new(
+                ErrorKind::Usage,
+                format!("--as-of 不是合法日期（YYYY-MM-DD）: {date}"),
+            ));
+        }
+        date.to_owned()
+    } else {
+        today_from_ms(now_ms())
+    };
+    let today_days = days_from_date(&today)
+        .ok_or_else(|| CtlError::new(ErrorKind::Failure, "无法解析当前日期"))?;
+    let to = add_days(&today, days).unwrap_or_else(|| today.clone());
+    let topics = db
+        .list_topics(None, None, MAX_ITEMS_LIMIT)
+        .map_err(db_err)?;
+    let mut groups: std::collections::BTreeMap<String, Vec<Value>> =
+        std::collections::BTreeMap::new();
+    let mut overdue: Vec<Value> = Vec::new();
+    let mut scheduled_count = 0usize;
+    for topic in &topics {
+        if topic.status == "dropped" {
+            continue;
+        }
+        let Some(plan_days) = days_from_date(&topic.plan_date) else {
+            continue;
+        };
+        let item = json!({
+            "id": topic.id,
+            "keyword": topic.keyword,
+            "conclusion": topic.conclusion,
+            "note_id": topic.note_id,
+            "note_title": topic.note_title,
+            "status": topic.status,
+            "plan_date": topic.plan_date,
+        });
+        if plan_days < today_days {
+            if matches!(topic.status.as_str(), "planned" | "drafted" | "idea") {
+                overdue.push(item);
+            }
+            continue;
+        }
+        if plan_days <= today_days.saturating_add(days) {
+            scheduled_count += 1;
+            groups
+                .entry(topic.plan_date.clone())
+                .or_default()
+                .push(item);
+        }
+    }
+    overdue.sort_by_key(|item| {
+        (
+            item["plan_date"].as_str().unwrap_or_default().to_owned(),
+            item["id"].as_i64().unwrap_or(0),
+        )
+    });
+    let groups: Vec<Value> = groups
+        .into_iter()
+        .map(|(date, items)| json!({"date": date, "items": items}))
+        .collect();
+    let mut md_written: Option<String> = None;
+    if let Some(path) = md {
+        let mut out = String::new();
+        let _ = writeln!(
+            out,
+            "# 内容日历（{today} 起 {days} 天）\n\n- 今天: {today}\n- 范围: {today} ~ {to}\n- 待发: {scheduled_count} · 逾期未完成: {}\n",
+            overdue.len()
+        );
+        let _ = writeln!(out, "## 逾期未完成\n");
+        if overdue.is_empty() {
+            let _ = writeln!(out, "（无）\n");
+        } else {
+            let _ = writeln!(out, "| 计划日期 | 状态 | 选题 | 结论 |");
+            let _ = writeln!(out, "|---|---|---|---|");
+            for item in &overdue {
+                let _ = writeln!(
+                    out,
+                    "| {} | {} | {} | {} |",
+                    item["plan_date"].as_str().unwrap_or("-"),
+                    item["status"].as_str().unwrap_or("-"),
+                    md_cell(item["keyword"].as_str().unwrap_or("-")),
+                    md_cell(item["conclusion"].as_str().unwrap_or_default())
+                );
+            }
+            out.push('\n');
+        }
+        let _ = writeln!(out, "## 按日期\n");
+        if groups.is_empty() {
+            let _ = writeln!(out, "（无）");
+        } else {
+            for group in &groups {
+                let date = group["date"].as_str().unwrap_or("-");
+                let _ = writeln!(out, "### {date}\n");
+                let _ = writeln!(out, "| 状态 | 选题 | 结论 | 关联笔记 |");
+                let _ = writeln!(out, "|---|---|---|---|");
+                for item in group["items"].as_array().into_iter().flatten() {
+                    let note = item["note_title"]
+                        .as_str()
+                        .filter(|text| !text.is_empty())
+                        .or_else(|| item["note_id"].as_str())
+                        .unwrap_or("");
+                    let _ = writeln!(
+                        out,
+                        "| {} | {} | {} | {} |",
+                        item["status"].as_str().unwrap_or("-"),
+                        md_cell(item["keyword"].as_str().unwrap_or("-")),
+                        md_cell(item["conclusion"].as_str().unwrap_or_default()),
+                        md_cell(note)
+                    );
+                }
+                out.push('\n');
+            }
+        }
+        std::fs::write(path, out)
+            .map_err(|err| CtlError::new(ErrorKind::Failure, format!("写内容日历失败: {err}")))?;
+        md_written = Some(path.to_owned());
+    }
+    let count = scheduled_count + overdue.len();
+    Ok((
+        json!({
+            "today": today,
+            "days": days,
+            "to": to,
+            "groups": groups,
+            "overdue": overdue,
+            "md_out": md_written,
+        }),
+        json!({
+            "count": count,
+            "scheduled": scheduled_count,
+            "overdue": count - scheduled_count,
+            "days": days,
+        }),
+    ))
+}
+
 fn cmd_topic(action: &TopicAction) -> Result<(Value, Value), CtlError> {
     let db = Db::open_default().map_err(db_err)?;
     let ts = now_ms();
@@ -4003,6 +4209,9 @@ fn cmd_topic(action: &TopicAction) -> Result<(Value, Value), CtlError> {
                 ));
             }
             Ok((json!({"removed": true, "id": id}), json!({})))
+        }
+        TopicAction::Calendar { days, as_of, md } => {
+            topic_calendar(*days, as_of.as_deref(), md.as_deref())
         }
     }
 }

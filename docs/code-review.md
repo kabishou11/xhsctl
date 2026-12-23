@@ -26,7 +26,7 @@
 | MCP 常驻进程每次工具调用都新建 `PcApi`，令牌桶突发 3 被反复重置（跨调用绕过 1 rps） | `RateLimiter` 内部改 `Arc<Mutex<…>>`，克隆共享同一桶；MCP 模式用进程级 `MCP_SHARED_LIMITER` 贯穿 PC/Creator/蒲公英/千帆；CLI 单次进程保持独立 | 跨工具调用真正共享限流/预算/减半状态 |
 | 每次构造 `WireClient::new` 都新建 `wreq::Client`（BoringSSL 初始化 + 连接池） | 进程级按 TLS 档案缓存 `wreq::Client`（`CLIENT_CACHE`），同档案复用 | MCP/批量命令不再重复初始化 TLS 客户端 |
 | 服务端轮换的 `Set-Cookie`（`acw_tc`/`webId` 等）只留在内存，退出即丢 | `PcApi`/`CreatorApi` 支持 `with_session_path`，`merge_response_cookies`/`absorb_response` 在收到 Cookie 时立即写回 `session.json`/`creator_session.json`（0600）；解除原会话文件中的陈旧状态 | 跨命令保持最新 Cookie，降低风控信号 |
-| CLI / MCP 命令层此前只有离线路由测试（未登录/用法错误），接线与输出形状未被端到端覆盖 | 增加 `XHSCTL_TEST_ENDPOINTS` 显式测试端点开关（未设置时一律线上域名；执行时读取一次）；新增 `tests/common/mod.rs` 本地 mock 服务端；`cli.rs` 覆盖 me/search/note/comments/track/report/user/notify/research 等真实接线，`mcp.rs` 覆盖 get_me/search(投影)/comment_analysis/notifications_detail 与跨调用共享限流 | CLI + MCP 关键路径端到端回归保护 |
+| CLI / MCP 命令层此前只有离线路由测试（未登录/用法错误），接线与输出形状未被端到端覆盖 | 增加 `XHSCTL_TEST_ENDPOINTS` 显式测试端点开关（未设置时一律线上域名；执行时读取一次）；新增 `tests/common/mod.rs` 本地 mock 服务端；`cli.rs` 覆盖 me/search/note/comments/track/report/user/notify/research 等真实接线，并覆盖 Creator 发布全链路（检查→上传→提交→历史/审计/指标库）与失败后 `creator retry` 复用 fileIds（断言无重复 permit/upload）；`mcp.rs` 覆盖 get_me/search(投影)/comment_analysis/notifications_detail 与跨调用共享限流 | CLI + MCP 读写关键路径端到端回归保护 |
 
 ## 2. 微基准（本机 macOS arm64）
 

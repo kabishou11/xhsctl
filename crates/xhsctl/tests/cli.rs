@@ -1122,3 +1122,178 @@ fn mock_endpoints_end_to_end_flow() {
             .any(|request| request.contains("/api/sns/web/v1/user_posted"))
     );
 }
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "端到端覆盖发布成功、历史/审计/指标库联动与失败重试复用 fileIds"
+)]
+fn mock_creator_publish_and_retry_flow() {
+    // ---- 1) 正常发布：检查 → 上传 → 提交 → 历史/审计/指标库 ----
+    let home = temp_home();
+    common::write_mock_creator_session(&home);
+    let server = common::MockServer::start();
+    let endpoints = server.endpoints_json();
+    let env = [("XHSCTL_TEST_ENDPOINTS", endpoints.as_str())];
+    let png = temp_png(&home);
+
+    let (code, json, _) = run_env(
+        &[
+            "--format",
+            "json",
+            "creator",
+            "publish",
+            "--title",
+            "端到端标题",
+            "--desc",
+            "端到端正文",
+            "--topics",
+            "测试",
+            "--images",
+            &png,
+            "--yes",
+        ],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["note_id"], "note-xyz");
+    let history_id = json["data"]["history_id"].as_i64().expect("history_id");
+
+    let (code, json, _) = run_env(&["--format", "json", "creator", "history"], &home, &env);
+    assert_eq!(code, 0, "{json}");
+    let record = &json["data"]["items"][0];
+    assert_eq!(record["id"], history_id);
+    assert_eq!(record["status"], "success");
+    assert_eq!(record["note_id"], "note-xyz");
+    assert!(
+        record["uploads"].as_str().unwrap_or("").contains("fid-1"),
+        "上传产物应落库: {record}"
+    );
+    assert!(
+        record["options"]
+            .as_str()
+            .unwrap_or("")
+            .contains("\"privacy_type\":1"),
+        "options 应落库: {record}"
+    );
+
+    // 发布成功自动入指标库
+    let (code, json, _) = run_env(&["--format", "json", "report", "--days", "7"], &home, &env);
+    assert_eq!(code, 0, "{json}");
+    assert!(
+        json["data"]["notes"]
+            .as_array()
+            .expect("notes")
+            .iter()
+            .any(|note| note["note_id"] == "note-xyz"),
+        "发布成功应写入 notes 指标库: {json}"
+    );
+
+    // 审计 attempt + success
+    let (code, json, _) = run_env(
+        &[
+            "--format",
+            "json",
+            "audit",
+            "list",
+            "--action",
+            "creator_publish",
+        ],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 0, "{json}");
+    let states: Vec<&str> = json["data"]["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .filter_map(|item| item["state"].as_str())
+        .collect();
+    assert!(states.contains(&"attempt"), "审计缺 attempt: {states:?}");
+    assert!(states.contains(&"success"), "审计缺 success: {states:?}");
+
+    // ---- 2) 失败发布 → creator retry 复用 fileIds ----
+    let home2 = temp_home();
+    common::write_mock_creator_session(&home2);
+    let server2 = common::MockServer::start();
+    server2.set_fail_note_submit(true);
+    let endpoints2 = server2.endpoints_json();
+    let env2 = [("XHSCTL_TEST_ENDPOINTS", endpoints2.as_str())];
+    let png2 = temp_png(&home2);
+
+    let (code, json, _) = run_env(
+        &[
+            "--format",
+            "json",
+            "creator",
+            "publish",
+            "--title",
+            "重试标题",
+            "--desc",
+            "重试正文",
+            "--images",
+            &png2,
+            "--yes",
+        ],
+        &home2,
+        &env2,
+    );
+    assert_eq!(code, 1, "模拟提交失败应退出 1");
+    assert!(
+        json["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("模拟提交失败"),
+        "{json}"
+    );
+
+    let (code, json, _) = run_env(&["--format", "json", "creator", "history"], &home2, &env2);
+    assert_eq!(code, 0, "{json}");
+    let record = &json["data"]["items"][0];
+    assert_eq!(record["status"], "failed");
+    let retry_id = record["id"].as_i64().expect("history id");
+    let uploads = record["uploads"].as_str().expect("uploads");
+    assert!(
+        uploads.contains("fid-1"),
+        "失败记录应保留上传产物: {uploads}"
+    );
+    let permits_before = server2
+        .requests()
+        .iter()
+        .filter(|request| request.contains("/api/media/v1/upload/creator/permit"))
+        .count();
+    assert_eq!(permits_before, 1);
+
+    server2.set_fail_note_submit(false);
+    let (code, json, _) = run_env(
+        &[
+            "--format",
+            "json",
+            "creator",
+            "retry",
+            &retry_id.to_string(),
+            "--yes",
+        ],
+        &home2,
+        &env2,
+    );
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["note_id"], "note-xyz");
+    let requests = server2.requests();
+    let permits_after = requests
+        .iter()
+        .filter(|request| request.contains("/api/media/v1/upload/creator/permit"))
+        .count();
+    assert_eq!(permits_after, permits_before, "重试不应重新申请上传许可");
+    let spectrum_puts = requests
+        .iter()
+        .filter(|request| request.starts_with("PUT /spectrum/"))
+        .count();
+    assert_eq!(spectrum_puts, 1, "重试不应重新上传媒体");
+
+    let (code, json, _) = run_env(&["--format", "json", "creator", "history"], &home2, &env2);
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["items"][0]["status"], "success");
+    assert_eq!(json["data"]["items"][0]["note_id"], "note-xyz");
+}

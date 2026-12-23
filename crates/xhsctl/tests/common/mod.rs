@@ -14,6 +14,7 @@ pub struct MockServer {
     pub base: String,
     hits: Arc<Mutex<Vec<String>>>,
     stop: Arc<AtomicBool>,
+    fail_note_submit: Arc<AtomicBool>,
 }
 
 impl MockServer {
@@ -24,14 +25,17 @@ impl MockServer {
         let address = listener.local_addr().expect("mock 地址");
         let hits = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
+        let fail_note_submit = Arc::new(AtomicBool::new(false));
         let hits_clone = Arc::clone(&hits);
         let stop_clone = Arc::clone(&stop);
+        let fail_clone = Arc::clone(&fail_note_submit);
         thread::spawn(move || {
             while !stop_clone.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
                         let hits = Arc::clone(&hits_clone);
-                        thread::spawn(move || handle(&mut stream, &hits));
+                        let fail = Arc::clone(&fail_clone);
+                        thread::spawn(move || handle(&mut stream, &hits, &fail));
                     }
                     Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(5));
@@ -44,7 +48,13 @@ impl MockServer {
             base: format!("http://{address}"),
             hits,
             stop,
+            fail_note_submit,
         }
+    }
+
+    /// 控制 `/web_api/sns/v2/note` 提交是否返回业务失败（用于端到端测试失败重试）。
+    pub fn set_fail_note_submit(&self, fail: bool) {
+        self.fail_note_submit.store(fail, Ordering::SeqCst);
     }
 
     /// `XHSCTL_TEST_ENDPOINTS` 环境变量值（所有站点指向 mock）。
@@ -69,7 +79,7 @@ impl Drop for MockServer {
     }
 }
 
-fn handle(stream: &mut TcpStream, hits: &Mutex<Vec<String>>) {
+fn handle(stream: &mut TcpStream, hits: &Mutex<Vec<String>>, fail_note_submit: &AtomicBool) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 8192];
@@ -114,7 +124,7 @@ fn handle(stream: &mut TcpStream, hits: &Mutex<Vec<String>>) {
     hits.lock()
         .expect("hits 锁")
         .push(format!("{method} {path}"));
-    let body_out = scripted(&path);
+    let body_out = scripted(&path, fail_note_submit.load(Ordering::SeqCst));
     let response = format!(
         "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
         body_out.len(),
@@ -123,7 +133,7 @@ fn handle(stream: &mut TcpStream, hits: &Mutex<Vec<String>>) {
     let _ = stream.write_all(response.as_bytes());
 }
 
-fn scripted(path: &str) -> String {
+fn scripted(path: &str, fail_note_submit: bool) -> String {
     let path_only = path.split('?').next().unwrap_or(path);
     match path_only {
         "/api/sns/web/v2/user/me" => {
@@ -148,6 +158,19 @@ fn scripted(path: &str) -> String {
         "/api/sns/web/v1/you/likes" | "/api/sns/web/v1/you/connections" => {
             r#"{"success":true,"msg":"","data":{"message_list":[],"cursor":"","has_more":false}}"#.to_owned()
         }
+        "/web_api/sns/v1/search/topic" => {
+            r#"{"success":true,"msg":"成功","data":{"topic_info_dtos":[{"id":"t1","link":"l1","name":"测试"}]}}"#.to_owned()
+        }
+        "/api/media/v1/upload/creator/permit" => {
+            r#"{"success":true,"data":{"uploadTempPermits":[{"fileIds":["spectrum/fid-1"],"expireTime":1760000999000,"token":"tok-1"}]}}"#.to_owned()
+        }
+        "/web_api/sns/v2/note" => {
+            if fail_note_submit {
+                r#"{"success":false,"msg":"模拟提交失败"}"#.to_owned()
+            } else {
+                r#"{"success":true,"msg":"","data":{"note_id":"note-xyz"}}"#.to_owned()
+            }
+        }
         _ => r#"{"success":true,"msg":"ok","data":{}}"#.to_owned(),
     }
 }
@@ -165,4 +188,27 @@ pub fn write_mock_session(home: &str) {
         session.to_string(),
     )
     .expect("写入 mock 会话");
+}
+
+/// 写入一个可用的 Creator 会话文件（含 `_dsf` 程序与安全 Cookie）。
+pub fn write_mock_creator_session(home: &str) {
+    let cookies = format!(
+        "a1=abc; web_session=ws; gid={}; websectiga={}; sec_poison_id={}; loadts=1760000000000; ets=1760000000000; webBuild=1.26.0; xsecappid=ugc; acw_tc=edge",
+        "G".repeat(72),
+        "W".repeat(64),
+        "S".repeat(36),
+    );
+    let session = serde_json::json!({
+        "cookies": cookies,
+        "dsl": "1792000000123",
+        "ds_program": "function _dsf(u, input){ var out=[]; for (var i=0;i<16;i++) out.push(0); return out; }",
+        "user_name": "测试用户",
+        "red_id": "red-1",
+        "login_source": "qrcode"
+    });
+    std::fs::write(
+        std::path::Path::new(home).join("creator_session.json"),
+        session.to_string(),
+    )
+    .expect("写入 mock Creator 会话");
 }

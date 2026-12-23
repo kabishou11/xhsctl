@@ -405,7 +405,7 @@ th {{ color: var(--muted); font-weight: 500; font-size: 12px; }}
 </head>
 <body>
 <h1>xhsctl 复盘报告 · 近 {days} 天</h1>
-<div class="meta">生成时间（毫秒时间戳）：{generated_at} · 数据来自本地 SQLite 指标库</div>
+<div class="meta">生成时间：{generated_text}（{generated_at}）· 数据来自本地 SQLite 指标库</div>
 <div class="cards">
   <div class="card"><div class="label">追踪笔记</div><div class="value">{notes}</div></div>
   <div class="card"><div class="label">最新互动总量</div><div class="value">{latest}</div></div>
@@ -420,6 +420,7 @@ th {{ color: var(--muted); font-weight: 500; font-size: 12px; }}
 </body>
 </html>
 "#,
+        generated_text = crate::calendar::datetime_from_ms(generated_at),
         notes = html_number(summary, "notes"),
         latest = html_number(summary, "engagement_total_latest"),
         delta = html_number(summary, "engagement_delta"),

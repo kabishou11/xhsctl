@@ -26,7 +26,7 @@ xhsctl research "露营装备" --limit 30 --save --md brief.md  # 互动分布 +
 xhsctl discover trending                            # 热搜词
 xhsctl user <user_url> --likes --limit 50           # 拆解对标（--notes/--likes/--collects 互斥）
 xhsctl benchmark add <user_url> --name "对标A" --tags 户外
-xhsctl benchmark analyze <user_url> --limit 30      # 抓取对标近期笔记分析（只读）
+xhsctl benchmark analyze <user_url> --limit 30 --md bench.md  # 抓取对标近期笔记分析（只读）+ Markdown 简报
 xhsctl pgy users --limit 20                         # 蒲公英博主；qf users 千帆分销
 
 # 2) 选题库 / 内容日历（本地 SQLite）
@@ -71,7 +71,7 @@ xhsctl im inbox --limit 20                          # 私信未读会话 + 待�
 | 笔记与评论 | `note <url|note_id|短序号>`、`note ... --comments --limit 100`、`comments <url|note_id|短序号>`、`sub-comments <引用> <comment_id>` |
 | 用户 | `user <url|user_id|me>`（也接受含主页链接的分享文案；`--notes` / `--likes` / `--collects`，`--limit`）；数据接口 406 时可加全局 `--sign-format xyw` |
 | 发现 | `discover trending` / `channels` / `board <user_id>` / `dqa <source>` / `suggest "关键词"`；`feed --category food|fashion|cosmetics|movie|career|love|home|gaming|travel|fitness` 热榜频道别名 |
-| 选题与对标 | `research "词" --save [--md file]`、`topic add|list|update|remove|calendar`、`benchmark add|list|remove`、`benchmark analyze <user> [--limit N]`（只读互动分布/词频/代表笔记）；`overview` 展示待发选题；`creator publish --topic-id` 成功后回写选题为已发布 |
+| 选题与对标 | `research "词" --save [--md file]`、`topic add|list|update|remove|calendar`、`benchmark add|list|remove`、`benchmark analyze <user> [--limit N] [--md file]`（只读互动分布/词频/代表笔记 + Markdown 简报）；`overview` 展示待发选题；`creator publish --topic-id` 成功后回写选题为已发布 |
 | 蒲公英 / 千帆（只读） | `pgy categories|users|user|fans|fans-history|notes|self-info`、`qf categories|users|user|cooperation|shop|item|fans` |
 | 批量采集 | `collect note <引用>`（单篇归档，含 note.md）、`collect user <url>`、`collect search "词"`（`--out`、`--limit`、`--with-media`、`--xlsx` 另写 `notes.xlsx`、`--no-detail` 跳过逐条详情快速导出） |
 | 追踪 / 复盘 | `track <url>`、`track --all [--stale-hours N]`、`report --days 7 [--html file] [--xlsx file]`、`overview [--offline]`（本地表现 + 运维状态 + 在线账号/通知）、`export`（CSV/JSON/XLSX） |

@@ -1158,6 +1158,7 @@ fn mock_benchmark_analyze_end_to_end() {
     common::write_mock_session(&home);
     let endpoints = server.endpoints_json();
     let env = [("XHSCTL_TEST_ENDPOINTS", endpoints.as_str())];
+    let md_path = format!("{home}/benchmark-brief.md");
     let (code, json, _) = run_env(
         &[
             "--format",
@@ -1167,12 +1168,19 @@ fn mock_benchmark_analyze_end_to_end() {
             "https://www.xiaohongshu.com/user/profile/u1",
             "--limit",
             "5",
+            "--md",
+            &md_path,
         ],
         &home,
         &env,
     );
     assert_eq!(code, 0, "{json}");
     assert_eq!(json["data"]["user_id"], "u1");
+    assert_eq!(json["data"]["md_out"], md_path);
+    let brief = std::fs::read_to_string(&md_path).expect("对标简报");
+    assert!(brief.starts_with("# 对标分析：u1"), "{brief}");
+    assert!(brief.contains("## 互动分布"), "{brief}");
+    assert!(brief.contains("咖啡探店指南"), "{brief}");
     assert_eq!(json["data"]["analysis"]["count"], 2);
     assert_eq!(json["data"]["analysis"]["liked"]["max"], 12000);
     assert_eq!(json["data"]["top_notes"][0]["note_id"], "note-1");
@@ -1732,6 +1740,10 @@ fn mock_endpoints_end_to_end_flow() {
         std::fs::read_to_string(std::path::Path::new(note_dir).join("note.md")).expect("note.md");
     assert!(note_md.starts_with("# 咖啡探店指南"), "{note_md}");
     assert!(note_md.contains("## 正文"), "{note_md}");
+    assert!(
+        note_md.contains("UTC"),
+        "note.md 应包含可读采集时间: {note_md}"
+    );
     assert!(
         std::path::Path::new(&collect_out)
             .join("notes.csv")

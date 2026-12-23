@@ -21,7 +21,7 @@ use xhsctl_core::api::{
     TrendingQueriesParams, UploadMediaResult, extract_first_url, is_short_link, no_water_img_url,
     parse_note_url, resolve_short_link,
 };
-use xhsctl_core::calendar::{add_days, days_from_date, today_from_ms};
+use xhsctl_core::calendar::{add_days, datetime_from_ms, days_from_date, today_from_ms};
 use xhsctl_core::db::{Db, MetricPoint, NewPublish, TrackedNote};
 use xhsctl_core::download::{DownloadLimits, download_media_to_dir_with};
 use xhsctl_core::error::{CtlError, ErrorKind};
@@ -503,6 +503,9 @@ enum BenchmarkAction {
         /// 最多抓取条数（默认 30，上限 500）
         #[arg(long)]
         limit: Option<usize>,
+        /// 额外输出 Markdown 对标分析简报
+        #[arg(long)]
+        md: Option<String>,
     },
 }
 
@@ -3695,15 +3698,15 @@ struct ResearchRow {
     link: String,
 }
 
-fn render_research_markdown(
-    keyword: &str,
+fn render_notes_brief_markdown(
+    heading: &str,
     limit: usize,
     truncated: bool,
     analysis: &Value,
     items: &[Value],
 ) -> String {
     let mut out = String::new();
-    let _ = writeln!(out, "# 选题调研：{keyword}\n");
+    let _ = writeln!(out, "# {heading}\n");
     let _ = writeln!(out, "- 生成时间: {}", now_ms());
     let _ = writeln!(
         out,
@@ -3840,8 +3843,9 @@ async fn cmd_research(
     }
     let mut md_written: Option<String> = None;
     if let Some(path) = md_out {
+        let heading = format!("选题调研：{keyword}");
         let markdown =
-            render_research_markdown(keyword, limit, collected.truncated, &analysis, &items);
+            render_notes_brief_markdown(&heading, limit, collected.truncated, &analysis, &items);
         std::fs::write(path, markdown).map_err(|err| {
             CtlError::new(ErrorKind::Failure, format!("写 Markdown 简报失败: {err}"))
         })?;
@@ -4383,7 +4387,32 @@ async fn cmd_benchmark(action: &BenchmarkAction) -> Result<(Value, Value), CtlEr
             }
             Ok((json!({"removed": true, "user_id": user_id}), json!({})))
         }
-        BenchmarkAction::Analyze { user, limit } => analyze_user_notes(user, *limit).await,
+        BenchmarkAction::Analyze { user, limit, md } => {
+            let (mut data, meta) = analyze_user_notes(user, *limit).await?;
+            if let Some(path) = md {
+                let user_label = data["user_id"].as_str().unwrap_or_default().to_owned();
+                let heading = format!("对标分析：{user_label}");
+                let limit_value =
+                    usize::try_from(meta["limit"].as_u64().unwrap_or(30)).unwrap_or(30);
+                let truncated = meta["truncated"].as_bool().unwrap_or(false);
+                let analysis = data["analysis"].clone();
+                let items: Vec<Value> = data["items"].as_array().cloned().unwrap_or_default();
+                let markdown = render_notes_brief_markdown(
+                    &heading,
+                    limit_value,
+                    truncated,
+                    &analysis,
+                    &items,
+                );
+                std::fs::write(path, markdown).map_err(|err| {
+                    CtlError::new(ErrorKind::Failure, format!("写 Markdown 简报失败: {err}"))
+                })?;
+                if let Some(map) = data.as_object_mut() {
+                    map.insert("md_out".to_owned(), json!(path));
+                }
+            }
+            Ok((data, meta))
+        }
     }
 }
 
@@ -4942,8 +4971,9 @@ async fn collect_items(
                 .collect::<Vec<_>>()
                 .join("\n")
         };
+        let collected_text = datetime_from_ms(collected_at);
         let detail_txt = format!(
-            "标题: {title}\n笔记ID: {note_id}\n作者: {user_name} ({user_id})\n链接: {link}\n采集时间: {collected_at}\n互动: 点赞 {liked} / 收藏 {collected_count} / 评论 {comment} / 分享 {share}\n话题: {}\n媒体:\n{media_lines}\n正文:\n{desc}\n",
+            "标题: {title}\n笔记ID: {note_id}\n作者: {user_name} ({user_id})\n链接: {link}\n采集时间: {collected_text} ({collected_at})\n互动: 点赞 {liked} / 收藏 {collected_count} / 评论 {comment} / 分享 {share}\n话题: {}\n媒体:\n{media_lines}\n正文:\n{desc}\n",
             tags.join(", ")
         );
         std::fs::write(note_dir.join("detail.txt"), detail_txt).map_err(|err| {
@@ -4961,7 +4991,7 @@ async fn collect_items(
             tags.join(", ")
         };
         let archive_md = format!(
-            "# {display_title}\n\n- 笔记ID: {note_id}\n- 作者: {user_name} ({user_id})\n- 链接: {link}\n- 采集时间: {collected_at}\n- 互动: 点赞 {liked} · 收藏 {collected_count} · 评论 {comment} · 分享 {share}\n- 话题: {tags_text}\n\n## 正文\n\n{desc_text}\n\n## 媒体\n\n{media_lines}\n"
+            "# {display_title}\n\n- 笔记ID: {note_id}\n- 作者: {user_name} ({user_id})\n- 链接: {link}\n- 采集时间: {collected_text}\n- 互动: 点赞 {liked} · 收藏 {collected_count} · 评论 {comment} · 分享 {share}\n- 话题: {tags_text}\n\n## 正文\n\n{desc_text}\n\n## 媒体\n\n{media_lines}\n"
         );
         std::fs::write(note_dir.join("note.md"), archive_md)
             .map_err(|err| CtlError::new(ErrorKind::Failure, format!("写 note.md 失败: {err}")))?;

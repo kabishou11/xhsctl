@@ -51,6 +51,19 @@ pub fn today_from_ms(ms: i64) -> String {
     date_from_days(ms.div_euclid(DAY_MS))
 }
 
+/// 毫秒时间戳 → 人类可读 UTC 时间 `YYYY-MM-DD HH:MM UTC`。
+#[must_use]
+pub fn datetime_from_ms(ms: i64) -> String {
+    let days = ms.div_euclid(DAY_MS);
+    let seconds = ms.rem_euclid(DAY_MS) / 1000;
+    format!(
+        "{} {:02}:{:02} UTC",
+        date_from_days(days),
+        seconds / 3600,
+        (seconds % 3600) / 60
+    )
+}
+
 /// 在 `YYYY-MM-DD` 上加减天数；输入非法返回 `None`。
 #[must_use]
 pub fn add_days(date: &str, delta: i64) -> Option<String> {
@@ -74,6 +87,16 @@ mod tests {
         assert_eq!(days_from_date("2026-2-3"), None);
         assert_eq!(days_from_date("not-a-date"), None);
         assert_eq!(date_from_days(-1), "1969-12-31");
+    }
+
+    #[test]
+    fn datetime_formats_utc() {
+        assert_eq!(datetime_from_ms(0), "1970-01-01 00:00 UTC");
+        assert_eq!(
+            datetime_from_ms(20_811 * DAY_MS + 12 * 3_600_000 + 34 * 60_000),
+            "2026-12-24 12:34 UTC"
+        );
+        assert_eq!(datetime_from_ms(-1), "1969-12-31 23:59 UTC");
     }
 
     #[test]

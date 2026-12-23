@@ -6,5 +6,6 @@
 //!
 //! 模块随里程碑逐步落地，当前已完成的只有签名层 [`sign`]。
 
+pub mod http;
 pub mod profile;
 pub mod sign;

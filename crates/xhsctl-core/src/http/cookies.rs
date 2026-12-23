@@ -1,0 +1,582 @@
+//! 有序 Cookie 存储：按 host 隔离、按首次出现顺序穿插。
+//!
+//! 语义逐字对应上游 `xhs_utils/xhs_core/cookies.py`（`docs/spec/01-http-wire.md` §3.3/§3.4）：
+//! `acw_tc` 只发给首次下发它的 host；共享 Cookie 与 host 专属 Cookie 按登记序号穿插；
+//! 首次登记决定位置，之后不变（除非显式 `move`）。
+
+use std::collections::HashMap;
+
+use indexmap::IndexMap;
+use serde::{Deserialize, Serialize};
+
+/// 只按 host 存放的 Cookie 名。
+pub const HOST_ONLY_COOKIE_NAMES: &[&str] = &["acw_tc"];
+
+/// PC 签名用 `document.cookie` 的剔除清单（HttpOnly 等 7 项）。
+pub const PC_DOCUMENT_COOKIE_HIDDEN: &[&str] = &[
+    "acw_tc",
+    "web_session",
+    "secure_session",
+    "id_token",
+    "customer-sso-sid",
+    "access-token-creator.xiaohongshu.com",
+    "galaxy_creator_session_id",
+];
+
+/// Creator 签名用 Cookie 的白名单与固定顺序。
+pub const CREATOR_DOCUMENT_COOKIE_ORDER: &[&str] = &[
+    "ets",
+    "a1",
+    "webId",
+    "gid",
+    "abRequestId",
+    "webBuild",
+    "xsecappid",
+    "websectiga",
+    "sec_poison_id",
+    "loadts",
+];
+
+/// Cookie 顺序登记的键：作用域 + host + 名字。
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+struct OrderKey {
+    scope: Scope,
+    host: String,
+    name: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+enum Scope {
+    Shared,
+    Host,
+}
+
+/// 序号导出形态：`(scope, host, name)` 三元组列表。
+type OrderState = Vec<(String, String, String)>;
+
+/// 有序 Cookie 存储。
+#[derive(Debug, Clone, Default)]
+pub struct HostCookieStore {
+    /// host 专属桶（目前只有 `acw_tc`）。
+    values: IndexMap<String, IndexMap<String, String>>,
+    /// 每个名字的登记序号。
+    order: HashMap<OrderKey, u64>,
+    next_order: u64,
+}
+
+/// URL 的 host，小写；解析失败返回空串。
+#[must_use]
+pub fn url_host(url: &str) -> String {
+    url::Url::parse(url)
+        .ok()
+        .and_then(|parsed| parsed.host_str().map(ToOwned::to_owned))
+        .unwrap_or_default()
+        .to_lowercase()
+}
+
+/// 把 `name=value; name2=value2` 形式的 Cookie 串解析成有序表。
+///
+/// core 版语义：段按 `;` 切并去空白，空段跳过；**有键即收录**（无 `=` 时值为空串）；
+/// 重复键取后值、占先位。
+#[must_use]
+pub fn parse_cookie_kv(text: &str) -> IndexMap<String, String> {
+    let mut out = IndexMap::new();
+    for segment in text.split(';') {
+        let segment = segment.trim();
+        if segment.is_empty() {
+            continue;
+        }
+        let (key, value) = segment.split_once('=').unwrap_or((segment, ""));
+        if key.is_empty() {
+            continue;
+        }
+        out.insert(key.to_owned(), value.to_owned());
+    }
+    out
+}
+
+/// PC state 版语义：只有含 `=` 的段才收录。
+#[must_use]
+pub fn parse_cookie_kv_strict(text: &str) -> IndexMap<String, String> {
+    let mut out = IndexMap::new();
+    for segment in text.split(';') {
+        let segment = segment.trim();
+        if segment.is_empty() || !segment.contains('=') {
+            continue;
+        }
+        let (key, value) = segment.split_once('=').unwrap_or((segment, ""));
+        if key.is_empty() {
+            continue;
+        }
+        out.insert(key.to_owned(), value.to_owned());
+    }
+    out
+}
+
+/// `trans_cookies` 语义：含 `"; "` 则按它切，否则按 `";"` 切；**不去空白**。
+#[must_use]
+pub fn parse_cookie_kv_trans(text: &str) -> IndexMap<String, String> {
+    let separator = if text.contains("; ") { "; " } else { ";" };
+    let mut out = IndexMap::new();
+    for segment in text.split(separator) {
+        if segment.is_empty() {
+            continue;
+        }
+        let mut parts = segment.split('=');
+        let key = parts.next().unwrap_or_default();
+        if key.is_empty() {
+            continue;
+        }
+        let value = parts.collect::<Vec<_>>().join("=");
+        out.insert(key.to_owned(), value);
+    }
+    out
+}
+
+/// 有序表拼回 `name=value; name2=value2`。
+#[must_use]
+pub fn cookie_header(map: &IndexMap<String, String>) -> String {
+    map.iter()
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// PC 签名用 Cookie 视图：按原顺序剔除黑名单。
+#[must_use]
+pub fn pc_document_cookie(map: &IndexMap<String, String>) -> String {
+    let filtered: IndexMap<String, String> = map
+        .iter()
+        .filter(|(key, _)| !PC_DOCUMENT_COOKIE_HIDDEN.contains(&key.as_str()))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    cookie_header(&filtered)
+}
+
+/// Creator 签名用 Cookie 视图：白名单固定顺序，只输出存在的名字。
+#[must_use]
+pub fn creator_document_cookie(map: &IndexMap<String, String>) -> String {
+    let mut ordered = IndexMap::new();
+    for name in CREATOR_DOCUMENT_COOKIE_ORDER {
+        if let Some(value) = map.get(*name) {
+            ordered.insert((*name).to_owned(), value.clone());
+        }
+    }
+    cookie_header(&ordered)
+}
+
+impl HostCookieStore {
+    /// 空存储。
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 由“host → Cookie 串”构造；host 可传 URL 或裸域名。
+    #[must_use]
+    pub fn from_cookies(host_cookies: &IndexMap<String, String>) -> Self {
+        let mut store = Self::new();
+        for (host, cookies) in host_cookies {
+            let normalized = {
+                let parsed = url_host(host);
+                if parsed.is_empty() {
+                    host.trim().to_lowercase()
+                } else {
+                    parsed
+                }
+            };
+            if normalized.is_empty() {
+                continue;
+            }
+            for (name, value) in parse_cookie_kv(cookies) {
+                store.insert_host_cookie(&normalized, name, value);
+            }
+        }
+        store
+    }
+
+    /// 由导出的状态恢复（序号按列表顺序重放）。
+    #[must_use]
+    pub fn from_state(values: &IndexMap<String, String>, order: &OrderState) -> Self {
+        let mut store = Self::from_cookies(values);
+        if !order.is_empty() {
+            store.order.clear();
+            store.next_order = 0;
+            for (scope, host, name) in order {
+                let key = OrderKey {
+                    scope: if scope == "host" {
+                        Scope::Host
+                    } else {
+                        Scope::Shared
+                    },
+                    host: host.clone(),
+                    name: name.clone(),
+                };
+                store.register(key);
+            }
+        }
+        store
+    }
+
+    fn register(&mut self, key: OrderKey) {
+        self.next_order += 1;
+        self.order.insert(key, self.next_order);
+    }
+
+    /// 登记序号：首次登记决定位置，之后不变；`mv` 为真时先删旧序号。
+    fn remember(&mut self, key: OrderKey, mv: bool) {
+        if mv {
+            self.order.remove(&key);
+        }
+        if !self.order.contains_key(&key) {
+            self.register(key);
+        }
+    }
+
+    fn insert_host_cookie(&mut self, host: &str, name: String, value: String) {
+        self.values
+            .entry(host.to_owned())
+            .or_default()
+            .insert(name.clone(), value);
+        self.remember(
+            OrderKey {
+                scope: Scope::Host,
+                host: host.to_owned(),
+                name,
+            },
+            false,
+        );
+    }
+
+    /// 用一段响应 Cookie 更新指定 host 的桶。
+    ///
+    /// # Errors
+    /// host 与 URL 都解析不出 host 时报错。
+    pub fn update(&mut self, host_or_url: &str, cookies: &str) -> Result<(), String> {
+        let host = {
+            let parsed = url_host(host_or_url);
+            if parsed.is_empty() {
+                host_or_url.trim().to_lowercase()
+            } else {
+                parsed
+            }
+        };
+        if host.is_empty() {
+            return Err("host Cookie update requires a host or URL".to_owned());
+        }
+        for (name, value) in parse_cookie_kv(cookies) {
+            self.insert_host_cookie(&host, name, value);
+        }
+        Ok(())
+    }
+
+    /// 把共享桶里的 host 专属 Cookie（`acw_tc`）弹出到指定 host 的桶。
+    ///
+    /// 原地修改 `shared`。
+    pub fn extract_host_only(&mut self, shared: &mut IndexMap<String, String>, source_url: &str) {
+        let host = url_host(source_url);
+        for &name in HOST_ONLY_COOKIE_NAMES {
+            let Some(value) = shared.shift_remove_entry(name).map(|(_, value)| value) else {
+                continue;
+            };
+            if host.is_empty() {
+                self.remember(
+                    OrderKey {
+                        scope: Scope::Shared,
+                        host: String::new(),
+                        name: (*name).to_owned(),
+                    },
+                    false,
+                );
+                shared.insert(name.to_owned(), value);
+            } else {
+                self.insert_host_cookie(&host, name.to_owned(), value);
+            }
+        }
+    }
+
+    /// 组装某个 URL 的线上 Cookie：共享桶 + 该 host 的专属桶，按登记序穿插。
+    ///
+    /// 读取时补登记未登记的名字（共享名与该 host 的桶名），首次读取决定位置——
+    /// 对应上游 `cookies_for_url` 里的 `_sync_shared` 与桶内 `_remember`。
+    pub fn cookies_for_url(
+        &mut self,
+        url: &str,
+        shared: &IndexMap<String, String>,
+    ) -> IndexMap<String, String> {
+        let host = url_host(url);
+        for name in shared.keys() {
+            self.remember(
+                OrderKey {
+                    scope: Scope::Shared,
+                    host: String::new(),
+                    name: name.clone(),
+                },
+                false,
+            );
+        }
+        if let Some(bucket) = self.values.get(&host) {
+            let names: Vec<String> = bucket.keys().cloned().collect();
+            for name in names {
+                self.remember(
+                    OrderKey {
+                        scope: Scope::Host,
+                        host: host.clone(),
+                        name,
+                    },
+                    false,
+                );
+            }
+        }
+        let mut combined: Vec<(u64, String, String)> = Vec::new();
+        for (name, value) in shared {
+            let key = OrderKey {
+                scope: Scope::Shared,
+                host: String::new(),
+                name: name.clone(),
+            };
+            combined.push((
+                self.order.get(&key).copied().unwrap_or(u64::MAX),
+                name.clone(),
+                value.clone(),
+            ));
+        }
+        if let Some(bucket) = self.values.get(&host) {
+            for (name, value) in bucket {
+                let key = OrderKey {
+                    scope: Scope::Host,
+                    host: host.clone(),
+                    name: name.clone(),
+                };
+                combined.push((
+                    self.order.get(&key).copied().unwrap_or(u64::MAX),
+                    name.clone(),
+                    value.clone(),
+                ));
+            }
+        }
+        combined.sort_by_key(|(seq, _, _)| *seq);
+        combined
+            .into_iter()
+            .map(|(_, name, value)| (name, value))
+            .collect()
+    }
+
+    /// 合并响应 Cookie：host 专属名进 host 桶，其余进共享桶。
+    ///
+    /// `append_shared` 里的名字若已在共享桶，则移到末尾（登录成功响应用它
+    /// 把 `web_session` 等挪到最后）。
+    pub fn merge_response(
+        &mut self,
+        shared: &mut IndexMap<String, String>,
+        response_host: &str,
+        response_cookies: &[(String, String)],
+        append_shared: &[&str],
+    ) {
+        let host = url_host(response_host);
+        // 现有共享名先登记（同步语义）
+        for name in shared.keys() {
+            self.remember(
+                OrderKey {
+                    scope: Scope::Shared,
+                    host: String::new(),
+                    name: name.clone(),
+                },
+                false,
+            );
+        }
+        for (name, value) in response_cookies {
+            if HOST_ONLY_COOKIE_NAMES.contains(&name.as_str()) {
+                if !host.is_empty() {
+                    self.insert_host_cookie(&host, name.clone(), value.clone());
+                }
+                continue;
+            }
+            let key = OrderKey {
+                scope: Scope::Shared,
+                host: String::new(),
+                name: name.clone(),
+            };
+            if append_shared.contains(&name.as_str()) && shared.contains_key(name) {
+                shared.shift_remove(name);
+                self.remember(key, true);
+            } else {
+                self.remember(key, false);
+            }
+            shared.insert(name.clone(), value.clone());
+        }
+    }
+
+    /// 导出 host 桶。
+    #[must_use]
+    pub fn host_cookies_snapshot(&self) -> IndexMap<String, String> {
+        self.values
+            .iter()
+            .map(|(host, bucket)| {
+                (
+                    host.clone(),
+                    bucket
+                        .iter()
+                        .map(|(name, value)| format!("{name}={value}"))
+                        .collect::<Vec<_>>()
+                        .join("; "),
+                )
+            })
+            .collect()
+    }
+
+    /// 导出登记序（用于持久化）。
+    #[must_use]
+    pub fn order_state(&self) -> OrderState {
+        let mut entries: Vec<(u64, &OrderKey)> =
+            self.order.iter().map(|(key, seq)| (*seq, key)).collect();
+        entries.sort_by_key(|(seq, _)| *seq);
+        entries
+            .into_iter()
+            .map(|(_, key)| {
+                (
+                    match key.scope {
+                        Scope::Shared => "shared".to_owned(),
+                        Scope::Host => "host".to_owned(),
+                    },
+                    key.host.clone(),
+                    key.name.clone(),
+                )
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn map(pairs: &[(&str, &str)]) -> IndexMap<String, String> {
+        pairs
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn parse_variants() {
+        let core = parse_cookie_kv("a=1; b; c=3;  d=4 ");
+        assert_eq!(core.get("a").map(String::as_str), Some("1"));
+        assert_eq!(core.get("b").map(String::as_str), Some(""));
+        assert_eq!(core.get("d").map(String::as_str), Some("4"));
+
+        let strict = parse_cookie_kv_strict("a=1; b; c=3");
+        assert_eq!(strict.len(), 2);
+
+        let trans = parse_cookie_kv_trans(" a = 1 ;b=2");
+        assert_eq!(trans.get(" a ").map(String::as_str), Some(" 1 "));
+        assert_eq!(trans.get("b").map(String::as_str), Some("2"));
+    }
+
+    #[test]
+    fn host_only_cookie_goes_to_its_host() {
+        let mut store = HostCookieStore::new();
+        let mut shared = map(&[
+            ("a1", "xxx"),
+            ("abRequestId", "abc"),
+            ("acw_tc", "token1"),
+            ("web_session", "sess"),
+        ]);
+        store.extract_host_only(&mut shared, "https://edith.xiaohongshu.com/api");
+
+        let edith = store.cookies_for_url("https://edith.xiaohongshu.com/x", &shared);
+        assert_eq!(edith.get("acw_tc").map(String::as_str), Some("token1"));
+        let www = store.cookies_for_url("https://www.xiaohongshu.com/x", &shared);
+        assert!(www.get("acw_tc").is_none());
+        // 弹出后 shared 里不再有 acw_tc
+        assert!(!shared.contains_key("acw_tc"));
+    }
+
+    #[test]
+    fn interleaving_follows_registration_order() {
+        let mut store = HostCookieStore::new();
+        // 先读一次，把共享名登记（模拟 Python 在 cookies_for_url 里的补登记）
+        let mut shared = map(&[("a1", "first"), ("web_session", "second"), ("acw_tc", "t")]);
+        let _ = store.cookies_for_url("https://www.xiaohongshu.com/", &shared);
+        store.extract_host_only(&mut shared, "https://edith.xiaohongshu.com/");
+        // 响应在 acw_tc 之后又下发一个共享 Cookie
+        store.merge_response(
+            &mut shared,
+            "https://edith.xiaohongshu.com/",
+            &[("new_cookie".to_owned(), "v".to_owned())],
+            &[],
+        );
+        let combined = store.cookies_for_url("https://edith.xiaohongshu.com/x", &shared);
+        let names: Vec<&str> = combined.keys().map(String::as_str).collect();
+        assert_eq!(names, ["a1", "web_session", "acw_tc", "new_cookie"]);
+    }
+
+    #[test]
+    fn merge_response_moves_append_shared_to_end() {
+        let mut store = HostCookieStore::new();
+        let mut shared = map(&[("a1", "x"), ("web_session", "old")]);
+        store.merge_response(
+            &mut shared,
+            "https://www.xiaohongshu.com/",
+            &[("web_session".to_owned(), "new".to_owned())],
+            &["web_session"],
+        );
+        let names: Vec<&str> = shared.keys().map(String::as_str).collect();
+        assert_eq!(names, ["a1", "web_session"]);
+        assert_eq!(shared.get("web_session").map(String::as_str), Some("new"));
+    }
+
+    #[test]
+    fn document_cookie_views() {
+        let pc = map(&[
+            ("a1", "1"),
+            ("acw_tc", "t"),
+            ("web_session", "s"),
+            ("webBuild", "6.57.6"),
+        ]);
+        assert_eq!(pc_document_cookie(&pc), "a1=1; webBuild=6.57.6");
+
+        let creator = map(&[
+            ("loadts", "123"),
+            ("webId", "w"),
+            ("a1", "1"),
+            ("unknown", "u"),
+            ("gid", "g"),
+        ]);
+        assert_eq!(
+            creator_document_cookie(&creator),
+            "a1=1; webId=w; gid=g; loadts=123"
+        );
+    }
+
+    #[test]
+    fn state_roundtrip_preserves_order() {
+        let mut store = HostCookieStore::new();
+        let mut shared = map(&[("a1", "1"), ("acw_tc", "t"), ("web_session", "s")]);
+        store.extract_host_only(&mut shared, "https://edith.xiaohongshu.com/");
+        let snapshot = store.host_cookies_snapshot();
+        let order = store.order_state();
+
+        let mut restored = HostCookieStore::from_state(&snapshot, &order);
+        assert_eq!(
+            restored.cookies_for_url("https://edith.xiaohongshu.com/x", &shared),
+            store.cookies_for_url("https://edith.xiaohongshu.com/x", &shared)
+        );
+    }
+
+    #[test]
+    fn url_host_extraction() {
+        assert_eq!(
+            url_host("https://Edit.XIAOHONGSHU.com/path"),
+            "edit.xiaohongshu.com"
+        );
+        assert_eq!(url_host("edith.xiaohongshu.com"), "");
+        assert_eq!(url_host("not a url"), "");
+    }
+
+    #[test]
+    fn full_cookie_header_format() {
+        let m = map(&[("a", "1"), ("b", "2")]);
+        assert_eq!(cookie_header(&m), "a=1; b=2");
+    }
+}

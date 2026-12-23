@@ -32,7 +32,8 @@
 | JS 引擎：`websectiga` | `websectiga_cli.js` | 测试通过 | 内嵌 QuickJS（rquickjs）+ 按规格重写的宿主环境；合成程序/宿主自查/超时中断测试通过，真实下发程序待 XHSCTL_LIVE 抓取比对 |
 | 限流 / 重试 / 错误退出码 | —（上游缺失） | 测试通过 | 令牌桶 1rps/突发3/日预算800、429/5xx 退避 3 次、461/471 交人工、退出码 0–8 |
 | 登录：Creator 冷启动 / 派生 | `xhs_creator_login_apis.py` | 暂缓 | M5 |
-| 业务：PC 读接口 | `apis/xhs_pc_apis.py` | 暂缓 | M2 |
+| 业务：PC 读接口（bootstrap / get_user_me / search_note） | `apis/xhs_pc_apis.py` | 测试通过 | 通用签名请求装配（12 步）+ RAP + 限流重试；mock 契约测试；其余方法随 M2 补齐 |
+| 业务：PC 读接口（其余方法） | `apis/xhs_pc_apis.py` | 暂缓 | M2 |
 | 业务：PC 写接口 | 同域 | 暂缓 | 按合规边界单次 + 人工确认 |
 | Creator 接口 / 发布 | `apis/xhs_creator_*.py` | 暂缓 | M5 |
 | 私信 / 直播 | `apis/xhs_live.py` 等 | 暂缓 | M6；弹幕、批量合作邀请列为高风险 |

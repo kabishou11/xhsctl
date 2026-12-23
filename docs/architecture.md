@@ -56,6 +56,7 @@ xhsctl/
 | `params.rs` | 校验 + 签名 + 头模板 → 可发送请求 | `generate_request_params` |
 | `api/pc_login.rs` | PC 冷启动链、webprofile、二维码/手机号登录、签名请求编排 | `XHSLoginApi` |
 | `api/pc_auth.rs` | `PcAuth`：Cookie 校验、`acw_tc` 抽离、用户 ID 与快照 | `XHSPcAuth` |
+| `api/pc.rs` | `PcApi`：通用签名请求装配（`_request_params` 12 步）、限流重试、`bootstrap` / `get_user_me` / `search_note` | `XHS_Apis` |
 | `vm/` | 内嵌 QuickJS（rquickjs）执行 `websectiga` 程序；宿主环境 `harness.js` | `websectiga_cli.js` + `websectiga_env.js` |
 | `policy.rs` | 令牌桶限流 + 日预算、状态分类、指数退避与 461/471 停机 | —（上游缺失） |
 | `error.rs` | 退出码约定（0–8）、错误类别与下一步提示 | —（上游缺失） |

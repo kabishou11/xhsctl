@@ -1081,33 +1081,13 @@ impl PcLoginClient {
 
     /// 拉取 DS 锚点（GET `{security}/api/sec/v1/ds?appId=xhs-pc-web`，8 秒超时，无 Cookie）。
     async fn fetch_ds(&mut self) -> Result<String, PcLoginError> {
-        let url = format!("{}/api/sec/v1/ds?appId=xhs-pc-web", self.endpoints.security);
-        let headers = vec![
-            (
-                "user-agent".to_owned(),
-                self.profile.release.user_agent.clone(),
-            ),
-            ("referer".to_owned(), PC_REFERER.to_owned()),
-            ("accept".to_owned(), "*/*".to_owned()),
-            (
-                "accept-encoding".to_owned(),
-                crate::http::ACCEPT_ENCODING.to_owned(),
-            ),
-        ];
-        let request = WireRequest {
-            method: "GET".to_owned(),
-            url,
-            headers,
-            body: None,
-            timeout: Some(DS_TIMEOUT),
-        };
-        let response = self
-            .http
-            .execute(&request)
-            .await
-            .map_err(|err| PcLoginError::Transport(err.to_string()))?;
-        let text = String::from_utf8_lossy(&response.body).into_owned();
-        extract_getdss(&text).ok_or(PcLoginError::MissingGetdss)
+        crate::api::fetch_dsl(
+            &self.http,
+            &self.endpoints.security,
+            &self.profile.release.user_agent,
+        )
+        .await
+        .map_err(|_| PcLoginError::MissingGetdss)
     }
 
     /// 组装某个 URL 的线上 Cookie 头（共享 + host 专属，登记序穿插）。
@@ -1261,7 +1241,7 @@ fn security_domain_headers(
 }
 
 /// `function getdss() { return '123' }` 的第一处匹配（`_GETDSS_RE`）。
-fn extract_getdss(code: &str) -> Option<String> {
+pub(crate) fn extract_getdss(code: &str) -> Option<String> {
     let start = code.find("function")?;
     let rest = &code[start..];
     let getdss_pos = rest.find("getdss")?;

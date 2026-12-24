@@ -13,20 +13,33 @@
   ![License](https://img.shields.io/badge/license-Non--Commercial-red)
   ![Version](https://img.shields.io/badge/version-0.1.0-blue)
 
-  [产品概览](#about) · [核心能力](#features) · [竞品对比](#comparison) · [快速开始](#quickstart) · [MCP 工具](#mcp) · [数据与安全](#safety) · [路线图](#roadmap) · [交流群](#community) · [支持项目](#sponsor)
+  [关于 xhsctl](#about) · [核心能力](#features) · [竞品对比](#comparison) · [快速开始](#quickstart) · [MCP 工具](#mcp) · [数据与安全](#safety) · [路线图](#roadmap) · [交流群](#community) · [支持项目](#sponsor)
 </div>
 
 ---
 
 <a id="about"></a>
-## 产品概览 / Overview
+## 关于 xhsctl / About
 
-`xhsctl` 把小红书运营所需的**协议、数据、复盘与发布**收进一个本地优先的 Rust 工具里：
+小红书没有开放完整的内容运营 API。想做一次认真的调研、复盘或发布，通常要在浏览器、零散脚本、表格和多个 AI 工具之间来回切换。
 
-- **给开发者**：命令行即可完成调研、追踪、复盘、导出与 Creator 发布；
-- **给 AI Agent**：通过 MCP 直接调用 45 个只读工具，不用把 Cookie 和业务逻辑散落在多个脚本里；
-- **给运营**：本地 SQLite 串联「调研 → 选题 → 素材 → 发布 → 追踪 → 复盘」闭环；
-- **给账号安全**：默认限流、日预算、字段裁剪、风控暂停、写操作 dry-run / `--yes` / 审计四态。
+**xhsctl 把这条链路收进一个本地优先的 Rust 控制面：**
+
+- **一个二进制，两种入口**：开发者用 CLI 操作，AI Agent 通过 stdio / Streamable HTTP MCP 调用；同一套能力、同一份本地数据。
+- **一条完整运营闭环**：调研 → 选题 → 素材 → 发布 → 追踪 → 复盘，每一步都沉淀在本地 SQLite 与工作目录里。
+- **一套安全边界**：限流、日预算、字段裁剪、461/471 人工验证、写操作 dry-run / `--yes` / 审计四态；默认保守，操作可追溯。
+
+> **产品定位：** 不是“批量注册 / 自动互动的营销工具”，而是给开发者、运营者和 AI Agent 使用的**本地优先小红书工作台**。
+
+### 它解决什么问题？
+
+| 常见痛点 | xhsctl 的做法 |
+|---|---|
+| 签名、Cookie、安全上下文难维护 | 纯 Rust 重写签名与会话状态机，内嵌 QuickJS 执行 JSVMP；无需 Python / Node |
+| 脚本、表格、AI 工具各自为战 | 单二进制同时提供 CLI + MCP（45 个只读工具），共享同一套本地数据 |
+| 调研完就丢，复盘没有数据 | SQLite 存追踪笔记/时间序列/选题/对标/素材/发布历史；支持 HTML/XLSX 报告 |
+| Agent 返回内容太长、烧上下文 | `limit` 前置截断、`fields` 点路径投影、`summary` 摘要字段集 |
+| 担心误操作和风控 | 默认限流/日预算；461/471 立即停止交人工；写操作单次 + `--yes` + 审计 |
 
 ```text
 选题/调研  ──►  search / research / discover / benchmark  ──►  选题库 / 对标库
@@ -37,6 +50,12 @@
     ▼                                                              ▼
 本地数据层  ──►  track / report / export / overview  ◄──  creator publish（dry-run → --yes → 审计）
 ```
+
+### 三种典型用法
+
+- **开发者**：终端完成搜索、用户/评论分析、批量采集与 Creator 发布；`--format json` 接入自己的脚本。
+- **AI Agent**：通过 MCP 使用 45 个只读工具做调研、竞品分析、选题与复盘；写操作仍交人工在 CLI 确认。
+- **运营者**：用 `track` / `report` / `overview` 做周报、月报和选题库，用 `asset` + `creator publish` 管理素材与发布。
 
 ### 适合谁
 

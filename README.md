@@ -474,14 +474,13 @@ cargo test -p xhsctl-core --test kat -- --ignored
 <a id="star-history"></a>
 ## Star 趋势 / Star History
 
-<a href="https://star-history.com/#kabishou11/xhsctl&Date">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=kabishou11/xhsctl&type=Date&theme=dark">
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=kabishou11/xhsctl&type=Date">
-    <img alt="xhsctl Star History" src="https://api.star-history.com/svg?repos=kabishou11/xhsctl&type=Date" width="720">
-  </picture>
+<a href="https://www.star-history.com/?type=date&repos=kabishou11%2Fxhsctl">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=kabishou11/xhsctl&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=kabishou11/xhsctl&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=kabishou11/xhsctl&type=date&legend=top-left" />
+ </picture>
 </a>
-
 ---
 
 ## 许可与用途 / License

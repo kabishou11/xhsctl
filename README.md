@@ -12,7 +12,7 @@
 ![License](https://img.shields.io/badge/license-Non--Commercial-red)
 ![Version](https://img.shields.io/badge/version-0.1.0-blue)
 
-[项目简介](#about) · [核心特性](#features) · [竞品对比](#comparison) · [快速开始](#quickstart) · [命令地图](#commands) · [MCP 工具](#mcp) · [数据与安全](#safety) · [交流群](#community) · [支持本项目](#sponsor)
+[项目简介](#about) · [核心特性](#features) · [竞品对比](#comparison) · [快速开始](#quickstart) · [命令地图](#commands) · [MCP 工具](#mcp) · [数据与安全](#safety) · [交流群](#community) · [支持本项目](#sponsor) · [Star 趋势](#star-history)
 
 </div>
 
@@ -355,11 +355,11 @@ XHSCTL_HOME=~/.xhsctl-new xhsctl creator login
 - AI Agent、开源工具、小红书内容运营与数据复盘（合规交流）
 - 不欢迎：黑灰产、刷量/互赞、代理池/验证码绕过、广告刷屏与站外引流
 
-**加入方式：** 扫码添加作者微信（备注 `xhsctl`），由作者邀请进群；也欢迎先在 [Issues](https://github.com/kabishou11/xhsctl/issues) 提问或反馈。
+**加入方式：** 直接扫描下方群二维码加入（群名：`xhsctl · AI Agent 与小红书实战群`）；也欢迎先在 [Issues](https://github.com/kabishou11/xhsctl/issues) 提问或反馈。
 
 <div align="center">
-  <img src="./docs/assets/donate-wechat.jpg" width="240" alt="作者微信二维码">
-  <p><sub>添加作者微信，备注：xhsctl</sub></p>
+  <img src="./docs/assets/community-qr.png" width="280" alt="xhsctl · AI Agent 与小红书实战群 群二维码">
+  <p><sub>群二维码有效期至 2026-12-31；如提示过期，欢迎在 <a href="https://github.com/kabishou11/xhsctl/issues">Issues</a> 留言或提醒作者更新。</sub></p>
 </div>
 
 ---
@@ -381,6 +381,19 @@ XHSCTL_HOME=~/.xhsctl-new xhsctl creator login
 </div>
 
 > 收款码仅用于自愿支持；交流群入口见上方，自愿支持不影响项目功能与许可。本项目仍为非商用学习许可，不提供付费服务或收益承诺。
+
+---
+
+<a id="star-history"></a>
+## Star 趋势 / Star History
+
+<a href="https://star-history.com/#kabishou11/xhsctl&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=kabishou11/xhsctl&type=Date&theme=dark">
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=kabishou11/xhsctl&type=Date">
+    <img alt="xhsctl Star History" src="https://api.star-history.com/svg?repos=kabishou11/xhsctl&type=Date" width="720">
+  </picture>
+</a>
 
 ---
 

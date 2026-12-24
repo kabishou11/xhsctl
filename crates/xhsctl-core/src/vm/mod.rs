@@ -450,7 +450,18 @@ pub fn run_dsf_program_with_timeout(
                 return Err(DsfError::Runtime(format!("{err}: {detail}")));
             }
         };
-        let array = result.into_array().ok_or(DsfError::BadOutput)?;
+        // 兼容返回普通 Array 或 Uint8Array 等可迭代对象（新版 JSVMP 返回 Uint8Array）
+        let array = if let Some(array) = result.clone().into_array() {
+            array
+        } else {
+            let convert: rquickjs::Function = ctx
+                .eval("(function(v){ return Array.from(v || []); })")
+                .map_err(|err| DsfError::Runtime(err.to_string()))?;
+            let converted = convert
+                .call::<_, rquickjs::Value>((result,))
+                .map_err(|err| DsfError::Runtime(err.to_string()))?;
+            converted.into_array().ok_or(DsfError::BadOutput)?
+        };
         if array.len() != 16 {
             return Err(DsfError::BadOutput);
         }
@@ -503,6 +514,19 @@ mod dsf_tests {
             expected[i] = input[i] ^ input[23 - i];
         }
         assert_eq!(out, expected);
+    }
+
+    #[test]
+    fn accepts_uint8array_dsf_output() {
+        let program = r"
+            function _dsf(unused, input) {
+                var out = new Uint8Array(16);
+                for (var i = 0; i < 16; i++) out[i] = i;
+                return out;
+            }
+        ";
+        let out = run_dsf_program(program, [0u8; 24]).expect("Uint8Array 输出");
+        assert_eq!(out, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
     }
 
     #[test]

@@ -39,7 +39,7 @@
 | 通知明细（@ / 赞藏 / 新关注 / 未读计数） | `apis/xhs_pc_apis.py` | 测试通过 | CLI `notify mentions/likes/connections/unread/inbox`；MCP 只读工具 |
 | 评论聚合（高频词 / 作者回复率 / 待回复清单） | —（上游缺失） | 测试通过 | `model::analyze_comments` + CLI `comments`（`--md` 输出 Markdown 评论简报，表格同步渲染高频词与待回复）；只读，不发回复 |
 | Creator 读接口 + `_dsf` | `apis/xhs_creator_apis.py` | 测试通过 | CreatorProfile/CreatorApi；`vm::run_dsf_program`（24B→16B，10s 超时） |
-| Creator 登录链（12 步 / 二维码 / 手机号 / user/info） | `apis/xhs_creator_login_apis.py` | 测试通过 | `CreatorLoginClient`；`0201→0101`、406 门禁重试不重签、websectiga 转小写、Creator profileData；CLI 支持扫码与 `--phone` |
+| Creator 登录链（12 步 / 二维码 / 手机号 / user/info） | `apis/xhs_creator_login_apis.py` | 测试通过 + 真实账号验证 | `CreatorLoginClient`；`0201→0101`、406 门禁重试不重签、websectiga 转小写、Creator profileData；CLI 支持扫码与 `--phone`；2026-12-24 修复新版 `_dsf` Uint8Array 输出、gid 79 字符门禁、CAS 登录域 `customer.xiaohongshu.com`，实测扫码登录 + 单次图文发布成功 |
 | Creator 发布链（许可/上传/转码/话题/地点/`post_note` 图文 + 视频） | `apis/xhs_creator_apis.py`、`xhs_creator_util.py` | 测试通过 | `upload_media` 签名与 13 项上传头、`getSignature` HMAC-SHA1、436B RAP 模板、发布 Cookie 顺序；图文/视频 body 逐字模板；视频 MP4 解析 + OpenH264 首帧封面 + 转码轮询；写操作单次不重发 |
 | `XYW_` 签名（Creator 向量 + PC 数据接口开关） | `xhshow/core/xyw_crypto.py` | 测试通过 | AES-128-CBC/PKCS#7，GET/POST 向量逐字节一致；CLI 全局 `--sign-format xyw` 仅对 `user_posted`/`user/otherinfo`/`note/like/page`/`note/collect/page` 把 `x-s` 换成 `XYW_`（其余头不变，mock 测试覆盖）；默认仍 XYS_，真实账号验证待风控恢复 |
 | IM/直播 纯协议层（protobuf/RWP 帧/RSA 私信） | `apis/xhs_live.py` §3.1–§3.5、§3.9 | 测试通过 | `api/im.rs`；信封与帧、事件解码、抓包帧校验、RSAES-PKCS1-v1_5 |

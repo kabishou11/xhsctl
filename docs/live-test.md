@@ -88,3 +88,13 @@ M10 新增护栏（待风控恢复后再做真实账号低频验证）：
 | 验证后只读 2 | `xhsctl user me --notes --limit 2` 成功（新版响应：`basic_info` + 扁平 note 条目） |
 | 验证后只读 3 | `xhsctl search "咖啡" --limit 5` 成功返回 5 条结果（v1 搜索 + 预热链路） |
 | 结论 | 461 属于可恢复的 Web antiSpider 验证；官方二维码人工验证后可恢复正常低频使用，工具继续保持 0.5 rps 降速与本地暂停守卫 |
+
+## 2026-12-24 · Creator 首次扫码登录与单次发布实测
+
+| 项 | 结果 |
+|---|---|
+| 登录排障 | 修复新版 Creator `_dsf` 返回 `Uint8Array`（QuickJS 转 `Array.from`）；安全 Cookie 门禁兼容新 `gid`（79 字符）；`qrcode_login` 不再吞掉二维码生成错误；`Endpoints.login` 默认修正为 `https://customer.xiaohongshu.com`（Creator CAS 域，避免误打 www 导致异常响应） |
+| Creator 登录 | `xhsctl creator login` 展示二维码并等待人工扫码；App 扫码确认后 `[5/5] user/info` 验收通过，保存 `~/.xhsctl/creator_session.json`（含 DS 程序与会话 Cookie） |
+| 发布前检查 | 发布包（标题 20 字 / 正文 383 字 / 5 张 1080×1440 PNG / 5 个话题 / `--privacy 1`）`--dry-run` 7 项检查全部通过 |
+| 单次发布 | `xhsctl creator publish --yes --privacy 1` 单次执行成功（图文 5 图），返回 `success=true` 与 `note_id`；审计四态出现 `creator_publish attempt → success`，本地 `publish_history` 已登记；未重复提交 |
+| 结论 | Creator 登录与图文发布链路已通过真实账号验证（仅自己可见）；后续继续遵守单次、人工确认、审计与限流 0.5 rps 约定 |

@@ -39,6 +39,17 @@ pub const QR_POLL_MAX: usize = 180;
 /// 请求级 406 门禁重试的发送次数上限（`attempts=5`，不重签）。
 pub const GATE_RETRY_ATTEMPTS: usize = 5;
 
+/// 安全 Cookie 长度门禁：`gid` 新格式为 79 字符（兼容旧 72 字符）。
+fn security_cookie_length_ok(name: &str, length: usize) -> bool {
+    if name == "gid" {
+        return (72..=96).contains(&length);
+    }
+    SECURITY_COOKIE_LENGTHS
+        .iter()
+        .find(|(key, _)| *key == name)
+        .is_some_and(|(_, expected)| length == *expected)
+}
+
 /// Creator 登录链错误。
 #[derive(Debug, thiserror::Error)]
 pub enum CreatorLoginError {
@@ -683,7 +694,7 @@ impl CreatorLoginClient {
     /// 步骤 12c：webprofile 上报（已有 72 字符 `gid` 则跳过）。
     async fn fetch_gid(&mut self) -> Result<String, CreatorLoginError> {
         if let Some(gid) = self.profile.cookies.get("gid")
-            && gid.len() == 72
+            && security_cookie_length_ok("gid", gid.len())
         {
             return Ok(gid.clone());
         }
@@ -755,7 +766,7 @@ impl CreatorLoginClient {
                 .find(|(key, _)| *key == name)
                 .map_or(0, |(_, length)| *length);
             let length = self.profile.cookies.get(name).map_or(0, String::len);
-            if length != expected {
+            if !security_cookie_length_ok(name, length) {
                 invalid.push(format!("{name}(length={length}, expected={expected})"));
             }
         }
@@ -1061,6 +1072,7 @@ impl CreatorLoginClient {
         on_qr: &mut impl FnMut(&CreatorQrCode),
     ) -> Result<Option<IndexMap<String, String>>, CreatorLoginError> {
         let mut qr: Option<CreatorQrCode> = None;
+        let mut last_error: Option<CreatorLoginError> = None;
         for _ in 0..LOGIN_SESSION_MAX_ATTEMPTS {
             let (cookies, session) = self.prepare_login_session(websectiga).await?;
             if session.active {
@@ -1075,12 +1087,16 @@ impl CreatorLoginClient {
                     qr = Some(code);
                     break;
                 }
-                Err(_) => {
+                Err(err) => {
+                    last_error = Some(err);
                     self.reset_anonymous_session()?;
                 }
             }
         }
         let Some(code) = qr else {
+            if let Some(err) = last_error {
+                return Err(err);
+            }
             return Ok(None);
         };
         for _ in 0..QR_POLL_MAX {

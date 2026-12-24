@@ -158,7 +158,7 @@ pub struct Endpoints {
     pub api: String,
     /// `https://so.xiaohongshu.com`
     pub search: String,
-    /// 登录（PC 为 www，Creator 为 `https://customer.xiaohongshu.com`）。
+    /// Creator CAS 登录域 `https://customer.xiaohongshu.com`。
     pub login: String,
     /// `https://as.xiaohongshu.com`
     pub security: String,
@@ -184,7 +184,7 @@ impl Default for Endpoints {
             web: "https://www.xiaohongshu.com".to_owned(),
             api: "https://edith.xiaohongshu.com".to_owned(),
             search: "https://so.xiaohongshu.com".to_owned(),
-            login: "https://www.xiaohongshu.com".to_owned(),
+            login: "https://customer.xiaohongshu.com".to_owned(),
             security: "https://as.xiaohongshu.com".to_owned(),
             captcha: "https://edith.xiaohongshu.com".to_owned(),
             sem: "https://pages.xiaohongshu.com".to_owned(),
@@ -233,6 +233,7 @@ mod tests {
         let endpoints = Endpoints::default();
         assert_eq!(endpoints.api, "https://edith.xiaohongshu.com");
         assert_eq!(endpoints.search, "https://so.xiaohongshu.com");
+        assert_eq!(endpoints.login, "https://customer.xiaohongshu.com");
         assert_eq!(endpoints.security, "https://as.xiaohongshu.com");
         assert_eq!(endpoints.push, "wss://apppush-rws.xiaohongshu.com/rwp");
         assert_eq!(ClientProfile::default().creator.tls_emulation, "chrome150");

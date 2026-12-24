@@ -56,6 +56,8 @@
 | 服务端轮换的 `Set-Cookie`（`acw_tc`/`webId` 等）只留在内存，退出即丢 | `PcApi`/`CreatorApi` 支持 `with_session_path`，`merge_response_cookies`/`absorb_response` 在收到 Cookie 时立即写回 `session.json`/`creator_session.json`（0600）；解除原会话文件中的陈旧状态 | 跨命令保持最新 Cookie，降低风控信号 |
 | CLI / MCP 命令层此前只有离线路由测试（未登录/用法错误），接线与输出形状未被端到端覆盖 | 增加 `XHSCTL_TEST_ENDPOINTS` 显式测试端点开关（未设置时一律线上域名；执行时读取一次）；新增 `tests/common/mod.rs` 本地 mock 服务端；`cli.rs` 覆盖 me/search/note/comments/track/report/user/notify/research 等真实接线，并覆盖 Creator 发布全链路（检查→上传→提交→历史/审计/指标库）与失败后 `creator retry` 复用 fileIds（断言无重复 permit/upload）；`mcp.rs` 覆盖 get_me/search(投影)/comment_analysis/notifications_detail 与跨调用共享限流 | CLI + MCP 读写关键路径端到端回归保护 |
 
+| Creator 新版登录域/JSVMP 兼容 | 实测 `creator login` 失败：`_dsf` 返回 `Uint8Array`、`gid` 长度 79、`Endpoints.login` 误用 www CAS 路径；`qrcode_login` 还吞掉二维码生成错误 | `vm::run_dsf_program` 兼容 `Array.from`；`security_cookie_length_ok` 允许 gid 72..=96；`Endpoints.login` 默认 `https://customer.xiaohongshu.com`；二维码生成错误向上返回 | 真实账号 Creator 扫码登录、`user/info` 验收和单次图文发布通过 |
+
 ## 2. 微基准（本机 macOS arm64）
 
 | 项 | debug | release |

@@ -12,7 +12,7 @@
 ![License](https://img.shields.io/badge/license-Non--Commercial-red)
 ![Version](https://img.shields.io/badge/version-0.1.0-blue)
 
-[项目简介](#about) · [核心特性](#features) · [竞品对比](#comparison) · [快速开始](#quickstart) · [MCP 工具](#mcp) · [支持本项目](#sponsor)
+[项目简介](#about) · [核心特性](#features) · [竞品对比](#comparison) · [快速开始](#quickstart) · [命令地图](#commands) · [MCP 工具](#mcp) · [数据与安全](#safety) · [交流群](#community) · [支持本项目](#sponsor)
 
 </div>
 
@@ -79,6 +79,7 @@ spikes/            # 签名向量与基准
 
 | 项目 | 语言 / 形态 | Stars | 核心能力 | 定位与短板 |
 |---|---|---|---|---|
+| **xhsctl（本项目）** | **Rust 单二进制** | 新项目 | **CLI + stdio/HTTP MCP + 本地运营数据层 + 合规护栏** | 仅学习/非商用许可；按合规边界不提供 PC 写接口、自动互动与验证码绕过 |
 | [cv-cat/Spider_XHS](https://github.com/cv-cat/Spider_XHS) | Python + Node | 8.9k | 协议逆向与 API 库：PC/Creator/蒲公英/千帆/直播 IM/下载 | 每请求起多个 Node 进程；无限流、CLI、MCP、审计；无许可证正文 |
 | [xpzouying/xiaohongshu-mcp](https://github.com/xpzouying/xiaohongshu-mcp) | Go（Docker / 浏览器插件） | 17.9k | MCP：搜索、帖子详情/评论、图文与视频发布、评论 | 偏 MCP/浏览器方案，无 CLI 与本地运营数据层；部署依赖 Docker/浏览器 |
 | [jackwener/xiaohongshu-cli](https://github.com/jackwener/xiaohongshu-cli) | Python | 2.8k | CLI：搜索/阅读/评论/用户/Feed/热榜/互动/Creator 发布/通知 | 需要 Python/uv 环境；无 MCP；无本地运营数据层 |
@@ -87,7 +88,6 @@ spikes/            # 签名向量与基准
 | [Panniantong/Agent-Reach](https://github.com/Panniantong/Agent-Reach) | Python | 123k | 多平台只读 CLI/MCP（Twitter/Reddit/YouTube/GitHub/B站/小红书等） | 广度型多平台工具，小红书只是可选渠道；不做小红书运营与发布（MIT） |
 | [NanmiCoder/MediaCrawler](https://github.com/NanmiCoder/MediaCrawler) | Python | 71.8k（历史） | 多平台爬虫 | 2026-12-08 已归档并删除源码，不再维护 |
 | 千瓜、新红、灰豚、蝉小红 | 商业 SaaS | — | 数据分析大盘 | 不做自动化；价格从每月 168 元到 1599 元起（第三方转述，未核实） |
-| **xhsctl（当前）** | **Rust 单二进制** | 新项目 | **CLI + stdio/HTTP MCP + 本地运营数据层 + 合规护栏** | 仅学习/非商用许可；按合规边界不提供 PC 写接口、自动互动与验证码绕过 |
 
 ### 功能矩阵（直接竞品 / 主要参考）
 
@@ -119,6 +119,7 @@ spikes/            # 签名向量与基准
 
 ---
 
+<a id="upstream"></a>
 ## 上游吸收核对（截至 2026-12-24）
 
 三个参考仓库均核对到最新 HEAD：
@@ -298,6 +299,7 @@ xhsctl skill install                           # 安装 SKILL.md 到 ~/.agents/s
 
 ---
 
+<a id="safety"></a>
 ## 数据落盘与账号安全
 
 ### 数据落盘位置（`~/.xhsctl/`，可用 `XHSCTL_HOME` 覆盖）
@@ -342,6 +344,26 @@ XHSCTL_HOME=~/.xhsctl-new xhsctl creator login
 
 ---
 
+<a id="community"></a>
+## 交流群 / Community
+
+**群名：`xhsctl · AI Agent 与小红书实战群`**
+
+交流范围：
+
+- `xhsctl` 安装、使用、MCP 接入、协议/签名问题与 Bug 反馈
+- AI Agent、开源工具、小红书内容运营与数据复盘（合规交流）
+- 不欢迎：黑灰产、刷量/互赞、代理池/验证码绕过、广告刷屏与站外引流
+
+**加入方式：** 扫码添加作者微信（备注 `xhsctl`），由作者邀请进群；也欢迎先在 [Issues](https://github.com/kabishou11/xhsctl/issues) 提问或反馈。
+
+<div align="center">
+  <img src="./docs/assets/donate-wechat.jpg" width="240" alt="作者微信二维码">
+  <p><sub>添加作者微信，备注：xhsctl</sub></p>
+</div>
+
+---
+
 <a id="sponsor"></a>
 ## 支持本项目 / Sponsor
 
@@ -358,7 +380,7 @@ XHSCTL_HOME=~/.xhsctl-new xhsctl creator login
   <p><sub>支付宝 &nbsp;·&nbsp; 微信</sub></p>
 </div>
 
-> 收款码仅用于自愿支持；本项目仍为非商用学习许可，不提供付费服务或收益承诺。
+> 收款码仅用于自愿支持；交流群入口见上方，自愿支持不影响项目功能与许可。本项目仍为非商用学习许可，不提供付费服务或收益承诺。
 
 ---
 
@@ -385,6 +407,7 @@ XHSCTL_HOME=~/.xhsctl-new xhsctl creator login
 
 各来源的覆盖范围见 [docs/m0/aggregation-map.md](docs/m0/aggregation-map.md)。
 
+<a id="docs"></a>
 ## 文档与链接
 
 - [架构设计](docs/architecture.md)

@@ -7,6 +7,7 @@
 
 | 项目 | 语言 / 形态 | Stars（约） | 主要能力 | 主要短板 / 定位 |
 |---|---|---|---|---|
+| **xhsctl（本项目）** | **Rust** | 新项目 | **CLI + stdio/HTTP MCP + 本地运营数据层 + 合规护栏** | 仅学习/非商用许可；按合规边界不提供 PC 写接口、自动互动与验证码绕过 |
 | [cv-cat/Spider_XHS](https://github.com/cv-cat/Spider_XHS) | Python + Node | 8.9k | 小红书协议逆向与 API 库：PC/Creator/蒲公英/千帆/直播 IM/数据下载 | 每请求起多个 Node 进程；无限流、CLI、MCP、审计；无许可证正文 |
 | [xpzouying/xiaohongshu-mcp](https://github.com/xpzouying/xiaohongshu-mcp) | Go（Docker / 浏览器插件） | 17.9k | MCP 接入：搜索、帖子详情/评论、图文与视频发布、评论 | 偏 MCP/浏览器方案，无 CLI 与本地运营数据层；部署依赖 Docker/浏览器；内置限流较弱 |
 | [jackwener/xiaohongshu-cli](https://github.com/jackwener/xiaohongshu-cli) | Python | 2.8k | CLI：搜索/阅读/评论/用户/Feed/热榜/互动/Creator 发布/通知 | 需要 Python/uv 环境；无 MCP；无本地运营数据层 |
@@ -15,7 +16,6 @@
 | [Panniantong/Agent-Reach](https://github.com/Panniantong/Agent-Reach) | Python | 123k | 多平台只读 CLI/MCP（Twitter/Reddit/YouTube/GitHub/B站/小红书等） | 多平台广度型工具，小红书只是可选渠道；不做小红书运营与发布（MIT） |
 | [NanmiCoder/MediaCrawler](https://github.com/NanmiCoder/MediaCrawler) | Python | 71.8k（历史） | 多平台爬虫 | 2026-12-08 已归档并删除源码，不再维护 |
 | 千瓜、新红、灰豚、蝉小红 | 商业 SaaS | — | 数据分析大盘 | 不做自动化；价格从每月 168 元到 1599 元起（第三方转述，未核实） |
-| **xhsctl（当前）** | **Rust** | 新项目 | **CLI + stdio/HTTP MCP + 本地运营数据层 + 合规护栏** | 仅学习/非商用许可；按合规边界不提供 PC 写接口、自动互动与验证码绕过 |
 
 ## 2. 功能矩阵（直接竞品 / 主要参考）
 

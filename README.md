@@ -1,30 +1,35 @@
 <div align="center">
+  <img src="./docs/assets/banner.svg" alt="xhsctl banner" width="100%">
 
-# xhsctl
+  # xhsctl
 
-**小红书的控制面 / The control plane for Xiaohongshu**
+  **小红书运营的 AI 原生控制面**
+  一个 Rust 单二进制，同时是 **CLI**、**stdio MCP** 和 **Streamable HTTP MCP**，给人和 AI Agent 用。
 
-一个 Rust 单二进制，同时是 **CLI**、**stdio MCP** 和 **Streamable HTTP MCP**，给人和 AI Agent 用。
+  [![CI](https://github.com/kabishou11/xhsctl/actions/workflows/ci.yml/badge.svg)](https://github.com/kabishou11/xhsctl/actions/workflows/ci.yml)
+  ![Rust](https://img.shields.io/badge/Rust-stable-orange?logo=rust)
+  ![MCP](https://img.shields.io/badge/MCP-stdio%20%2B%20HTTP-blue)
+  ![Tools](https://img.shields.io/badge/MCP%20tools-45%20read--only-blueviolet)
+  ![License](https://img.shields.io/badge/license-Non--Commercial-red)
+  ![Version](https://img.shields.io/badge/version-0.1.0-blue)
 
-[![CI](https://github.com/kabishou11/xhsctl/actions/workflows/ci.yml/badge.svg)](https://github.com/kabishou11/xhsctl/actions/workflows/ci.yml)
-![Rust](https://img.shields.io/badge/Rust-stable-orange?logo=rust)
-![MCP](https://img.shields.io/badge/MCP-stdio%20%2B%20HTTP-blue)
-![License](https://img.shields.io/badge/license-Non--Commercial-red)
-![Version](https://img.shields.io/badge/version-0.1.0-blue)
-
-[项目简介](#about) · [核心特性](#features) · [竞品对比](#comparison) · [快速开始](#quickstart) · [命令地图](#commands) · [MCP 工具](#mcp) · [数据与安全](#safety) · [交流群](#community) · [支持本项目](#sponsor) · [Star 趋势](#star-history)
-
+  [产品概览](#about) · [核心能力](#features) · [竞品对比](#comparison) · [快速开始](#quickstart) · [MCP 工具](#mcp) · [数据与安全](#safety) · [路线图](#roadmap) · [交流群](#community) · [支持项目](#sponsor)
 </div>
 
 ---
 
 <a id="about"></a>
-## 项目简介 / What is this
+## 产品概览 / Overview
 
-`xhsctl` 让你从终端或任何支持 MCP 的 AI Agent 里完成**小红书运营的只读调研、数据复盘，以及在人工确认下的单次发布**：
+`xhsctl` 把小红书运营所需的**协议、数据、复盘与发布**收进一个本地优先的 Rust 工具里：
+
+- **给开发者**：命令行即可完成调研、追踪、复盘、导出与 Creator 发布；
+- **给 AI Agent**：通过 MCP 直接调用 45 个只读工具，不用把 Cookie 和业务逻辑散落在多个脚本里；
+- **给运营**：本地 SQLite 串联「调研 → 选题 → 素材 → 发布 → 追踪 → 复盘」闭环；
+- **给账号安全**：默认限流、日预算、字段裁剪、风控暂停、写操作 dry-run / `--yes` / 审计四态。
 
 ```text
-热点/选题  ──►  search / research / discover / benchmark  ──►  选题库 / 对标库
+选题/调研  ──►  search / research / discover / benchmark  ──►  选题库 / 对标库
     │                                                              │
     ▼                                                              ▼
 笔记/用户/评论 ◄──  note / comments / user / collect       发布包 / 素材库
@@ -33,29 +38,35 @@
 本地数据层  ──►  track / report / export / overview  ◄──  creator publish（dry-run → --yes → 审计）
 ```
 
-它解决四个问题：
+### 适合谁
 
-1. **协议复杂**：小红书 Web 端需要一整套签名与安全上下文。`xhsctl` 用纯 Rust 重写了签名、会话状态机、登录链与线上头序，不需要 Python / Node。
-2. **工具割裂**：同一个二进制既是 CLI 工具，也是 MCP Server；人和 Agent 共用一套能力与本地数据。
-3. **运营缺闭环**：内置 SQLite 数据层，覆盖调研 → 选题 → 素材 → 发布 → 追踪 → 复盘。
-4. **账号安全与合规**：保守限流、日预算、字段裁剪、风控暂停、写操作 dry-run / `--yes` / 审计四态；按平台规则不做自动互动与多账号矩阵。
+| 适合 | 不适合 |
+|---|---|
+| 想用 AI Agent 做小红书调研/复盘的开发者 | 想要自动点赞、自动评论、批量私信的人 |
+| 需要本地数据资产与周报/月报的运营者 | 想要多账号矩阵、代理池、指纹轮换的人 |
+| 需要纯本地、纯 Rust、无 Python/Node 环境的团队 | 期望“全自动托管账号”的用户 |
 
-**状态 / Status（2026-12-24）**
+> 本项目基于非官方接口，仅用于学习交流与个人非商用场景；请遵守平台规则，低频、人工确认使用。
 
-- M0–M10 完成：协议核心、PC 读接口、CLI、stdio/HTTP MCP（45 个只读工具）、Creator 登录与图文/视频发布、IM/直播、蒲公英/千帆只读、风控护栏、运营化能力（复盘/选题与对标/发布与素材/互动只读）。
-- 真实账号已验证：PC 扫码登录、官方 redcaptcha 二维码风控恢复、`me` / `user notes` / `search`、Creator 扫码登录与单次图文发布。详见 [docs/live-test.md](docs/live-test.md) 与 [docs/parity.md](docs/parity.md)。
+### 60 秒看效果
+
+<img src="./docs/assets/demo.svg" alt="xhsctl terminal demo" width="100%">
+
+**状态 / Status（2026-12-24）**：M0–M10 已完成；PC 扫码登录、官方 redcaptcha 二维码风控恢复、`me` / `user me --notes` / `search`、Creator 扫码登录与单次图文发布已通过真实账号验证。详见 [docs/live-test.md](docs/live-test.md)。
 
 ---
 
 <a id="features"></a>
-## 核心特性 / Features
+## 核心能力 / Features
 
-- **纯 Rust 签名**：MNS 三档、`x-s` 信封（含 webSsk x5/x6/x7）、`x-s-common`、`b1`、`profileData`、`x-rap-param`、SSK 握手、Creator 上传签名与 `XYW_`——无需 Python/Node 运行时（`websectiga` 与 Creator `_dsf` 用内嵌 QuickJS 执行）；194 项已知答案测试与参考实现逐字节一致。
-- **CLI + MCP 合一**：同一二进制，`xhsctl` 做命令行，`xhsctl mcp` 做 MCP 服务（stdio 或 `--http` Streamable HTTP），`xhsctl mcp install` 一条命令写入各 Agent 配置。
-- **为 Agent 设计的上下文控制**：45 个只读 MCP 工具中，列表/检索类工具支持 `limit`（前置到抓取阶段，超出标 `truncated`）、`fields`（支持 `note_card.display_title` 点路径投影）与 `summary=true` 默认摘要字段集（非列表工具不适用这些参数）；CLI 输出信封 `{ok, schema_version, data, error, meta}` 与稳定退出码。
-- **完整 Creator 发布链**：12 步安全引导、图文与视频发布（自写 MP4 解析 + OpenH264 抽取封面 + 转码轮询）、话题/地点、素材复用、发布前 7 项检查、失败后 `creator retry` 复用已上传 fileIds。
-- **本地运营数据层**：SQLite 存追踪笔记与互动时间序列、审计、选题库、对标账号、素材库、发布历史；支持 `track` / `report`（HTML / XLSX）/ `export` / `overview` / `research` / `topic` / `benchmark` / `collect`。
-- **保守限流与合规边界**：默认 1 请求/秒、突发 3、日预算 800（跨进程 `budget.json`）；Creator/直播/蒲公英/千帆同样识别 461/471 并停止交人工；不做无人值守循环、自动互动、多账号矩阵、代理池、指纹轮换、验证码绕过；写操作仅 `creator publish` 与 `im send`，均单次 + `--yes` + 审计四态。
+| 模块 | 能力 |
+|---|---|
+| **协议与签名** | MNS 三档、`x-s` 信封（含 webSsk x5/x6/x7）、`x-s-common`、`b1`、`profileData`、`x-rap-param`、SSK 握手、Creator 上传签名与 `XYW_`；纯 Rust + 内嵌 QuickJS 执行 `websectiga` / Creator `_dsf`；194 项 KAT 逐字节对齐参考实现 |
+| **双接口** | 同一个二进制：CLI（`xhsctl`）+ stdio MCP（`xhsctl mcp`）+ Streamable HTTP MCP（`--http`，非回环强制 `--token`） |
+| **Agent 上下文控制** | 45 个只读 MCP 工具；列表/检索类支持 `limit`（前置到抓取阶段，超出标 `truncated`）、`fields`（点路径投影，如 `note_card.display_title`）、`summary=true` 默认摘要字段集 |
+| **运营数据层** | SQLite 存追踪笔记/互动时间序列/审计/选题库/对标账号/素材库/发布历史；`track`、`report`（HTML/XLSX）、`export`、`overview`、`research`、`topic`、`benchmark`、`collect` |
+| **Creator 发布链** | 12 步安全引导、图文与视频发布（MP4 解析 + OpenH264 抽帧封面 + 转码轮询）、话题/地点、素材复用、7 项发布前检查、失败后 `creator retry` 复用已上传 fileIds |
+| **风控与合规** | 默认 1 rps / 突发 3 / 日预算 800（跨进程 `budget.json`）；461/471 自动停机并写 `risk.json`；`risk verify --qr` 走官方 redcaptcha 人工扫码；写操作仅 `creator publish` / `im send`，单次 + `--yes` + 审计四态 |
 
 ### 项目结构
 
@@ -107,13 +118,13 @@ spikes/            # 签名向量与基准
 | 蒲公英 / 千帆只读 | ✅ | ✅ | — | — |
 | 本地发布前检查与预览 | ✅（7 项检查，未过阻止发布） | — | — | — |
 
-**xhsctl 的 5 个差异点：**
+**我们相信的 5 件事：**
 
-1. **单二进制，零外部运行时依赖。** 签名纯 Rust 实现（MNS 三档、`x-s` 信封、`x-s-common`、`b1`、`profileData`、`x-rap-param`、SSK 握手、XYW），不需要 Python / Node / Docker / 浏览器；`websectiga` 与 Creator `_dsf` 用内嵌 QuickJS 执行。194 项 KAT 逐字节对齐参考实现，`sign_full` 约 10 µs/次（release）。
-2. **CLI 与 MCP 合一。** 同一二进制既是命令行工具，也是 stdio MCP 与 Streamable HTTP MCP（非回环监听强制 `--token`），`xhsctl mcp install --client auto` 一键接入各 Agent；45 个只读工具，列表/检索类支持 `limit` / `fields`（点路径投影）/ `summary`。
-3. **保守限流与合规边界。** 默认 1 请求/秒、突发 3、日预算 800（跨进程 `budget.json`）；Creator/直播/蒲公英/千帆同样识别 461/471 并停止交人工；写操作仅 `creator publish` 与 `im send`，单次 + `--yes` + 审计四态；不做无人值守循环、自动互动、多账号矩阵、代理池、指纹轮换与验证码绕过。
-4. **本地运营数据层与运营闭环。** SQLite 存追踪笔记与互动时间序列、审计、选题库、对标账号、素材库、发布历史；提供 `track` / `report`（速率/每日分桶/拐点/排名，HTML/XLSX）/ `export` / `overview` / `research` / `topic` / `benchmark` / `collect` / `comments` 聚合 / `notify inbox` 待处理清单 / 发布前 7 项检查。
-5. **完整 Creator 发布链。** 12 步安全引导、图文与视频发布（自写 MP4 解析 + OpenH264 抽取封面）、转码轮询、`XYW_`/上传签名、素材复用、提交失败后 `creator retry` 复用已上传 fileIds；真实账号已跑通扫码登录与单次 `--privacy 1` 图文发布。
+1. **单二进制，零外部运行时依赖**：不需要 Python / Node / Docker / 浏览器；`websectiga` 与 Creator `_dsf` 由内嵌 QuickJS 执行，194 项 KAT 对齐参考实现。
+2. **CLI 与 MCP 共用一套能力**：人用终端，Agent 用 MCP，数据落在同一个本地工作区。
+3. **效率来自上下文控制，不是无限抓取**：`limit` / `fields` / `summary` 把 token 花在有效信息上。
+4. **本地优先的运营闭环**：选题、对标、素材、发布、追踪、复盘都在本机 SQLite 里留下可复用资产。
+5. **合规是产品设计的一部分**：保守限流、预算、风控暂停、写操作人工确认与审计；不做自动互动与多账号矩阵。
 
 **选型建议：** 研究协议/签名 → Spider_XHS + xhshow；只要 Agent MCP → xiaohongshu-mcp；习惯 Python CLI → xiaohongshu-cli；多平台只读 → Agent-Reach；要纯 Rust 单二进制 + CLI/MCP + 本地运营与合规护栏 → **xhsctl**。
 
@@ -122,86 +133,94 @@ spikes/            # 签名向量与基准
 <a id="upstream"></a>
 ## 上游吸收核对（截至 2026-12-24）
 
-三个参考仓库均核对到最新 HEAD：
-
 | 参考仓库（HEAD） | 已吸收内容 | 落地与验证 |
 |---|---|---|
-| [cv-cat/Spider_XHS](https://github.com/cv-cat/Spider_XHS) `7b5a8f3` | 协议规格（28 张头序表、PC 登录 9 步、Creator 登录 12 步）、PC 读接口、Creator 发布链（图文/视频/转码/话题/地点）、蒲公英/千帆、直播/IM、下载 | 纯 Rust 重写；mock 契约 + KAT + 真实账号验证记录见 [docs/live-test.md](docs/live-test.md) |
+| [cv-cat/Spider_XHS](https://github.com/cv-cat/Spider_XHS) `7b5a8f3` | 协议规格（28 张头序表、PC 登录 9 步、Creator 登录 12 步）、PC 读接口、Creator 发布链、蒲公英/千帆、直播/IM、下载 | 纯 Rust 重写；mock 契约 + KAT + 真实账号记录见 [docs/live-test.md](docs/live-test.md) |
 | [Cloxl/xhshow](https://github.com/Cloxl/xhshow) `b242a84` | `a1`/`webId`、MNS 三档、`x-s`、`x-s-common`、`b1`、`x-rap-param`、`XYW_` | `crates/xhsctl-core/src/sign/`；KAT 194 项 + b1 链路对拍 |
 | [jackwener/xiaohongshu-cli](https://github.com/jackwener/xiaohongshu-cli) `ff27766` | CLI 形态（短序号、输出信封、限流/退避、SKILL）、新版线上协议（搜索 v1 edith + 会话缓存/预热、`user_posted` `image_scenes`、`web_session_sec`、去旧 RAP/xy）、官方 redcaptcha 二维码风控恢复 | 已对齐并扩展；见 `docs/parity.md`、`docs/live-test.md` 与 `33d1d01` |
 
-**核对后的边界与缺口（诚实说明）：**
+**边界与缺口（诚实说明）：**
 
 - 核心协议、PC/Creator 只读接口、Creator 登录与发布链、蒲公英/千帆、直播/IM、下载均已在 `xhsctl-core` 实现，并有 mock/KAT/真实账号验证记录（逐项见 [docs/parity.md](docs/parity.md)）。
-- **真实账号已验证**：PC 扫码登录、官方 redcaptcha 二维码风控恢复、`me` / `user me --notes` / `search`、Creator 扫码登录与单次 `--privacy 1` 图文发布；**尚未在真实账号验证**：`live listen` 事件流、PC 数据接口 `--sign-format xyw`、蒲公英/千帆只读、Creator 后台统计与粉丝变化（文档已标注，不臆造数据）。
-- **按合规边界刻意不做**：PC 写接口（点赞/收藏/评论/关注/取关）、蒲公英 `send_invite`、直播弹幕发送、私信批量发送与已读标记、无人值守循环、代理池、指纹轮换、验证码自动绕过、多账号矩阵。
-- **少数低频辅助接口**（`share_code`、`get_widgets`、`worldcup_*`、`*_config`、`celestial_lt`）在 core 中保留/已测试，但未做成日常 CLI/MCP 入口；登录支持官方扫码、手机号与 Cookie 导入（Cookie 头 / JSON 导出 / Netscape cookies.txt），不做浏览器 Cookie 自动提取。
+- 真实账号已验证 PC 扫码登录、官方 redcaptcha 风控恢复、`me` / `user me --notes` / `search`、Creator 扫码登录与单次 `--privacy 1` 图文发布；`live listen`、PC `--sign-format xyw`、蒲公英/千帆只读、Creator 后台统计/粉丝变化尚未在真实账号验证。
+- 按合规边界刻意不做：PC 写接口、蒲公英 `send_invite`、直播弹幕发送、私信批量发送/已读、无人值守循环、代理池、指纹轮换、验证码自动绕过、多账号矩阵。
+- 少数低频辅助接口（`share_code`、`get_widgets`、`worldcup_*`、`*_config`、`celestial_lt`）在 core 中保留/已测试，但未做成日常 CLI/MCP 入口；登录支持官方扫码、手机号与 Cookie 导入，不做浏览器 Cookie 自动提取。
 
 ---
 
 <a id="quickstart"></a>
 ## 快速开始 / Quick start
 
-### 安装
+### 1. 安装
 
 ```bash
-# 方式 A：下载 GitHub Releases 预编译包（可用 XHSCTL_DOWNLOAD_BASE 指向镜像）
+# 方式 A：GitHub Releases 预编译包（可用 XHSCTL_DOWNLOAD_BASE 指向镜像）
 curl -fsSL https://raw.githubusercontent.com/kabishou11/xhsctl/main/scripts/install.sh | bash
 
 # 方式 B：从源码构建（BoringSSL 需要 cmake）
 cargo build --release -p xhsctl
 ./target/release/xhsctl --version
 
-# 方式 C：Docker（会话与数据卷挂载 /data）
+# 方式 C：Docker（数据卷挂载 /data）
 docker build -f packaging/Dockerfile -t xhsctl .
 docker run --rm -it -v xhsctl-data:/data xhsctl --help
 ```
 
-### 登录与自检
+### 2. 三分钟上手
 
 ```bash
-xhsctl login                                   # 终端渲染二维码，也打印 URL
-xhsctl login --phone 13800138000               # 手机号验证码登录
-xhsctl login --cookie ./cookies.txt            # Cookie 头 / JSON 导出 / Netscape cookies.txt
-xhsctl doctor                                  # 本地自检（不联网）
-xhsctl status                                  # 查看登录状态
-xhsctl config show                             # 默认限流/重试参数与本地文件路径
-xhsctl completions zsh > ~/.zfunc/_xhsctl       # shell 补全（bash/zsh/fish/powershell/elvish）
+# ① 登录（扫码 / 手机号 / Cookie 导入）并自检
+xhsctl login
+xhsctl doctor
+
+# ② 只读调研：搜索 + 互动分布 + 标题词频 + 选题入库
+xhsctl research "AI 工具" --limit 20 --sort 2 --note-time 2 --save --md brief.md
+
+# ③ 追踪与复盘
+xhsctl track "<分享链接 / 分享文案 / xhslink 短链>"
+xhsctl report --days 7 --html report.html
+xhsctl overview --days 7 --offline --md overview.md
+
+# ④ 发布前检查（默认 dry-run），确认后单次发布并写审计
+xhsctl creator login
+xhsctl creator publish --title "标题" --desc "正文" --topics "话题" --images cover.png --dry-run
+xhsctl creator publish --title "标题" --desc "正文" --topics "话题" --images cover.png --yes
+
+# ⑤ 接入 AI Agent
+xhsctl mcp install --client auto
 ```
 
-### 调研、搜索与采集
+<details>
+<summary><b>展开完整命令示例（调研 / 复盘 / 发布 / 互动 / 风控 / MCP）</b></summary>
 
 ```bash
+# ── 调研、搜索与采集 ─────────────────────────────────────────────
 xhsctl discover trending                       # 热搜词；另有 channels/onebox/filter/board/dqa/suggest
 xhsctl search "露营装备" --sort 2 --note-time 2 --limit 40   # 6 维筛选
-xhsctl research "露营装备" --limit 20 --sort 2 --note-time 2 --save --md brief.md
 xhsctl note 1                                  # 短序号：最近一次列表的第 1 条
-xhsctl note "<粘贴整段分享文案 / xhslink.com 短链>"  # 自动提取 URL、跟随 302、解析 xsec_token
-xhsctl note <note_id> --xsec-token <token> --xsec-source pc_search  # 显式 token/source
+xhsctl note "<整段分享文案 / xhslink.com 短链>"  # 自动提取 URL、跟随 302、解析 xsec_token
+xhsctl note <note_id> --xsec-token <token> --xsec-source pc_search
 xhsctl comments 1                              # 评论聚合（短序号 / note_id / 链接）
 xhsctl sub-comments 1 <comment_id>             # 二级回复
 xhsctl user "<user_url>" --likes --limit 50    # 也支持 --notes / --collects
 xhsctl user me --notes --limit 20              # 自己的主页
-xhsctl feed --category food --limit 20         # 首页频道（food/fashion/gaming 等别名）
+xhsctl feed --category food --limit 20         # 频道别名 food/fashion/gaming 等
 xhsctl benchmark add <user_url> --name "对标A" --tags 户外
 xhsctl benchmark analyze <user_url|user_id> --limit 30 --md bench.md
-xhsctl collect search "露营装备" --limit 10 --out ./collect   # 目录 + JSON/TXT/MD/CSV（--xlsx 写 Excel）
-xhsctl collect search "露营装备" --no-detail --sort 2 --out ./fast  # 快速导出列表
-xhsctl collect note 1 --out ./archive --with-media             # 单篇归档
-xhsctl download "<note_url>" --out ./media     # 下载图片/视频（去水印）
-```
+xhsctl collect search "露营装备" --limit 10 --out ./collect   # 推荐 --xlsx 写 Excel
+xhsctl collect search "露营装备" --no-detail --sort 2 --out ./fast
+xhsctl collect note 1 --out ./archive --with-media
+xhsctl download "<note_url>" --out ./media     # 图片/视频去水印下载
 
-### 数据追踪与复盘
-
-```bash
-xhsctl track "<分享链接 / 分享文案 / xhslink 短链>"  # 自动提取 URL 与 xsec_token
-xhsctl track --all                             # 复用库内 xsec_token 批量刷新（遇 461 立即停止）
-xhsctl track --all --stale-hours 24            # 仅刷新超过 24 小时未采样的笔记
-xhsctl track --file notes.txt                  # 批量文件（每行一个引用，# 注释）
-xhsctl report --days 7                         # 速率 / 每日分桶 / 拐点 / 同账号排名
-xhsctl report --days 7 --html report.html      # 自包含 HTML 报告
-xhsctl report --days 7 --xlsx report.xlsx      # XLSX（Summary / Notes / Daily）
-xhsctl overview --days 7 --offline --md overview.md  # 本地概览 + 运维状态
+# ── 数据追踪与复盘 ───────────────────────────────────────────────
+xhsctl track "<分享链接 / 分享文案 / xhslink 短链>"
+xhsctl track --all                             # 复用库内 xsec_token 批量刷新
+xhsctl track --all --stale-hours 24            # 只刷新超过 24 小时未采样的笔记
+xhsctl track --file notes.txt                  # 每行一个引用；# 开头为注释
+xhsctl report --days 7                         # 速率 / 每日分桶 / 拐点 / 排名
+xhsctl report --days 7 --html report.html
+xhsctl report --days 7 --xlsx report.xlsx
+xhsctl overview --days 7 --offline --md overview.md
 xhsctl export --out notes.csv                  # 快照；--series 时间序列；--json；--xlsx
 xhsctl topic add "露营装备" --conclusion "中位点赞 300" --plan-date 2026-12-31
 xhsctl topic calendar --days 30 --md calendar.md
@@ -209,53 +228,36 @@ xhsctl pgy users --limit 20                    # 蒲公英只读
 xhsctl qf users --choice -1 --limit 20         # 千帆只读
 xhsctl audit list --limit 20                   # 本地写操作审计
 xhsctl db backup --out backup.db               # db restore backup.db --yes
-```
 
-### Creator 发布与素材
-
-```bash
+# ── Creator 发布与素材 ───────────────────────────────────────────
 xhsctl creator login                           # 扫码；或 creator login --phone ...
-xhsctl creator status                          # 查看 Creator 会话
-xhsctl creator notes --limit 20                # 已发布作品
+xhsctl creator status && xhsctl creator notes --limit 20
 xhsctl creator topics "露营"                   # 话题搜索
 xhsctl asset add a.png --tags 封面             # 素材库（视频自动抽帧封面）
 xhsctl asset scan ./素材 --recursive --tags 封面
-xhsctl creator publish --title "标题" --desc "正文" --topics "露营,装备" --images a.png
-xhsctl creator publish --title "视频" --desc "正文" --video demo.mp4
 xhsctl creator publish --from-topic 1 --images a.png          # 从选题带入并关联
-xhsctl creator publish --title "标题" --images a.png --yes    # 确认后单次发布（写审计）
-xhsctl creator history --limit 20              # 本地发布历史
+xhsctl creator publish --title "视频" --desc "正文" --video demo.mp4
+xhsctl creator history --limit 20
 xhsctl creator retry <history_id> --yes        # 复用已上传 fileIds 重试
-```
 
-> 发布默认 dry-run 预览；`--privacy 1` 仅自己可见，`0` 公开。发布前检查 7 项未过会阻止 `--yes`。
-
-### 互动、私信与直播（只读）
-
-```bash
+# ── 互动、私信与直播（只读） ────────────────────────────────────
 xhsctl notify mentions --limit 20              # mentions/likes/connections/unread/inbox
-xhsctl comments "<分享链接/短序号>" --md comments.md  # 评论分析简报
-xhsctl im chats --limit 50                     # 私信会话；history/unread/following/inbox
+xhsctl comments "<分享链接/短序号>" --md comments.md
+xhsctl im chats --limit 50                     # chats/history/unread/following/inbox
 xhsctl live categories && xhsctl live room <room_id>
 xhsctl live listen <room_id> --seconds 30      # 有界只读事件统计（不发消息）
 xhsctl im send <user_id> --content "你好" --yes  # 写操作：单次 + 人工确认
-```
 
-### MCP 接入
-
-```bash
-xhsctl mcp                                     # stdio MCP
+# ── MCP ─────────────────────────────────────────────────────────
+xhsctl mcp                                     # stdio
 xhsctl mcp --http 127.0.0.1:8765               # Streamable HTTP（仅回环可省略 --token）
-xhsctl mcp --http 0.0.0.0:8765 --token "$(openssl rand -hex 24)"   # 非回环必须 --token
-xhsctl mcp install --client auto               # 写入本机 Agent 配置（先备份）
+xhsctl mcp --http 0.0.0.0:8765 --token "$(openssl rand -hex 24)"
 xhsctl skill install                           # 安装 SKILL.md 到 ~/.agents/skills/xhsctl/
 ```
 
-### 风控处理（461/471）
+</details>
 
-1. 命令以退出码 **6** 停止，自动写入 `~/.xhsctl/risk.json`（含 `verifyuuid` / `verifytype`），后续本地拦截，不重试不绕过。
-2. 运行 `xhsctl risk verify --qr` 生成官方 redcaptcha 二维码，用官方 App 扫码并在手机确认（人工验证；成功后自动解除暂停并限流减半）。
-3. 用 `xhsctl risk clear` 手动恢复（如需），先 `xhsctl me` 单条低频确认，再逐步恢复只读操作。
+> 发布默认 dry-run 预览；`--privacy 1` 仅自己可见，`0` 公开。发布前 7 项检查未过会阻止 `--yes`。
 
 ---
 
@@ -273,9 +275,7 @@ xhsctl skill install                           # 安装 SKILL.md 到 ~/.agents/s
 
 所有命令支持 `--format auto|json|table`：终端渲染可读表格，管道输出 JSON 信封 `{ok, schema_version, data, error, meta}`。
 
-### 退出码
-
-| 码 | 含义 | 码 | 含义 |
+| 退出码 | 含义 | 退出码 | 含义 |
 |---|---|---|---|
 | 0 | 成功 | 5 | 不存在 |
 | 1 | 通用错误 | 6 | 风控验证（交人工） |
@@ -288,6 +288,11 @@ xhsctl skill install                           # 安装 SKILL.md 到 ~/.agents/s
 <a id="mcp"></a>
 ## MCP 工具（45 个只读）
 
+覆盖 6 类：状态/自检、搜索与发现、笔记与用户、调研与运营、通知与创作、私域与竞品。列表/检索类工具按需支持 `limit` / `fields` / `summary`；写操作（点赞、评论、关注、私信发送、发布提交、蒲公英邀请）**刻意不在 MCP 暴露**。
+
+<details>
+<summary><b>查看全部 45 个只读工具</b></summary>
+
 - 基础：`xhs_status` · `xhs_doctor` · `xhs_risk_status` · `xhs_get_me` · `xhs_download_note`
 - 搜索与发现：`xhs_search_notes` · `xhs_search_users` · `xhs_search_suggest` · `xhs_search_filter` · `xhs_get_trending` · `xhs_search_onebox` · `xhs_get_feed_channels` · `xhs_get_user_board`
 - 笔记与用户：`xhs_get_note` · `xhs_get_note_comments` · `xhs_comment_analysis` · `xhs_get_user` · `xhs_get_user_notes` · `xhs_get_user_likes` · `xhs_get_user_collects` · `xhs_get_feed`
@@ -295,12 +300,12 @@ xhsctl skill install                           # 安装 SKILL.md 到 ~/.agents/s
 - 通知与创作：`xhs_get_notifications` · `xhs_get_notifications_detail` · `xhs_get_inbox` · `xhs_get_creator_me` · `xhs_get_creator_notes` · `xhs_get_creator_topics`
 - 私域与竞品：`xhs_live_categories` · `xhs_live_room` · `xhs_im_chats` · `xhs_im_history` · `xhs_pgy_users` · `xhs_pgy_user_detail` · `xhs_qf_users`
 
-写操作（点赞/收藏/评论/关注/私信发送/发布提交/蒲公英邀请）刻意不在 MCP 暴露；`xhs_publish_preview` 是纯本地发布前检查。列表/检索类工具按需支持 `limit` / `fields` / `summary`。
+</details>
 
 ---
 
 <a id="safety"></a>
-## 数据落盘与账号安全
+## 数据与账号安全
 
 ### 数据落盘位置（`~/.xhsctl/`，可用 `XHSCTL_HOME` 覆盖）
 
@@ -311,36 +316,76 @@ xhsctl skill install                           # 安装 SKILL.md 到 ~/.agents/s
 | `risk.json` | 风控暂停/恢复状态（461/471 触发） | 0600 |
 | `budget.json` | 当日已用请求数（跨进程预算） | 0600 |
 | `xhsctl.db` | 追踪笔记、互动时间序列、审计、选题库、对标、素材库、发布历史 | 0600 |
-| `index.json` | 最近一次列表结果索引（短序号 `note 1` / `comments 1` / `sub-comments 1 <cid>` 用） | 0600 |
+| `index.json` | 最近一次列表结果索引（`note 1` / `comments 1` / `sub-comments 1 <cid>`） | 0600 |
 | `covers/` | 素材库视频封面缓存（JPEG） | — |
-
-`note` / `comments` / `sub-comments` / `track` / `download` / `collect note` 与 MCP 笔记工具都接受分享链接、整段分享文案或 `xhslink.com` 短链（自动提取 URL、跟随官方 302 并解析 `xsec_token`/`xsec_source`；短链请求计入限流/日预算并受风控守卫约束）；缺少 `xsec_token` 时回退索引/已追踪笔记或抓取笔记页 HTML。`track --all` 复用库内 `xsec_token`，失效时给出重新登记提示；发布成功自动入库的笔记没有 token 时，会先抓笔记页 HTML 解析再回写库内。`note` / `comments` / `sub-comments` / `track`（单链）/ `download` / `collect note` 支持显式 `--xsec-token` / `--xsec-source` 覆盖缓存。
-
-全局参数 `--sign-format xys|xyw`：默认 `xys`（XYS_ 信封）。`xyw` 仅对 PC 数据接口白名单（`user_posted` / `user/otherinfo` / `note/like/page` / `note/collect/page`）把 `x-s` 换成 `XYW_` 签名，其余请求仍走 XYS_；真实账号上的效果待风控恢复后验证。
 
 ### 多账号 / 工作区隔离（手动）
 
-`xhsctl` 按**单账号**设计，不提供多账号矩阵、自动切换、代理池、指纹轮换或自动互动。若你本人因学习/研究需要同时保留多个账号的本地数据，可用 `XHSCTL_HOME` 为每个账号指定独立工作区（各自独立的会话、风控、预算、数据库、索引与发布历史，互不串用）：
+`xhsctl` 按**单账号**设计，不提供多账号矩阵、自动切换、代理池、指纹轮换或自动互动。若你本人因学习/研究需要保留多个账号的本地数据，可用 `XHSCTL_HOME` 隔离（会话、风控、预算、数据库、索引、发布历史互不串用）：
 
 ```bash
-XHSCTL_HOME=~/.xhsctl-new xhsctl login       # 新账号独立登录（扫码/手机号/Cookie）
-XHSCTL_HOME=~/.xhsctl-new xhsctl status      # 只查看该工作区的会话
+XHSCTL_HOME=~/.xhsctl-new xhsctl login
+XHSCTL_HOME=~/.xhsctl-new xhsctl status
 XHSCTL_HOME=~/.xhsctl-new xhsctl creator login
 ```
 
-- 同一工作区只放一个账号；切号前先退出或换目录，不要把 A 账号的 Cookie 复制给 B 账号。
-- 同一设备/IP 下多账号仍可能被平台关联；xhsctl **不做防关联**、代理或指纹轮换，也不承诺“账号绝对安全”。
-- 账号安全建议：只用官方 App 扫码/本人确认；单账号低频使用；不批量关注/点赞/评论/私信；不搬运重复内容；遵守平台社区规范。
+- 同一工作区只放一个账号；不要把 A 账号的 Cookie 复制给 B 账号。
+- 同一设备/IP 下多账号仍可能被平台关联；xhsctl **不做防关联**，也不承诺“账号绝对安全”。
+- 安全建议：官方 App 扫码/本人确认；单账号低频使用；不批量关注/点赞/评论/私信；不搬运重复内容。
+
+### 461/471 处置三步
+
+1. 命令以退出码 **6** 停止，自动写入 `~/.xhsctl/risk.json`（含 `verifyuuid` / `verifytype`），后续本地拦截，不重试不绕过。
+2. 运行 `xhsctl risk verify --qr` 生成官方 redcaptcha 二维码，用官方 App 扫码并在手机确认（成功后自动解除暂停并限流减半）。
+3. 如需手动解除用 `xhsctl risk clear`；先 `xhsctl me` 单条低频确认，再逐步恢复只读操作。
+
+> `note` / `comments` / `sub-comments` / `track` / `download` / `collect note` 与 MCP 笔记工具支持分享链接、整段分享文案、`xhslink.com` 短链与显式 `--xsec-token` / `--xsec-source`；短链请求同样计入限流/日预算并受风控守卫约束。
+
+---
+
+<a id="roadmap"></a>
+## 产品状态与路线图 / Roadmap
+
+**已完成（2026-12-24）**
+
+- M0–M10：签名/会话/协议、PC 只读、Creator 登录与图文/视频发布、IM/直播、蒲公英/千帆只读、MCP 45 个只读工具、运营化数据层、限流/预算/审计/风控护栏。
+- 真实账号验证：PC 扫码登录、官方 redcaptcha 二维码恢复、`me` / `user notes` / `search`、Creator 扫码登录与单次图文发布。
+
+**下一步计划**
+
+- 浏览器 Cookie 安全导入与工作区会话 TTL 提示；
+- 缓存 `xsec_token` 失效时的安全刷新（遇 461/471 仍停机）；
+- 评论原始数据导出（CSV/XLSX）；
+- `research` / `collect search` / MCP 对齐 6 维筛选与频道别名一致化；
+- 更多真实账号场景验证：`live listen`、`--sign-format xyw`、蒲公英/千帆只读、Creator 视频发布。
 
 ---
 
 ## 诚实限制 / Known limitations
 
 - 基于非官方逆向接口，不保证协议长期有效；可能触发 461/471 验证或账号风险，请遵守平台规则并低频使用。
-- 真实账号已验证范围见上文与 [docs/live-test.md](docs/live-test.md)；`live listen`、PC `--sign-format xyw`、蒲公英/千帆只读、视频发布、Creator 后台统计等仍以 mock 测试为主，尚未在真实账号验证。
-- KAT 194 项依赖外部向量文件（`spikes/sign/vectors/`），默认 `ignored`；CI 执行 `cargo fmt` / `clippy` / `cargo test --workspace`，包含 mock 契约与 CLI/MCP 端到端测试。
-- 单账号工具，不做多账号矩阵；需要保留多个账号数据时用独立 `XHSCTL_HOME` 工作区手动隔离（见上）；不支持浏览器 Cookie 自动提取（可用 `login --cookie` 导入）。
-- 本地 `~/.xhsctl/` 下的会话、`risk.json` 与 `xhsctl.db` 含敏感信息（文件权限 0600），请勿提交到仓库或分享给他人。
+- 真实账号验证范围见 [docs/live-test.md](docs/live-test.md)；未验证能力以 mock 测试为主，文档不臆造数据。
+- KAT 194 项依赖外部向量文件（`spikes/sign/vectors/`），默认 `ignored`；CI 执行 `cargo fmt` / `clippy` / `cargo test --workspace`。
+- 单账号工具，不做多账号矩阵；不支持浏览器 Cookie 自动提取（可用 `login --cookie` 导入）。
+- 本地 `~/.xhsctl/` 下会话、`risk.json` 与 `xhsctl.db` 含敏感信息（0600），请勿提交或分享给他人。
+
+---
+
+## 开发与质量 / Development
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+
+# 可选：KAT / b1 链路对拍（需向量文件与参考密钥流）
+XHSCTL_KAT_VECTORS=$PWD/spikes/sign/vectors/core_vectors.json \
+XHSCTL_RAP_VECTORS=$PWD/spikes/sign/vectors/rap_vectors.json \
+cargo test -p xhsctl-core --test kat -- --ignored
+```
+
+- 测试：单元/集成/CLI/MCP mock 端到端 / KAT / b1 链路对拍。
+- 依赖：wreq、rmcp、rquickjs、rusqlite、openh264、jpeg-encoder、qrcode、clap_complete、toml_edit 等。
 
 ---
 
@@ -349,13 +394,10 @@ XHSCTL_HOME=~/.xhsctl-new xhsctl creator login
 
 **群名：`xhsctl · AI Agent 与小红书实战群`**
 
-交流范围：
+交流范围：`xhsctl` 安装/使用/MCP 接入/协议签名问题、AI Agent 与开源工具、小红书合规运营与数据复盘。  
+不欢迎：黑灰产、刷量/互赞、代理池/验证码绕过、广告刷屏与站外引流。
 
-- `xhsctl` 安装、使用、MCP 接入、协议/签名问题与 Bug 反馈
-- AI Agent、开源工具、小红书内容运营与数据复盘（合规交流）
-- 不欢迎：黑灰产、刷量/互赞、代理池/验证码绕过、广告刷屏与站外引流
-
-**加入方式：** 直接扫描下方群二维码加入（群名：`xhsctl · AI Agent 与小红书实战群`）；也欢迎先在 [Issues](https://github.com/kabishou11/xhsctl/issues) 提问或反馈。
+**加入方式：** 直接扫描下方群二维码加入；也欢迎先在 [Issues](https://github.com/kabishou11/xhsctl/issues) 提问或反馈。
 
 <div align="center">
   <img src="./docs/assets/community-qr.png" width="280" alt="xhsctl · AI Agent 与小红书实战群 群二维码">
@@ -367,11 +409,7 @@ XHSCTL_HOME=~/.xhsctl-new xhsctl creator login
 <a id="sponsor"></a>
 ## 支持本项目 / Sponsor
 
-如果 `xhsctl` 对你有帮助，欢迎：
-
-- ⭐ **Star / Watch** 关注更新
-- 🐛 提 **Issue / PR**，或分享你的使用场景
-- ☕ 请作者喝一杯奶茶（自愿支持，收款码如下）
+如果 `xhsctl` 对你有帮助，欢迎 ⭐ **Star / Watch**、提 **Issue / PR**，或请作者喝一杯奶茶（自愿支持）：
 
 <div align="center">
   <img src="./docs/assets/donate-alipay.jpg" width="300" alt="支付宝收款码">
@@ -380,7 +418,7 @@ XHSCTL_HOME=~/.xhsctl-new xhsctl creator login
   <p><sub>支付宝 &nbsp;·&nbsp; 微信</sub></p>
 </div>
 
-> 收款码仅用于自愿支持；交流群入口见上方，自愿支持不影响项目功能与许可。本项目仍为非商用学习许可，不提供付费服务或收益承诺。
+> 收款码仅用于自愿支持；交流群入口见上方，支持不影响功能与许可。本项目为非商用学习许可，不提供付费服务或收益承诺。
 
 ---
 

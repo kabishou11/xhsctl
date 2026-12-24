@@ -821,6 +821,16 @@ mod tests {
             ..SavedCreatorSession::default()
         };
         store.save(&session).expect("写入");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(store.path())
+                .expect("meta")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "Creator 会话文件权限应为 0600");
+        }
         let loaded = store.load().expect("读取").expect("存在");
         assert_eq!(loaded.cookies, session.cookies);
         assert_eq!(loaded.ds_program, session.ds_program);
@@ -881,6 +891,16 @@ mod tests {
         );
         assert!(state.active());
         store.save(&state).expect("save");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(store.path())
+                .expect("meta")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "风控状态文件权限应为 0600");
+        }
         let loaded = store.load().expect("load").expect("some");
         assert!(loaded.active());
         assert_eq!(loaded.status, Some(461));
@@ -971,6 +991,16 @@ mod tests {
             .expect("new");
         assert_eq!(id, "sid-1");
         assert!(is_new);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(store.path())
+                .expect("meta")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "搜索会话文件权限应为 0600");
+        }
         let (id, is_new) = store
             .acquire("coffee\u{1f}general\u{1f}0", "sid-2", 2_000)
             .expect("reuse");

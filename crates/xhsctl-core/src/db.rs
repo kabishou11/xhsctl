@@ -1433,6 +1433,16 @@ mod tests {
         let backup_path = dir.join("backup.db");
         db.backup_to(&backup_path).expect("备份");
         assert!(backup_path.exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&backup_path)
+                .expect("meta")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "备份库文件权限应为 0600");
+        }
         assert!(db.backup_to(&backup_path).is_err(), "不覆盖已有备份");
         drop(db);
 
@@ -1452,6 +1462,18 @@ mod tests {
         let auto_backup = Db::restore_from(&backup_path, &source_path).expect("恢复");
         let auto = auto_backup.expect("应自动备份当前库");
         assert!(auto.exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let auto_mode = std::fs::metadata(&auto).expect("meta").permissions().mode() & 0o777;
+            assert_eq!(auto_mode, 0o600, "自动备份库文件权限应为 0600");
+            let restored_mode = std::fs::metadata(&source_path)
+                .expect("meta")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(restored_mode, 0o600, "恢复后的库文件权限应为 0600");
+        }
         let restored = Db::open(&source_path).expect("打开恢复后的库");
         let notes = restored.tracked_notes().expect("查询");
         assert_eq!(notes.len(), 1);

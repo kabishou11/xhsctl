@@ -7864,6 +7864,22 @@ mod tests {
     }
 
     #[test]
+    fn api_err_maps_wire_drift_to_exit_7_and_rate_limit_to_exit_4() {
+        let drift = ApiError::WireHeader(xhsctl_core::http::WireHeaderError::Drift {
+            missing: vec!["x-s".to_owned()],
+            unexpected: vec![],
+        });
+        let err = api_err(&drift);
+        assert_eq!(err.kind(), ErrorKind::ProtocolDrift);
+        assert_eq!(err.exit_code().code(), 7, "协议漂移 → 退出码 7");
+
+        let limited = ApiError::RateLimited("每日请求预算已用完（800/800）".to_owned());
+        let err = api_err(&limited);
+        assert_eq!(err.kind(), ErrorKind::RateLimited);
+        assert_eq!(err.exit_code().code(), 4, "限流/预算耗尽 → 退出码 4");
+    }
+
+    #[test]
     fn feed_category_aliases_map_to_channel_names() {
         assert_eq!(normalize_feed_category("food"), "homefeed.food_v3");
         assert_eq!(normalize_feed_category("movie"), "homefeed.movie_and_tv_v3");

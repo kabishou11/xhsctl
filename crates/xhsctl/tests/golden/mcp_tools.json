@@ -1,0 +1,1347 @@
+[
+  {
+    "name": "xhs_status",
+    "description": "查看登录状态（不联网）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "xhs_status",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_doctor",
+    "description": "本地自检（会话/风控/预算/数据库，不联网）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "xhs_doctor",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_risk_status",
+    "description": "风控暂停 / 恢复状态（不联网）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "xhs_risk_status",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_get_me",
+    "description": "自己的信息（user/me）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "xhs_get_me",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_search_notes",
+    "description": "搜索笔记（支持 6 维筛选）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "搜索关键词"
+        },
+        "page": {
+          "type": "integer",
+          "description": "页码，默认 1"
+        },
+        "sort": {
+          "type": "integer",
+          "description": "0 综合 1 最新 2 最多点赞 3 最多评论 4 最多收藏"
+        },
+        "note_type": {
+          "type": "integer",
+          "description": "0 不限 1 视频笔记 2 普通笔记"
+        },
+        "note_time": {
+          "type": "integer",
+          "description": "0 不限 1 一天内 2 一周内 3 半年内"
+        },
+        "note_range": {
+          "type": "integer",
+          "description": "0 不限 1 已看过 2 未看过 3 已关注"
+        },
+        "pos_distance": {
+          "type": "integer",
+          "description": "0 不限 1 同城 2 附近"
+        },
+        "geo": {
+          "type": "string",
+          "description": "地理范围（JSON 对象或字符串）"
+        },
+        "limit": {
+          "type": "integer",
+          "description": "最多返回条数（前置到抓取阶段，上限 500）"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "items 每条保留的字段（支持点路径，如 note_card.display_title）"
+        },
+        "summary": {
+          "type": "boolean",
+          "description": "true 时对含 note_card 的笔记条目使用默认摘要字段集（fields 优先）"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "query"
+      ]
+    },
+    "annotations": {
+      "title": "xhs_search_notes",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_search_users",
+    "description": "搜索用户",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string"
+        },
+        "page": {
+          "type": "integer",
+          "description": "页码，默认 1"
+        },
+        "limit": {
+          "type": "integer",
+          "description": "最多返回条数（前置到抓取阶段，上限 500）"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "items 每条保留的字段（支持点路径，如 note_card.display_title）"
+        },
+        "summary": {
+          "type": "boolean",
+          "description": "true 时对含 note_card 的笔记条目使用默认摘要字段集（fields 优先）"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "query"
+      ]
+    },
+    "annotations": {
+      "title": "xhs_search_users",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_search_suggest",
+    "description": "搜索联想词（search/recommend）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "keyword": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "keyword"
+      ]
+    },
+    "annotations": {
+      "title": "xhs_search_suggest",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_search_filter",
+    "description": "搜索筛选项（需要 search_id）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "keyword": {
+          "type": "string"
+        },
+        "search_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "keyword",
+        "search_id"
+      ]
+    },
+    "annotations": {
+      "title": "xhs_search_filter",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_get_trending",
+    "description": "热搜词（search/trending/query）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "type": "string",
+          "description": "默认 UserPage"
+        },
+        "type": {
+          "type": "string",
+          "description": "默认 trend"
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "xhs_get_trending",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_search_onebox",
+    "description": "搜索 onebox（用户 / 话题直达）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string"
+        },
+        "biz_type": {
+          "type": "string",
+          "description": "默认 web_search_user"
+        },
+        "search_id": {
+          "type": "string"
+        },
+        "request_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "query"
+      ]
+    },
+    "annotations": {
+      "title": "xhs_search_onebox",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_get_feed_channels",
+    "description": "首页全部频道（只读）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "xhs_get_feed_channels",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_get_user_board",
+    "description": "用户 board（user_id / num / page，只读）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "user_id": {
+          "type": "string"
+        },
+        "num": {
+          "type": "integer",
+          "description": "每页条数，默认 15"
+        },
+        "page": {
+          "type": "integer",
+          "description": "页码，默认 1"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "user_id"
+      ]
+    },
+    "annotations": {
+      "title": "xhs_get_user_board",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_get_note",
+    "description": "笔记详情（传 url 或 note_id）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "description": "笔记链接（含 xsec_token）"
+        },
+        "note_id": {
+          "type": "string"
+        },
+        "xsec_token": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer",
+          "description": "最多返回条数（前置到抓取阶段，上限 500）"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "items 每条保留的字段（支持点路径，如 note_card.display_title）"
+        },
+        "summary": {
+          "type": "boolean",
+          "description": "true 时对含 note_card 的笔记条目使用默认摘要字段集（fields 优先）"
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "xhs_get_note",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_get_note_comments",
+    "description": "笔记的评论（一级 + 二级；limit 前置上限）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string"
+        },
+        "note_id": {
+          "type": "string"
+        },
+        "xsec_token": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer",
+          "description": "最多返回条数（前置到抓取阶段，上限 500）"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "items 每条保留的字段（支持点路径，如 note_card.display_title）"
+        },
+        "summary": {
+          "type": "boolean",
+          "description": "true 时对含 note_card 的笔记条目使用默认摘要字段集（fields 优先）"
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "xhs_get_note_comments",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_get_user",
+    "description": "用户信息（传 url 或 user_id）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string"
+        },
+        "user_id": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer",
+          "description": "最多返回条数（前置到抓取阶段，上限 500）"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "items 每条保留的字段（支持点路径，如 note_card.display_title）"
+        },
+        "summary": {
+          "type": "boolean",
+          "description": "true 时对含 note_card 的笔记条目使用默认摘要字段集（fields 优先）"
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "xhs_get_user",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_get_user_notes",
+    "description": "用户主页的笔记",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string"
+        },
+        "user_id": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer",
+          "description": "最多返回条数（前置到抓取阶段，上限 500）"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "items 每条保留的字段（支持点路径，如 note_card.display_title）"
+        },
+        "summary": {
+          "type": "boolean",
+          "description": "true 时对含 note_card 的笔记条目使用默认摘要字段集（fields 优先）"
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "xhs_get_user_notes",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_get_user_likes",
+    "description": "用户点赞过的笔记",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string"
+        },
+        "user_id": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer",
+          "description": "最多返回条数（前置到抓取阶段，上限 500）"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "items 每条保留的字段（支持点路径，如 note_card.display_title）"
+        },
+        "summary": {
+          "type": "boolean",
+          "description": "true 时对含 note_card 的笔记条目使用默认摘要字段集（fields 优先）"
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "xhs_get_user_likes",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_get_user_collects",
+    "description": "用户收藏的笔记",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string"
+        },
+        "user_id": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer",
+          "description": "最多返回条数（前置到抓取阶段，上限 500）"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "items 每条保留的字段（支持点路径，如 note_card.display_title）"
+        },
+        "summary": {
+          "type": "boolean",
+          "description": "true 时对含 note_card 的笔记条目使用默认摘要字段集（fields 优先）"
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "xhs_get_user_collects",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_get_feed",
+    "description": "首页推荐",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "category": {
+          "type": "string",
+          "description": "频道，默认 homefeed_recommend"
+        },
+        "limit": {
+          "type": "integer",
+          "description": "条数，默认 20"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "items 每条保留的字段（支持点路径，如 note_card.display_title）"
+        },
+        "summary": {
+          "type": "boolean",
+          "description": "true 时对含 note_card 的笔记条目使用默认摘要字段集（fields 优先）"
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "xhs_get_feed",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_get_notifications",
+    "description": "未读通知计数（unread_count）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "xhs_get_notifications",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_get_notifications_detail",
+    "description": "通知明细：mentions / likes / connections",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "description": "mentions | likes | connections"
+        },
+        "limit": {
+          "type": "integer",
+          "description": "最多返回条数（前置到抓取阶段，上限 500）"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "items 每条保留的字段（支持点路径，如 note_card.display_title）"
+        },
+        "summary": {
+          "type": "boolean",
+          "description": "true 时对含 note_card 的笔记条目使用默认摘要字段集（fields 优先）"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "kind"
+      ]
+    },
+    "annotations": {
+      "title": "xhs_get_notifications_detail",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_get_inbox",
+    "description": "待处理清单（未读计数 + @ 提醒 + 私信未读会话聚合，只读）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "integer",
+          "description": "每类最多条数，默认 20"
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "xhs_get_inbox",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_download_note",
+    "description": "笔记图片/视频的去水印链接（图片改写为 ci.xiaohongshu.com 直链）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string"
+        },
+        "note_id": {
+          "type": "string"
+        },
+        "xsec_token": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer",
+          "description": "最多返回条数（前置到抓取阶段，上限 500）"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "items 每条保留的字段（支持点路径，如 note_card.display_title）"
+        },
+        "summary": {
+          "type": "boolean",
+          "description": "true 时对含 note_card 的笔记条目使用默认摘要字段集（fields 优先）"
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "xhs_download_note",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_research",
+    "description": "选题调研：按关键词搜索并聚合（条数 + 互动分布 + 标题词频，支持排序/时间/类型筛选）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "keyword": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer",
+          "description": "默认 20"
+        },
+        "sort": {
+          "type": "integer",
+          "description": "0 综合 1 最新 2 最多点赞 3 最多评论 4 最多收藏"
+        },
+        "note_time": {
+          "type": "integer",
+          "description": "0 不限 1 一天内 2 一周内 3 半年内"
+        },
+        "note_type": {
+          "type": "integer",
+          "description": "0 不限 1 视频 2 普通"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "items 每条保留的字段（支持点路径，如 note_card.display_title）"
+        },
+        "summary": {
+          "type": "boolean",
+          "description": "true 时对含 note_card 的笔记条目使用默认摘要字段集（fields 优先）"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "keyword"
+      ]
+    },
+    "annotations": {
+      "title": "xhs_research",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_get_creator_notes",
+    "description": "Creator 已发布作品（需要 creator 登录）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tab": {
+          "type": "integer",
+          "description": "标签页，默认 0"
+        },
+        "limit": {
+          "type": "integer",
+          "description": "最多返回条数（前置到抓取阶段，上限 500）"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "items 每条保留的字段（支持点路径，如 note_card.display_title）"
+        },
+        "summary": {
+          "type": "boolean",
+          "description": "true 时对含 note_card 的笔记条目使用默认摘要字段集（fields 优先）"
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "xhs_get_creator_notes",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_get_creator_me",
+    "description": "Creator 账号信息（user/info，需要 creator 登录）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "xhs_get_creator_me",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_comment_analysis",
+    "description": "评论只读聚合：高频词、作者回复率、待回复清单",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string"
+        },
+        "note_id": {
+          "type": "string"
+        },
+        "xsec_token": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer",
+          "description": "最多拉取一级评论条数，默认 100"
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "xhs_comment_analysis",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_get_creator_topics",
+    "description": "Creator 话题搜索（需要 creator 登录）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "keyword": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer",
+          "description": "最多返回条数（前置到抓取阶段，上限 500）"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "items 每条保留的字段（支持点路径，如 note_card.display_title）"
+        },
+        "summary": {
+          "type": "boolean",
+          "description": "true 时对含 note_card 的笔记条目使用默认摘要字段集（fields 优先）"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "keyword"
+      ]
+    },
+    "annotations": {
+      "title": "xhs_get_creator_topics",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_list_tracked",
+    "description": "本地已追踪笔记清单（含最新互动快照，不联网）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "integer",
+          "description": "最多返回条数（前置到抓取阶段，上限 500）"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "items 每条保留的字段（支持点路径，如 note_card.display_title）"
+        },
+        "summary": {
+          "type": "boolean",
+          "description": "true 时对含 note_card 的笔记条目使用默认摘要字段集（fields 优先）"
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "xhs_list_tracked",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_report",
+    "description": "本地追踪增长报告（速率/每日分桶/拐点/同账号排名，不联网）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "days": {
+          "type": "integer",
+          "description": "统计窗口（天），默认 7"
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "xhs_report",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_audit_list",
+    "description": "本地写操作审计记录（不联网）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "description": "动作名，如 creator_publish / im_send"
+        },
+        "days": {
+          "type": "integer",
+          "description": "最近 N 天，默认 30（0 不限）"
+        },
+        "limit": {
+          "type": "integer",
+          "description": "最多返回条数（前置到抓取阶段，上限 500）"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "items 每条保留的字段（支持点路径，如 note_card.display_title）"
+        },
+        "summary": {
+          "type": "boolean",
+          "description": "true 时对含 note_card 的笔记条目使用默认摘要字段集（fields 优先）"
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "xhs_audit_list",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_list_topics",
+    "description": "本地选题库 / 内容日历（按状态或关键词过滤，不联网）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "description": "idea | planned | drafted | published | dropped"
+        },
+        "keyword": {
+          "type": "string",
+          "description": "关键词子串"
+        },
+        "limit": {
+          "type": "integer",
+          "description": "最多条数，默认 50"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "items 每条保留的字段（支持点路径，如 note_card.display_title）"
+        },
+        "summary": {
+          "type": "boolean",
+          "description": "true 时对含 note_card 的笔记条目使用默认摘要字段集（fields 优先）"
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "xhs_list_topics",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_topic_calendar",
+    "description": "本地内容日历：未来 N 天按计划日期分组 + 逾期未完成选题（不联网）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "days": {
+          "type": "integer",
+          "description": "查看未来天数，默认 30（1-365）"
+        },
+        "as_of": {
+          "type": "string",
+          "description": "基准日期 YYYY-MM-DD，默认 UTC 今天"
+        },
+        "limit": {
+          "type": "integer",
+          "description": "最多返回条数（前置到抓取阶段，上限 500）"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "items 每条保留的字段（支持点路径，如 note_card.display_title）"
+        },
+        "summary": {
+          "type": "boolean",
+          "description": "true 时对含 note_card 的笔记条目使用默认摘要字段集（fields 优先）"
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "xhs_topic_calendar",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_list_benchmarks",
+    "description": "本地对标账号清单（不联网）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tag": {
+          "type": "string",
+          "description": "按标签子串过滤"
+        },
+        "limit": {
+          "type": "integer",
+          "description": "最多条数，默认 50"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "items 每条保留的字段（支持点路径，如 note_card.display_title）"
+        },
+        "summary": {
+          "type": "boolean",
+          "description": "true 时对含 note_card 的笔记条目使用默认摘要字段集（fields 优先）"
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "xhs_list_benchmarks",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_list_assets",
+    "description": "本地素材库清单（图片/视频、尺寸、标签、视频封面缓存，不联网）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "description": "image | video"
+        },
+        "tag": {
+          "type": "string",
+          "description": "按标签子串过滤"
+        },
+        "limit": {
+          "type": "integer",
+          "description": "最多条数，默认 50"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "items 每条保留的字段（支持点路径，如 note_card.display_title）"
+        },
+        "summary": {
+          "type": "boolean",
+          "description": "true 时对含 note_card 的笔记条目使用默认摘要字段集（fields 优先）"
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "xhs_list_assets",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_list_publish_history",
+    "description": "本地发布历史（状态、note_id、上传产物与 options，不联网）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "integer",
+          "description": "最多条数，默认 20"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "items 每条保留的字段（支持点路径，如 note_card.display_title）"
+        },
+        "summary": {
+          "type": "boolean",
+          "description": "true 时对含 note_card 的笔记条目使用默认摘要字段集（fields 优先）"
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "xhs_list_publish_history",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_analyze_user",
+    "description": "抓取用户近期笔记并分析：互动分布（中位/P25/P75/最大）、标题高频词、按点赞排序的代表笔记（只读）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "description": "用户主页链接"
+        },
+        "user_id": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer",
+          "description": "最多抓取条数，默认 30（上限 500）"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "items 每条保留的字段（支持点路径，如 note_card.display_title）"
+        },
+        "summary": {
+          "type": "boolean",
+          "description": "true 时对含 note_card 的笔记条目使用默认摘要字段集（fields 优先）"
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "xhs_analyze_user",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_pgy_users",
+    "description": "蒲公英博主列表（只读，需要已登录会话）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "page": {
+          "type": "integer",
+          "description": "页码，默认 1"
+        },
+        "content_tag": {
+          "type": "string",
+          "description": "内容标签 JSON"
+        },
+        "limit": {
+          "type": "integer",
+          "description": "最多返回条数（前置到抓取阶段，上限 500）"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "items 每条保留的字段（支持点路径，如 note_card.display_title）"
+        },
+        "summary": {
+          "type": "boolean",
+          "description": "true 时对含 note_card 的笔记条目使用默认摘要字段集（fields 优先）"
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "xhs_pgy_users",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_pgy_user_detail",
+    "description": "蒲公英博主数据（profile / fans / fans_history / notes）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "user_id": {
+          "type": "string"
+        },
+        "section": {
+          "type": "string",
+          "description": "profile | fans | fans_history | notes"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "user_id"
+      ]
+    },
+    "annotations": {
+      "title": "xhs_pgy_user_detail",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_qf_users",
+    "description": "千帆分销博主列表（只读，需要已登录会话）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "choice": {
+          "type": "string",
+          "description": "类目选择串，默认 -1"
+        },
+        "page": {
+          "type": "integer",
+          "description": "页码，默认 1"
+        },
+        "limit": {
+          "type": "integer",
+          "description": "最多返回条数（前置到抓取阶段，上限 500）"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "items 每条保留的字段（支持点路径，如 note_card.display_title）"
+        },
+        "summary": {
+          "type": "boolean",
+          "description": "true 时对含 note_card 的笔记条目使用默认摘要字段集（fields 优先）"
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "xhs_qf_users",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_live_categories",
+    "description": "直播分类（只读）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "xhs_live_categories",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_live_room",
+    "description": "直播间当前信息（只读）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "room_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "room_id"
+      ]
+    },
+    "annotations": {
+      "title": "xhs_live_room",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_im_chats",
+    "description": "私信会话列表（只读）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "page": {
+          "type": "integer",
+          "description": "页码，默认 0"
+        },
+        "limit": {
+          "type": "integer",
+          "description": "条数，默认 100"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "items 每条保留的字段（支持点路径，如 note_card.display_title）"
+        },
+        "summary": {
+          "type": "boolean",
+          "description": "true 时对含 note_card 的笔记条目使用默认摘要字段集（fields 优先）"
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "xhs_im_chats",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_im_history",
+    "description": "与某个用户的私信历史（只读）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "user_id": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer",
+          "description": "条数，默认 30"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "items 每条保留的字段（支持点路径，如 note_card.display_title）"
+        },
+        "summary": {
+          "type": "boolean",
+          "description": "true 时对含 note_card 的笔记条目使用默认摘要字段集（fields 优先）"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "user_id"
+      ]
+    },
+    "annotations": {
+      "title": "xhs_im_history",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_publish_preview",
+    "description": "发布前检查预览（纯本地：校验标题/正文/媒体/话题/隐私/定时/重复度，不发送任何请求）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "desc": {
+          "type": "string"
+        },
+        "topics": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "images": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "本地图片路径"
+        },
+        "video": {
+          "type": "string",
+          "description": "本地视频路径"
+        },
+        "location": {
+          "type": "string"
+        },
+        "privacy": {
+          "type": "integer",
+          "description": "0 公开 / 1 仅自己 / 2 互关"
+        },
+        "post_time": {
+          "type": "string",
+          "description": "定时发布毫秒时间戳"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "title"
+      ]
+    },
+    "annotations": {
+      "title": "xhs_publish_preview",
+      "readOnlyHint": true
+    }
+  }
+]

@@ -1606,6 +1606,25 @@ fn creator_publish_checklist_reports_and_blocks_yes() {
             .contains("发布前检查未通过")
     );
 
+    // 被拦截的写操作也落审计：state=blocked、ok=false
+    let (code, audit, _) = run(&["--format", "json", "audit", "list"], &home);
+    assert_eq!(code, 0, "{audit}");
+    let blocked = audit["data"]["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .find(|entry| entry["action"] == "creator_publish")
+        .expect("应写入 blocked 审计");
+    assert_eq!(blocked["state"], "blocked");
+    assert_eq!(blocked["ok"], false);
+    assert!(
+        blocked["detail"]
+            .as_str()
+            .unwrap_or("")
+            .contains("发布前检查未通过"),
+        "{blocked}"
+    );
+
     // 合法标题的预览 checklist_ok 为 true
     let (code, json, _) = run(
         &[
@@ -2658,4 +2677,48 @@ fn mock_request_shapes_are_pinned() {
         body.contains(r#""keyword":"咖啡""#),
         "关键词应原样进入 body: {body}"
     );
+}
+
+#[test]
+fn budget_exhausted_exits_4_without_network_requests() {
+    let home = temp_home();
+    common::write_mock_session(&home);
+    let server = common::MockServer::start();
+    let now_ms = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("时钟")
+            .as_millis(),
+    )
+    .unwrap_or(i64::MAX);
+    let day = now_ms / 86_400_000;
+    let budget_path = std::path::Path::new(&home).join("budget.json");
+    std::fs::write(
+        &budget_path,
+        serde_json::json!({"day": day, "used": 800}).to_string(),
+    )
+    .expect("写入预算状态");
+
+    let endpoints = server.endpoints_json();
+    let env = [("XHSCTL_TEST_ENDPOINTS", endpoints.as_str())];
+    let (code, json, _) = run_env(&["--format", "json", "me"], &home, &env);
+    assert_eq!(code, 4, "预算耗尽 → rate-limited: {json}");
+    assert_eq!(json["ok"], false);
+    assert_eq!(json["error"]["kind"], "rate-limited");
+    assert!(
+        json["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("预算"),
+        "{json}"
+    );
+    assert!(
+        server.requests().is_empty(),
+        "预算耗尽时不应发出网络请求: {:?}",
+        server.requests()
+    );
+    let budget: Value =
+        serde_json::from_str(&std::fs::read_to_string(&budget_path).expect("读预算"))
+            .expect("JSON");
+    assert_eq!(budget["used"], 800, "预算耗尽不应改写已用次数");
 }

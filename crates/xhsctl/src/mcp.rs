@@ -1733,4 +1733,55 @@ mod tests {
         let out = apply_controls(json!({"items": [1, 2]}), &limit_args);
         assert_eq!(out["truncated"], true);
     }
+
+    #[test]
+    fn apply_controls_limit_boundaries_and_field_priority() {
+        let items = |count: usize| {
+            json!({
+                "items": (0..count)
+                    .map(|index| json!({
+                        "id": index,
+                        "note_card": {"display_title": format!("t{index}")}
+                    }))
+                    .collect::<Vec<_>>()
+            })
+        };
+        let args = |value: Value| value.as_object().expect("args").clone();
+
+        // limit == len：不截断、不标 truncated。
+        let out = apply_controls(items(2), &args(json!({"limit": 2})));
+        assert_eq!(out["items"].as_array().expect("items").len(), 2);
+        assert_eq!(out["count"], 2);
+        assert!(out.get("truncated").is_none(), "未超出不应标 truncated");
+
+        // limit > len：不标 truncated，count 为实际条数。
+        let out = apply_controls(items(2), &args(json!({"limit": 500})));
+        assert_eq!(out["items"].as_array().expect("items").len(), 2);
+        assert_eq!(out["count"], 2);
+        assert!(out.get("truncated").is_none());
+
+        // limit == 0：全部截断，仍标 truncated。
+        let out = apply_controls(items(2), &args(json!({"limit": 0})));
+        assert_eq!(out["items"].as_array().expect("items").len(), 0);
+        assert_eq!(out["count"], 0);
+        assert_eq!(out["truncated"], true);
+
+        // fields 优先于 summary（同时给出时按 fields 投影）。
+        let out = apply_controls(items(1), &args(json!({"fields": ["id"], "summary": true})));
+        assert_eq!(out["items"][0], json!({"id": 0}));
+
+        // summary=true 仅作用于含 note_card 的条目，其余条目原样保留。
+        let out = apply_controls(
+            json!({"items": [{"id": "a", "x": 1}]}),
+            &args(json!({"summary": true})),
+        );
+        assert_eq!(out["items"][0], json!({"id": "a", "x": 1}));
+
+        // 点路径未命中不产生 null 字段。
+        let out = apply_controls(
+            items(1),
+            &args(json!({"fields": ["id", "note_card.missing.path"]})),
+        );
+        assert_eq!(out["items"][0], json!({"id": 0}));
+    }
 }

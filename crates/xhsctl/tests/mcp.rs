@@ -440,3 +440,94 @@ fn mock_endpoints_tool_flow() {
         );
     }
 }
+
+#[test]
+fn tools_list_matches_schema_snapshot() {
+    let home = temp_home();
+    let mut client = McpClient::start(&home);
+    client.send(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "golden-test", "version": "0.1"}
+        }
+    }));
+    let _ = client.read();
+    client.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+    client.send(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
+    let list = client.read();
+    let tools = list["result"]["tools"].clone();
+    let golden: Value =
+        serde_json::from_str(include_str!("golden/mcp_tools.json")).expect("黄金快照 JSON");
+    assert_eq!(
+        tools, golden,
+        "MCP 工具 schema 与黄金快照不一致（变更工具定义后需同步更新 tests/golden/mcp_tools.json）"
+    );
+}
+
+#[test]
+fn shared_rate_limiter_and_budget_across_tool_calls() {
+    let home = temp_home();
+    common::write_mock_session(&home);
+    let server = common::MockServer::start();
+    let now_ms = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("时钟")
+            .as_millis(),
+    )
+    .unwrap_or(i64::MAX);
+    let day = now_ms / 86_400_000;
+    let budget_path = std::path::Path::new(&home).join("budget.json");
+    std::fs::write(&budget_path, json!({"day": day, "used": 799}).to_string())
+        .expect("写入预算状态");
+
+    let endpoints = server.endpoints_json();
+    let mut client = McpClient::start_with_env(&home, &[("XHSCTL_TEST_ENDPOINTS", &endpoints)]);
+    client.send(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "budget-test", "version": "0.1"}
+        }
+    }));
+    let _ = client.read();
+    client.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+
+    // 第一次调用：消耗最后一个预算并落盘 used=800。
+    client.send(&json!({
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": {"name": "xhs_get_me", "arguments": {}}
+    }));
+    let first = client.read();
+    assert_eq!(first["result"]["isError"], false, "{first}");
+    let budget: Value =
+        serde_json::from_str(&std::fs::read_to_string(&budget_path).expect("读预算"))
+            .expect("JSON");
+    assert_eq!(budget["used"], 800, "第一次调用后预算应记为 800");
+
+    // 删除预算文件：第二次调用仍然被拦截，证明限流器状态跨调用共享（不是每次重建）。
+    std::fs::remove_file(&budget_path).expect("删除预算文件");
+    client.send(&json!({
+        "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+        "params": {"name": "xhs_get_me", "arguments": {}}
+    }));
+    let second = client.read();
+    assert_eq!(second["result"]["isError"], true, "{second}");
+    let text = second["result"]["content"][0]["text"]
+        .as_str()
+        .expect("text");
+    assert!(text.contains("预算"), "应提示预算耗尽: {text}");
+    let hits = server
+        .requests()
+        .iter()
+        .filter(|line| line.contains("/api/sns/web/v2/user/me"))
+        .count();
+    assert_eq!(hits, 1, "预算耗尽后不应再发出请求");
+}

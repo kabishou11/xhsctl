@@ -75,6 +75,20 @@
 
 ---
 
+<a id="agents"></a>
+## 支持的 Agent 客户端 / Works with
+
+`xhsctl` 同时提供 **stdio MCP** 与 **Streamable HTTP MCP**，可直接接入主流 AI Agent：
+
+| Claude Code | Claude Desktop | OpenAI Codex | Cursor |
+|:---:|:---:|:---:|:---:|
+| <img src="./docs/assets/agents/claude.svg" width="44" alt="Claude Code"><br>**Claude Code**<br><sub>`mcp install` 一键写入</sub> | <img src="./docs/assets/agents/claude.svg" width="44" alt="Claude Desktop"><br>**Claude Desktop**<br><sub>`mcp install` 一键写入</sub> | <img src="./docs/assets/agents/openai.svg" width="44" alt="OpenAI Codex"><br>**OpenAI Codex**<br><sub>`mcp install` 一键写入</sub> | <img src="./docs/assets/agents/cursor.svg" width="44" alt="Cursor"><br>**Cursor**<br><sub>`mcp install` 一键写入</sub> |
+| <img src="./docs/assets/agents/zcode.png" width="44" alt="ZCode"><br>**ZCode**<br><sub>stdio MCP 接入</sub> | <img src="./docs/assets/agents/opencode.svg" width="44" alt="OpenCode"><br>**OpenCode**<br><sub>stdio MCP 接入</sub> | <img src="./docs/assets/agents/gemini.svg" width="44" alt="Gemini CLI"><br>**Gemini CLI**<br><sub>`mcp install` 一键写入</sub> | <img src="./docs/assets/agents/mcp.svg" width="44" alt="MCP"><br>**Any MCP Client**<br><sub>stdio / HTTP MCP</sub> |
+
+> 已内置一键写入配置：`claude-code` / `claude-desktop` / `codex` / `cursor` / `gemini`，运行 `xhsctl mcp install --client auto` 会自动检测本机已安装客户端；ZCode、OpenCode、OpenClaw 及其他支持 MCP 的客户端可直接连接 `xhsctl mcp`（stdio）或 `xhsctl mcp --http ...`（Streamable HTTP）。
+
+---
+
 <a id="features"></a>
 ## 核心能力 / Features
 

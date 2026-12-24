@@ -202,6 +202,20 @@ xhsctl skill install                         # 安装 SKILL.md 到 ~/.agents/ski
 
 全局参数 `--sign-format xys|xyw`：默认 `xys`（XYS_ 信封）。`xyw` 仅对 PC 数据接口白名单（`user_posted` / `user/otherinfo` / `note/like/page` / `note/collect/page`）把 `x-s` 换成 `XYW_` 签名，其余请求仍走 XYS_；真实账号上的效果待风控恢复后验证。
 
+### 多账号 / 工作区隔离（手动）
+
+`xhsctl` 按**单账号**设计，不提供多账号矩阵、自动切换、代理池、指纹轮换或自动互动。若你本人因学习/研究需要同时保留多个账号的本地数据，可用 `XHSCTL_HOME` 为每个账号指定独立工作区（各自独立的会话、风控、预算、数据库、索引与发布历史，互不串用）：
+
+```bash
+XHSCTL_HOME=~/.xhsctl-new xhsctl login       # 新账号独立登录（扫码/手机号/Cookie）
+XHSCTL_HOME=~/.xhsctl-new xhsctl status      # 只查看该工作区的会话
+XHSCTL_HOME=~/.xhsctl-new xhsctl creator login
+```
+
+- 同一工作区只放一个账号；切号前先退出或换目录，不要把 A 账号的 Cookie 复制给 B 账号。
+- 同一设备/IP 下多账号仍可能被平台关联；xhsctl **不做防关联**、代理或指纹轮换，也不承诺“账号绝对安全”。
+- 账号安全建议：只用官方 App 扫码/本人确认；单账号低频使用；不批量关注/点赞/评论/私信；不搬运重复内容；遵守平台社区规范。
+
 ### 461/471 处置三步
 
 1. 命令会以退出码 6 停止，自动写入 `~/.xhsctl/risk.json`（含 `verifyuuid` / `verifytype`）；之后所有业务命令在本地被拦截，不会继续发请求。
@@ -213,7 +227,7 @@ xhsctl skill install                         # 安装 SKILL.md 到 ~/.agents/ski
 - 基于非官方逆向接口，不保证协议长期有效；可能触发 461/471 验证或账号风险，请遵守平台规则并低频使用。
 - 真实账号已验证范围见上文与 [docs/live-test.md](docs/live-test.md)；`live listen`、PC `--sign-format xyw`、蒲公英/千帆只读、视频发布、Creator 后台统计等仍以 mock 测试为主，尚未在真实账号验证。
 - KAT 194 项依赖外部向量文件（`spikes/sign/vectors/`），默认 `ignored`；CI 执行 `cargo fmt` / `clippy` / `cargo test --workspace`，包含 mock 契约与 CLI/MCP 端到端测试。
-- 单账号工具，不做多账号矩阵；不支持浏览器 Cookie 自动提取（可用 `login --cookie` 导入）。
+- 单账号工具，不做多账号矩阵；需要保留多个账号数据时用独立 `XHSCTL_HOME` 工作区手动隔离（见上）；不支持浏览器 Cookie 自动提取（可用 `login --cookie` 导入）。
 - 本地 `~/.xhsctl/` 下的会话、`risk.json` 与 `xhsctl.db` 含敏感信息（文件权限 0600），请勿提交到仓库或分享给他人。
 
 ## 许可与用途 / License

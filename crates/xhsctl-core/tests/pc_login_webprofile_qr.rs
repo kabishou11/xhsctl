@@ -152,7 +152,7 @@ fn scripted_login(
                     "id_token=id-1".to_owned(),
                 ],
                 format!(
-                    r#"{{"success":true,"data":{{"code_status":2,"login_info":{{"session":"formal-session-1","ssk":"{ssk_b64}"}}}}}}"#
+                    r#"{{"success":true,"data":{{"code_status":2,"login_info":{{"session":"formal-session-1","secure_session":"formal-secure-1","ssk":"{ssk_b64}"}}}}}}"#
                 ),
             ));
         }
@@ -166,6 +166,30 @@ fn scripted_login(
     }
     if path.ends_with("/api/sec/v1/shield/webprofile") {
         return Some(scripted_webprofile(body));
+    }
+    if path.ends_with("/api/redcaptcha/v2/qr/init") {
+        let text = String::from_utf8_lossy(body);
+        assert_eq!(
+            text,
+            r#"{"verifyType":"124","verifyUuid":"v-uuid","verifyBiz":"461","sourceSite":"/"}"#
+        );
+        return Some((
+            "200 OK",
+            vec![],
+            r#"{"success":true,"data":{"rid":"rid-1"}}"#.to_owned(),
+        ));
+    }
+    if path.ends_with("/api/redcaptcha/v2/qr/status/query") {
+        let text = String::from_utf8_lossy(body);
+        assert_eq!(
+            text,
+            r#"{"verifyType":"124","verifyUuid":"v-uuid","verifyBiz":"461","sourceSite":"/","rid":"rid-1"}"#
+        );
+        return Some((
+            "200 OK",
+            vec![],
+            r#"{"success":true,"data":{"status":4}}"#.to_owned(),
+        ));
     }
     if path.ends_with("/api/sns/web/v1/login/qrcode/create") {
         assert!(
@@ -431,6 +455,15 @@ async fn webprofile_and_qrcode_login_flow() {
         Some("formal-session-1"),
         "正式会话替换访客会话"
     );
+    assert_eq!(
+        client
+            .profile()
+            .cookie_map
+            .get("web_session_sec")
+            .map(String::as_str),
+        Some("formal-secure-1"),
+        "保存安全会话 Cookie（数据接口需要）"
+    );
     // 正式 SSK 只写登录端 local_storage（带空格的 JSON，不进 profile.local_storage）
     let client_ssk = client
         .local_storage
@@ -593,4 +626,53 @@ fn decode_xs_common(text: &str) -> String {
         .decode(translated)
         .expect("标准 Base64");
     String::from_utf8(bytes).expect("UTF-8")
+}
+
+#[tokio::test]
+async fn risk_qr_verify_flow() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("绑定端口");
+    let address = listener.local_addr().expect("地址");
+    let api_base = format!("http://{address}");
+    let mut server_private = [0u8; 32];
+    getrandom::fill(&mut server_private).expect("熵源");
+    let server_public = ssk::public_key(&server_private);
+    let state = Arc::new(ServerState {
+        server_private,
+        polls: AtomicI64::new(0),
+    });
+    let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+    tokio::spawn(serve(listener, Arc::clone(&state), Arc::clone(&log)));
+
+    let mut client = PcLoginClient::new()
+        .expect("客户端")
+        .with_endpoints(endpoints(&api_base))
+        .with_ssk_server_public(server_public);
+    client
+        .risk_verify_prepare(
+            "a1=abc123def456; web_session=sess-1; loadts=1760000000000",
+            &FakeWebsectiga,
+        )
+        .await
+        .expect("安全引导");
+    let rid = client
+        .risk_qr_init("v-uuid", "124", "461")
+        .await
+        .expect("qr/init");
+    assert_eq!(rid, "rid-1");
+    let status = client
+        .risk_qr_poll("v-uuid", "124", "461", &rid)
+        .await
+        .expect("qr/status");
+    assert_eq!(status, 4);
+    let requests = log.lock().expect("日志锁");
+    assert!(
+        requests
+            .iter()
+            .any(|seen| seen.path.ends_with("/api/sec/v1/shield/webprofile"))
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|seen| seen.path.ends_with("/api/redcaptcha/v2/qr/init"))
+    );
 }

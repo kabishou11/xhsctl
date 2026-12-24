@@ -3,6 +3,7 @@
 //! 保存的是 [`PcAuthInput`] 的全部字段 + `user_id`，文件格式是 JSON；
 //! 目录可用 `XHSCTL_HOME` 覆盖（测试 / 多档案用）。
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use indexmap::IndexMap;
@@ -374,6 +375,110 @@ impl IndexStore {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(err) => Err(format!("删除列表索引文件失败: {err}")),
         }
+    }
+}
+
+/// 单条搜索会话缓存。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchSessionEntry {
+    /// 复用的 `search_id`。
+    pub search_id: String,
+    /// 创建时间（毫秒）。
+    pub created_at: i64,
+    /// 最近使用时间（毫秒）。
+    pub last_used_at: i64,
+}
+
+/// 搜索会话缓存（`search_sessions.json` 0600）：同关键词/排序/类型 10 分钟内复用 `search_id`。
+#[derive(Debug, Clone)]
+pub struct SearchSessionStore {
+    path: PathBuf,
+}
+
+impl SearchSessionStore {
+    /// 会话缓存有效期（毫秒）。
+    pub const TTL_MS: i64 = 600_000;
+    /// 最大缓存条数。
+    pub const MAX_ENTRIES: usize = 128;
+
+    /// 默认位置：`<app_dir>/search_sessions.json`。
+    #[must_use]
+    pub fn default_location() -> Self {
+        Self::new(app_dir().join("search_sessions.json"))
+    }
+
+    /// 指定路径（测试用）。
+    #[must_use]
+    pub fn new(path: PathBuf) -> Self {
+        Self { path }
+    }
+
+    /// 文件路径。
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn load_raw(&self) -> BTreeMap<String, SearchSessionEntry> {
+        std::fs::read_to_string(&self.path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    fn save_raw(&self, map: &BTreeMap<String, SearchSessionEntry>) -> Result<(), String> {
+        if let Some(parent) = self.path.parent() {
+            std::fs::create_dir_all(parent).map_err(|err| format!("创建目录失败: {err}"))?;
+        }
+        let text = serde_json::to_string_pretty(map)
+            .map_err(|err| format!("搜索会话序列化失败: {err}"))?;
+        std::fs::write(&self.path, text).map_err(|err| format!("写入搜索会话失败: {err}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o600));
+        }
+        Ok(())
+    }
+
+    /// 取得或新建 `search_id`，返回 `(search_id, 是否新会话)`。
+    ///
+    /// # Errors
+    /// 读写缓存文件失败。
+    pub fn acquire(
+        &self,
+        key: &str,
+        new_search_id: &str,
+        now_ms: i64,
+    ) -> Result<(String, bool), String> {
+        let mut map = self.load_raw();
+        map.retain(|_, entry| now_ms.saturating_sub(entry.last_used_at) <= Self::TTL_MS);
+        if let Some(entry) = map.get_mut(key) {
+            entry.last_used_at = now_ms;
+            let id = entry.search_id.clone();
+            self.save_raw(&map)?;
+            return Ok((id, false));
+        }
+        while map.len() >= Self::MAX_ENTRIES {
+            let Some(oldest) = map
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used_at)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            map.remove(&oldest);
+        }
+        map.insert(
+            key.to_owned(),
+            SearchSessionEntry {
+                search_id: new_search_id.to_owned(),
+                created_at: now_ms,
+                last_used_at: now_ms,
+            },
+        );
+        self.save_raw(&map)?;
+        Ok((new_search_id.to_owned(), true))
     }
 }
 
@@ -812,5 +917,32 @@ mod tests {
         }
         store.clear().expect("clear");
         assert!(store.load().expect("empty").is_none());
+    }
+
+    #[test]
+    fn search_session_store_reuses_and_prunes() {
+        let dir = std::env::temp_dir().join(format!("xhsctl-search-{}", uuid::Uuid::new_v4()));
+        let store = SearchSessionStore::new(dir.join("search_sessions.json"));
+        let (id, is_new) = store
+            .acquire("coffee\u{1f}general\u{1f}0", "sid-1", 1_000)
+            .expect("new");
+        assert_eq!(id, "sid-1");
+        assert!(is_new);
+        let (id, is_new) = store
+            .acquire("coffee\u{1f}general\u{1f}0", "sid-2", 2_000)
+            .expect("reuse");
+        assert_eq!(id, "sid-1");
+        assert!(!is_new);
+        // 过期后重新生成
+        let (id, is_new) = store
+            .acquire(
+                "coffee\u{1f}general\u{1f}0",
+                "sid-2",
+                2_000 + SearchSessionStore::TTL_MS + 1,
+            )
+            .expect("expired");
+        assert_eq!(id, "sid-2");
+        assert!(is_new);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -90,6 +90,7 @@ xhsctl download "https://www.xiaohongshu.com/explore/<note_id>?xsec_token=..." -
 xhsctl audit list --limit 20
 
 # 风控状态（461/471 后本地暂停；人工验证后恢复并限流减半）
+xhsctl risk verify --qr                     # 启动官方 redcaptcha 二维码验证（App 扫码确认后自动解除暂停并降速）
 xhsctl risk status && xhsctl risk verify && xhsctl risk clear
 
 # MCP

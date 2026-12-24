@@ -852,6 +852,7 @@ async fn dispatch_search_users(args: &JsonObject) -> Result<Value, CtlError> {
     let items = result
         .data()
         .get("users")
+        .or_else(|| result.data().get("user_info_dtos"))
         .cloned()
         .unwrap_or_else(|| json!([]));
     let has_more = result

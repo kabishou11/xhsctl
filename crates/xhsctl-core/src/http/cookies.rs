@@ -16,6 +16,7 @@ pub const HOST_ONLY_COOKIE_NAMES: &[&str] = &["acw_tc"];
 pub const PC_DOCUMENT_COOKIE_HIDDEN: &[&str] = &[
     "acw_tc",
     "web_session",
+    "web_session_sec",
     "secure_session",
     "id_token",
     "customer-sso-sid",

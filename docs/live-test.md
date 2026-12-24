@@ -76,3 +76,15 @@ M10 新增护栏（待风控恢复后再做真实账号低频验证）：
 | 只读 2 | 间隔 3 秒 `xhsctl search "咖啡" --limit 5`（1 次请求）仍返回 **HTTP 461（verifytype=124，响应体 `{"code":0,"success":true,"data":{}}`）** |
 | 处置 | 退出码 6，自动重新写入 `risk.json`（active，含新的 verifyuuid）；未重试、未绕过 |
 | 说明 | 461 是 Web 接口 antiSpider 验证，不是账号封禁；App 通知中心没有消息属正常现象，验证入口通常在网页端安全验证二维码；工具本地命令（report/overview --offline/topic/asset/export/db/audit 等）不受影响，联网命令按守卫暂停 |
+
+## 2026-12-24 · 官方 redcaptcha 二维码验证实测
+
+| 项 | 结果 |
+|---|---|
+| 背景 | 新会话下 `search` / `user_posted` 持续返回 HTTP 461（verifytype=124），App 通知中心无消息 |
+| 协议升级 | 搜索改 v1 edith 端点 + 搜索会话缓存/预热；`user_posted` 改 `image_scenes`；登录保存 `web_session_sec`；主接口不发送旧 RAP/xy 头 |
+| 风控验证 | `xhsctl risk verify --qr` 成功生成官方 redcaptcha 二维码；用官方 App 扫码并手机确认，服务端返回 status=2 → 4；自动解除暂停（`risk.json` recovered，限流减半 0.5 rps） |
+| 验证后只读 1 | `xhsctl user me` 成功 |
+| 验证后只读 2 | `xhsctl user me --notes --limit 2` 成功（新版响应：`basic_info` + 扁平 note 条目） |
+| 验证后只读 3 | `xhsctl search "咖啡" --limit 5` 成功返回 5 条结果（v1 搜索 + 预热链路） |
+| 结论 | 461 属于可恢复的 Web antiSpider 验证；官方二维码人工验证后可恢复正常低频使用，工具继续保持 0.5 rps 降速与本地暂停守卫 |

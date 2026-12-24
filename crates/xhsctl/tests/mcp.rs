@@ -389,7 +389,7 @@ fn mock_endpoints_tool_flow() {
     assert!(
         requests
             .iter()
-            .any(|request| request.contains("/api/sns/web/v2/search/notes"))
+            .any(|request| request.contains("/api/sns/web/v1/search/notes"))
     );
     assert!(
         requests

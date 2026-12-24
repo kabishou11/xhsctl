@@ -21,7 +21,7 @@ fn sign_cost_per_request() {
     let stages = PcMnsStages::reference();
     let release = PcReleaseProfile::v6_57_6();
     let context = pc_next_sign_context(
-        "/api/sns/web/v2/search/notes",
+        "/api/sns/web/v1/search/notes",
         None,
         None,
         Some(1_760_000_123_456),
@@ -39,7 +39,7 @@ fn sign_cost_per_request() {
     let body = Body::Object(r#"{"keyword":"x","page":1}"#);
     let input = SignedRequestInput {
         cookies,
-        api: "/api/sns/web/v2/search/notes",
+        api: "/api/sns/web/v1/search/notes",
         body,
         b1: Some("b1-value"),
         dsl_pair: "1760000000000;1792000000123",
@@ -73,7 +73,7 @@ fn sign_cost_per_request() {
     let started = Instant::now();
     for _ in 0..iterations {
         let context = pc_next_sign_context(
-            "/api/sns/web/v2/search/notes",
+            "/api/sns/web/v1/search/notes",
             None,
             None,
             Some(1_760_000_123_456),

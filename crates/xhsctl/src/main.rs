@@ -35,7 +35,7 @@ use xhsctl_core::publish_check::{ImageInfo, PublishCheckInput, VideoInfo, check_
 use xhsctl_core::session::now_ms;
 use xhsctl_core::store::{
     BudgetStore, CreatorSessionStore, IndexEntry, IndexStore, RiskState, RiskStore,
-    SavedCreatorSession, SavedSession, SessionStore,
+    SavedCreatorSession, SavedSession, SearchSessionStore, SessionStore,
 };
 use xhsctl_core::vm::WebsectigaVm;
 use xhsctl_core::xlsx::{Cell, Sheet, Workbook};
@@ -371,8 +371,12 @@ enum ImAction {
 enum RiskAction {
     /// 查看当前风控暂停/恢复状态
     Status,
-    /// 显示人工验证步骤（不发任何请求）
-    Verify,
+    /// 显示人工验证步骤；加 --qr 启动官方 redcaptcha 二维码验证（需 App 扫码）
+    Verify {
+        /// 启动官方二维码验证流程（需要已登录会话与待验证的 461/471 记录）
+        #[arg(long)]
+        qr: bool,
+    },
     /// 人工验证完成后解除暂停并启用限流减半
     Clear,
 }
@@ -1649,7 +1653,7 @@ async fn run(cli: Cli) -> Result<(Value, Value), CtlError> {
         Command::Creator { action } => cmd_creator(action).await,
         Command::Asset { action } => cmd_asset(&action),
         Command::Live { action } => cmd_live(action).await,
-        Command::Risk { action } => cmd_risk(&action),
+        Command::Risk { action } => cmd_risk(&action).await,
         Command::Audit { action } => cmd_audit(&action),
         Command::Im { action } => cmd_im(action).await,
     }
@@ -1865,6 +1869,7 @@ pub(crate) fn load_api() -> Result<PcApi, CtlError> {
     let mut api = PcApi::new(auth)
         .map_err(|err| api_err(&err))?
         .with_budget_store(BudgetStore::default_location())
+        .with_search_session_store(SearchSessionStore::default_location())
         .with_sign_format(selected_sign_format())
         .with_session_path(session_path);
     if let Some(endpoints) = test_endpoints_override() {
@@ -1931,11 +1936,115 @@ pub(crate) fn risk_status_data() -> Result<Value, CtlError> {
     }))
 }
 
-fn cmd_risk(action: &RiskAction) -> Result<(Value, Value), CtlError> {
+/// 官方 redcaptcha 二维码验证（人工用 App 扫码确认；成功后解除本地暂停并启用限流减半）。
+async fn cmd_risk_verify_qr() -> Result<(Value, Value), CtlError> {
+    let store = RiskStore::default_location();
+    let mut state = store.load().map_err(store_err)?.unwrap_or_default();
+    let Some(verify_uuid) = state.verify_uuid.clone().filter(|value| !value.is_empty()) else {
+        return Err(
+            CtlError::new(ErrorKind::Usage, "当前没有待验证的 461/471 记录").with_hint(
+                "先运行 xhsctl risk status 查看状态；触发风控请求后会自动记录 verifyuuid",
+            ),
+        );
+    };
+    let verify_type = state
+        .verify_type
+        .clone()
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "124".to_owned());
+    let verify_biz = state
+        .status
+        .map_or_else(|| "461".to_owned(), |status| status.to_string());
+    let Some(session) = SessionStore::default_location().load().map_err(store_err)? else {
+        return Err(
+            CtlError::new(ErrorKind::NotLoggedIn, "尚未登录：本地没有会话")
+                .with_hint("运行 xhsctl login 扫码登录后再验证"),
+        );
+    };
+    let vm = WebsectigaVm::new();
+    let mut client = PcLoginClient::new().map_err(|err| login_err(&err))?;
+    if let Some(endpoints) = test_endpoints_override() {
+        client = client.with_endpoints(endpoints);
+    }
+    log("正在重新执行安全引导以生成官方风控验证二维码...");
+    client
+        .risk_verify_prepare(&session.cookies, &vm)
+        .await
+        .map_err(|err| login_err(&err))?;
+    let deadline = Instant::now() + Duration::from_secs(180);
+    loop {
+        if Instant::now() >= deadline {
+            return Err(CtlError::new(
+                ErrorKind::Failure,
+                "风控二维码验证超时（180 秒），请重新运行 xhsctl risk verify --qr",
+            ));
+        }
+        let rid = client
+            .risk_qr_init(&verify_uuid, &verify_type, &verify_biz)
+            .await
+            .map_err(|err| login_err(&err))?;
+        let qr_url = format!(
+            "https://www.xiaohongshu.com/web-login/qrcode-transfer?rid={rid}&verifyUuid={verify_uuid}&verifyType={verify_type}"
+        );
+        log_qr(&qr_url);
+        loop {
+            if Instant::now() >= deadline {
+                return Err(CtlError::new(
+                    ErrorKind::Failure,
+                    "风控二维码验证超时（180 秒），请重新运行 xhsctl risk verify --qr",
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            let status = client
+                .risk_qr_poll(&verify_uuid, &verify_type, &verify_biz, &rid)
+                .await
+                .map_err(|err| login_err(&err))?;
+            match status {
+                2 => log("已扫码，等待手机确认..."),
+                4 => {
+                    log("风控验证通过");
+                    state.recover(now_ms());
+                    store.save(&state).map_err(store_err)?;
+                    write_audit(
+                        "risk_verify_qr",
+                        "risk",
+                        &json!({"status": verify_biz, "verify_type": verify_type}).to_string(),
+                        "success",
+                        "官方二维码验证通过，解除暂停并启用限流减半",
+                    )?;
+                    return Ok((
+                        json!({
+                            "verified": true,
+                            "cleared": true,
+                            "recovered_at": state.recovered_at,
+                            "rate_halved": state.rate_halved,
+                            "effective_requests_per_second": 0.5,
+                        }),
+                        json!({}),
+                    ));
+                }
+                3 | 6 => {
+                    log("验证已取消或失败，重新生成二维码...");
+                    break;
+                }
+                5 => {
+                    log("二维码已过期，重新生成...");
+                    break;
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+async fn cmd_risk(action: &RiskAction) -> Result<(Value, Value), CtlError> {
     let store = RiskStore::default_location();
     match action {
         RiskAction::Status => Ok((risk_status_data()?, json!({}))),
-        RiskAction::Verify => {
+        RiskAction::Verify { qr } => {
+            if *qr {
+                return cmd_risk_verify_qr().await;
+            }
             let state = store.load().map_err(store_err)?.unwrap_or_default();
             Ok((
                 json!({
@@ -1945,8 +2054,9 @@ fn cmd_risk(action: &RiskAction) -> Result<(Value, Value), CtlError> {
                     "verify_type": state.verify_type,
                     "steps": [
                         "461/471 是 Web 接口 antiSpider 风控验证（verifytype 常见 124），不是账号封禁；App 通知中心可能没有任何消息提示，这是正常现象",
-                        "用浏览器打开 https://www.xiaohongshu.com 并登录，在网页端搜索或访问触发安全验证，按页面提示用官方 App 扫码完成（不使用任何第三方绕过手段）",
-                        "验证完成后运行 xhsctl risk clear：解除本地暂停，并把后续请求限流降为默认的一半（0.5 rps）",
+                        "可直接运行 xhsctl risk verify --qr 启动官方 redcaptcha 二维码验证（需人工用 App 扫码并在手机确认；不自动重试、不绕过）",
+                        "也可用浏览器打开 https://www.xiaohongshu.com 并登录，在网页端搜索或访问触发安全验证，按页面提示用官方 App 扫码完成",
+                        "验证完成后运行 xhsctl risk clear（--qr 成功后会自动解除）：后续请求限流降为默认的一半（0.5 rps）",
                         "随后用单条低频只读命令（如 xhsctl me）确认恢复；若再次触发 461/471 会重新进入暂停，不会自动重试",
                     ],
                 }),
@@ -2443,6 +2553,7 @@ async fn cmd_search(req: SearchRequest) -> Result<(Value, Value), CtlError> {
         let items = result
             .data()
             .get("users")
+            .or_else(|| result.data().get("user_info_dtos"))
             .cloned()
             .unwrap_or_else(|| json!([]));
         let has_more = result
@@ -5168,9 +5279,14 @@ async fn collect_user(
     ensure_success(&info)?;
     let nickname = info
         .data()
-        .get("user")
-        .unwrap_or(info.data())
-        .get("nickname")
+        .get("basic_info")
+        .and_then(|basic| basic.get("nickname"))
+        .or_else(|| {
+            info.data()
+                .get("user")
+                .unwrap_or(info.data())
+                .get("nickname")
+        })
         .or_else(|| info.data().get("nickname"))
         .and_then(Value::as_str)
         .unwrap_or("user")

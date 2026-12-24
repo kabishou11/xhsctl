@@ -122,10 +122,10 @@ xhsctl im inbox --limit 20                          # 私信未读会话 + 待�
 - 只要标题/互动数时用 `summary: true`；传 `fields` 时以 `fields` 为准。
 - `xhs_get_note_comments` / `xhs_get_user_notes` / `xhs_get_user_likes` / `xhs_get_user_collects` 的 `limit` 会限制拉取页数，避免爆款笔记/大账号耗尽日预算。
 
-## 461/471 处置三步
+## 461/471 处置
 
 1. 停止调用（命令已退出码 6，自动写 `~/.xhsctl/risk.json`，后续命令本地拦截，不重试不绕过）。
-2. 提示用户在官方 App 完成安全验证（`xhsctl risk verify` 有步骤说明）。
+2. 461/471 是 Web antiSpider 验证，App 通知中心可能无消息；运行 `xhsctl risk verify --qr` 生成官方 redcaptcha 二维码，用官方 App 扫码并在手机确认（人工验证，成功自动解除暂停并限流减半）；或浏览器打开 xiaohongshu.com 完成安全验证。
 3. 验证完成后 `xhsctl risk clear`（限流减半 0.5 rps），再用 `xhsctl me` 单条低频确认恢复。
 
 ## 最佳实践

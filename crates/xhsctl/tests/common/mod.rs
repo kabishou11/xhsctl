@@ -148,7 +148,7 @@ fn scripted(path: &str, body: &str, fail_note_submit: bool) -> String {
         "/api/sns/web/v2/user/me" => {
             r#"{"success":true,"msg":"","data":{"user_id":"u1","guest":false,"nickname":"测试用户"}}"#.to_owned()
         }
-        "/api/sns/web/v2/search/notes" => r#"{"success":true,"msg":"","data":{"items":[{"id":"note-1","xsec_token":"tok-1","note_card":{"display_title":"咖啡探店指南","user":{"user_id":"u1","nickname":"测试用户"},"interact_info":{"liked_count":"1.2万","collected_count":"300","comment_count":"45","share_count":"10"}}},{"id":"note-2","xsec_token":"tok-2","note_card":{"display_title":"咖啡器具清单","user":{"user_id":"u2","nickname":"作者B"},"interact_info":{"liked_count":"200","collected_count":"50","comment_count":"5","share_count":"1"}}}],"has_more":false}}"#.to_owned(),
+        "/api/sns/web/v1/search/notes" => r#"{"success":true,"msg":"","data":{"items":[{"id":"note-1","xsec_token":"tok-1","note_card":{"display_title":"咖啡探店指南","user":{"user_id":"u1","nickname":"测试用户"},"interact_info":{"liked_count":"1.2万","collected_count":"300","comment_count":"45","share_count":"10"}}},{"id":"note-2","xsec_token":"tok-2","note_card":{"display_title":"咖啡器具清单","user":{"user_id":"u2","nickname":"作者B"},"interact_info":{"liked_count":"200","collected_count":"50","comment_count":"5","share_count":"1"}}}],"has_more":false}}"#.to_owned(),
         "/api/sns/web/v1/feed" => {
             if body.contains("note-xyz") {
                 r#"{"success":true,"msg":"","data":{"items":[{"id":"note-xyz","xsec_token":"tok-xyz","note_card":{"display_title":"发布后的笔记","desc":"刚发布","type":"normal","user":{"user_id":"u1","nickname":"测试用户"},"interact_info":{"liked_count":"88","collected_count":"12","comment_count":"3","share_count":"1"}}}]}}"#.to_owned()

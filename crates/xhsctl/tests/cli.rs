@@ -508,13 +508,17 @@ fn risk_commands_and_guard() {
     let (code, json, _) = run(&["--format", "json", "risk", "verify"], &home);
     assert_eq!(code, 0);
     let steps = json["data"]["steps"].as_array().expect("steps");
-    assert_eq!(steps.len(), 4);
+    assert_eq!(steps.len(), 5);
     assert!(
         steps
             .iter()
             .any(|step| step.as_str().unwrap_or("").contains("通知中心")),
         "{json}"
     );
+    // 没有待验证记录时 --qr 直接用法错误（不发网络请求）
+    let (code, json, _) = run(&["--format", "json", "risk", "verify", "--qr"], &home);
+    assert_eq!(code, 2);
+    assert_eq!(json["error"]["kind"], "usage");
 
     // 模拟上一次 461 + 已登录会话：后续命令被本地守卫拦截（退出码 6，不发请求）
     let home_path = std::path::Path::new(&home);
@@ -1177,7 +1181,7 @@ fn mock_collect_fast_mode_skips_detail_requests() {
     assert!(
         requests
             .iter()
-            .any(|line| line.contains("/api/sns/web/v2/search/notes"))
+            .any(|line| line.contains("/api/sns/web/v1/search/notes"))
     );
     assert!(
         !requests
@@ -2001,7 +2005,7 @@ fn mock_endpoints_end_to_end_flow() {
     assert!(
         requests
             .iter()
-            .any(|request| request.contains("/api/sns/web/v2/search/notes"))
+            .any(|request| request.contains("/api/sns/web/v1/search/notes"))
     );
     assert!(
         requests

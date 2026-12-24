@@ -26,14 +26,14 @@
 | 设备档案：`PcDeviceProfile` | `state.py` | 测试通过 | 构造 / 回写 / 命名 b1 缓存 |
 | 登录：PC 冷启动链（9 步）、webprofile、二维码、手机号 | `generate_init_cookies` 等 | 测试通过 | 端到端 mock 服务端；CLI 支持扫码/手机号/Cookie 导入（Cookie 头 / JSON 导出 / Netscape cookies.txt 自动规范化与域名过滤）+ 终端二维码 |
 | JS 引擎：`websectiga` 与 Creator `_dsf` | `websectiga_cli.js` | 测试通过 | 内嵌 QuickJS（rquickjs）；合成程序/宿主自查/超时中断测试通过 |
-| 限流 / 重试 / 错误退出码 | —（上游缺失） | 测试通过 | 令牌桶 1rps/突发3/日预算800（跨进程 `budget.json`）、429/5xx 退避 3 次、461/471 交人工、退出码 0–8 |
-| 风控暂停 / 人工验证交接（`risk status/verify/clear`） | 计划 §5.4 | 测试通过 | `RiskStore`（`risk.json` 0600）；461/471 自动记录并本地拦截（exit 6）；恢复后限流减半；PC/Creator/直播/蒲公英/千帆统一识别 |
+| 限流 / 重试 / 错误退出码 | —（上游缺失） | 测试通过 | 令牌桶 1rps/突发3/日预算800（跨进程 `budget.json`）、429/5xx 退避 3 次、461/471 交人工、退出码 0–8；搜索走新版 v1 edith 接口 + 搜索会话缓存/预热（兼容参考实现最新协议） |
+| 风控暂停 / 人工验证交接（`risk status/verify/clear`） | 计划 §5.4 | 测试通过 | `RiskStore`（`risk.json` 0600）；461/471 自动记录并本地拦截（exit 6）；`risk verify --qr` 走官方 redcaptcha 二维码人工确认（不自动重试/不绕过，成功后自动解除并限流减半）；PC/Creator/直播/蒲公英/千帆统一识别 |
 
 ## 2. 接口域
 
 | 能力组 | 上游对应 | 状态 | 说明 |
 |---|---|---|---|
-| 业务：PC 读接口（40+） | `apis/xhs_pc_apis.py` | 测试通过 | 12 步装配、RAP/xy/`c_device_id`/缓存头、翻页聚合（`aggregate_limits` 页数/条数上限 + `truncated`）、无痕图链接、`og:video` 提取；`risk_qr_verify` 不做（合规） |
+| 业务：PC 读接口（40+） | `apis/xhs_pc_apis.py` | 测试通过 | 新版协议：搜索 `/api/sns/web/v1/search/notes`（edith，默认 filters + 会话缓存/预热）、`user_posted` 用 `image_scenes`、like/collect 精简 query、首页 image_scenes、搜索用户 `/web_api/sns/v1/search/user_info`；PC 主接口不发送 `x-rap-param`/`xy-direction`； 12 步装配、RAP/xy/`c_device_id`/缓存头、翻页聚合（`aggregate_limits` 页数/条数上限 + `truncated`）、无痕图链接、`og:video` 提取；`risk_qr_verify` 不做（合规） |
 | 业务：PC 写接口（点赞/收藏/评论/关注/上报） | 同域 | 不做（上报类收口） | 按合规边界不提供 PC 写接口；`report_note_metrics`/`report_history_web`/`sync_search_history` 降级为 `pub(crate)` 写门 |
 | 业务：发现类读接口（热搜/频道/onebox/filter/board/dqa/suggest/用户点赞收藏） | `apis/xhs_pc_apis.py` | 测试通过 | CLI `discover trending/channels/onebox/filter/board/dqa/suggest` 与 `user --likes/--collects`；MCP 对应只读工具；mock 覆盖 board 等 |
 | 通知明细（@ / 赞藏 / 新关注 / 未读计数） | `apis/xhs_pc_apis.py` | 测试通过 | CLI `notify mentions/likes/connections/unread/inbox`；MCP 只读工具 |

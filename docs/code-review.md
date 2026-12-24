@@ -9,6 +9,7 @@
 |---|---|---|
 | `Keystreams::embedded()` 每次签名都 `clone()` 两份密钥流（约 2KB 堆分配 ×2） | 改为返回 `&'static Keystreams`（`LazyLock` 共享） | 每请求少 2 次分配 + 2 次拷贝 |
 | `download::download_media_to_dir` 每张图都 `WireClient::new` | 抽出 `fetch_media_with(&WireClient, url)`，一批下载复用一个客户端 | 100 张图从 100 次客户端构造降到 1 次 |
+| 新账号/新会话访问 `search`、`user_posted` 返回 461（verifytype=124），且 App 通知中心无消息；参考 CLI 已切到新版协议但 xhsctl 仍用旧接口/旧参数，登录也未保存 `web_session_sec` | 按最新线上行为更新 PC 协议：搜索改 `/api/sns/web/v1/search/notes`（edith，默认 filters，无 session_id；`SearchSessionStore` 10 分钟复用 search_id + onebox/filter 预热 + recommend）、`user_posted` 改 `image_scenes=FD_WM_WEBP`、like/collect 精简 query、搜索用户改 `/web_api/sns/v1/search/user_info`、首页 `image_scenes`、子评论精简 query；PC 主接口不再发送旧 `x-rap-param`/`xy-direction`；登录保存 `web_session_sec`；新增 `risk verify --qr` 官方 redcaptcha 二维码人工验证（成功自动解除暂停并限流减半，不自动重试/不绕过）；mock 测试覆盖 | 真实账号验证通过：验证后 `me`、`user me --notes`、`search --limit 5` 全部成功 |
 | Creator / 直播 / 蒲公英 / 千帆域缺少统一限流与 461/471 识别（M10-A 审计） | Creator 走 `RateLimiter`/`RetryPolicy`/`classify_status`/`RiskVerify`（上传 PUT 同规则）；直播 GET 可退避、POST 不重试；pgy/qf 识别 461/471 | 风控承诺与实现一致；写 POST 不会自动重试 |
 | 日预算只存在于进程内存（重启归零） | `BudgetStore`（`budget.json` 0600），启动恢复、每次扣令牌写回 | 跨 CLI/MCP 进程共享 800/日预算 |
 | 聚合翻页无上限（爆款笔记/大账号可产生数百请求） | `AggregateLimits { max_pages, max_items }`；`Collected.truncated`；`--limit` 前置 + 硬上限 500；`--comments` 默认 100 | 防止一次命令耗尽预算 |

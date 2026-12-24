@@ -95,7 +95,7 @@ async fn serve(listener: TcpListener, log: Arc<Mutex<Vec<Seen>>>) {
                         r#"{"success":true,"msg":"","data":{"user_id":"uid-1","guest":false,"nickname":"测试"}}"#.to_owned(),
                         vec![],
                     )
-            } else if path.ends_with("/api/sns/web/v2/search/notes") {
+            } else if path.ends_with("/api/sns/web/v1/search/notes") {
                 (
                         "application/json",
                         r#"{"success":true,"msg":"","data":{"items":[{"id":"n1","title":"t"}],"has_more":true}}"#.to_owned(),
@@ -196,7 +196,7 @@ async fn bootstrap_and_search_note_mock_contract() {
     verify_user_me(user_me);
     let search = requests
         .iter()
-        .find(|item| item.path.ends_with("/api/sns/web/v2/search/notes"))
+        .find(|item| item.path.ends_with("/api/sns/web/v1/search/notes"))
         .expect("search 请求");
     verify_search(search);
 }
@@ -237,10 +237,14 @@ fn verify_user_me(user_me: &Seen) {
     );
 }
 
-/// 验证 search_note 请求：头序 = PC_RAP_POST、RAP 头、body 键序与取值。
+/// 验证 search_note 请求：v1 edith 端点、无 RAP/xy、body 键序与取值。
 fn verify_search(search: &Seen) {
     assert_eq!(search.method, "POST");
-    assert!(search.path.starts_with("/so/"), "走 so 域: {}", search.path);
+    assert!(
+        search.path.ends_with("/api/sns/web/v1/search/notes"),
+        "走 edith v1 搜索端点: {}",
+        search.path
+    );
     let names: Vec<&str> = search
         .headers
         .iter()
@@ -249,10 +253,16 @@ fn verify_search(search: &Seen) {
         .collect();
     assert_eq!(
         names,
-        tables::PC_RAP_POST,
-        "search_note 线上头序 = PC_RAP_POST"
+        tables::PC_BUSINESS_POST,
+        "search_note 线上头序 = PC_BUSINESS_POST（无 RAP）"
     );
-    assert!(header(search, "x-rap-param").is_some_and(|v| !v.is_empty()));
+    assert!(
+        !search
+            .headers
+            .iter()
+            .any(|(name, _)| name == "x-rap-param" || name == "xy-direction"),
+        "不发送 RAP/xy-direction"
+    );
     assert_eq!(
         header(search, "content-type"),
         Some("application/json;charset=UTF-8")
@@ -279,9 +289,9 @@ fn verify_search(search: &Seen) {
             "sort",
             "note_type",
             "ext_flags",
+            "filters",
             "geo",
-            "image_formats",
-            "session_id"
+            "image_formats"
         ]
     );
     assert_eq!(body["keyword"], "穿搭");
@@ -294,7 +304,8 @@ fn verify_search(search: &Seen) {
         body["image_formats"],
         serde_json::json!(["jpg", "webp", "avif"])
     );
-    assert_eq!(body["session_id"].as_str().map(str::len), Some(36));
+    assert_eq!(body["filters"].as_array().expect("filters").len(), 5);
+    assert!(body.get("session_id").is_none());
     assert_ne!(body["search_id"].as_str().unwrap_or(""), "");
     // 请求体字节 = 签名输入（紧凑 JSON、非 ASCII 原样）
     assert!(
@@ -386,9 +397,14 @@ fn assert_more_methods_shapes(requests: &[Seen]) {
 
     let note = find("/api/sns/web/v1/feed");
     assert_eq!(note.method, "POST");
-    assert_eq!(header_names(note), tables::PC_XY_RAP_POST);
-    assert!(header(note, "xy-direction").is_some(), "xy-direction");
-    assert!(header(note, "x-rap-param").is_some(), "x-rap-param");
+    assert_eq!(header_names(note), tables::PC_BUSINESS_POST);
+    assert!(
+        !note
+            .headers
+            .iter()
+            .any(|(name, _)| name == "xy-direction" || name == "x-rap-param"),
+        "不发送 xy-direction/x-rap-param"
+    );
     let body: serde_json::Value = serde_json::from_slice(&note.body).expect("JSON");
     assert_eq!(body["source_note_id"], "note-1");
     assert_eq!(body["extra"]["need_body_topic"], "1");
@@ -427,18 +443,12 @@ fn assert_more_methods_shapes(requests: &[Seen]) {
         board.path
     );
 
-    let users = find("/api/sns/web/v1/search/usersearch");
+    let users = find("/web_api/sns/v1/search/user_info");
     let body: serde_json::Value = serde_json::from_slice(&users.body).expect("JSON");
-    let request = &body["search_user_request"];
-    assert_eq!(request["keyword"], "x");
-    assert_eq!(request["page"], 1);
-    assert_eq!(request["page_size"], 15);
-    assert_eq!(request["biz_type"], "web_search_user");
-    assert_ne!(request["search_id"].as_str().unwrap_or(""), "");
-    assert_eq!(
-        request["request_id"].as_str().map(|v| v.contains('-')),
-        Some(true)
-    );
+    assert_eq!(body["keyword"], "x");
+    assert_eq!(body["page"]["page"], 1);
+    assert_eq!(body["page"]["page_size"], 20);
+    assert!(body["search_id"].as_str().is_some_and(|v| !v.is_empty()));
 }
 
 #[tokio::test]

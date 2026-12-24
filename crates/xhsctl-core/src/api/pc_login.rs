@@ -724,6 +724,17 @@ impl PcLoginClient {
                 .cookie_map
                 .insert("web_session".to_owned(), session.to_owned());
         }
+        // 7.5) 安全会话 Cookie：部分数据接口要求 web_session_sec（登录响应 secure_session）
+        let secure_session = json["data"]["secure_session"]
+            .as_str()
+            .or_else(|| login_info["secure_session"].as_str())
+            .unwrap_or_default();
+        if !secure_session.is_empty() {
+            self.profile.cookie_map.shift_remove("web_session_sec");
+            self.profile
+                .cookie_map
+                .insert("web_session_sec".to_owned(), secure_session.to_owned());
+        }
         // 8) 正式 SSK：只写登录端 local_storage（上游不写 profile，签名态仍用访客 SSK）
         let encrypted_ssk = login_info["ssk"].as_str().unwrap_or_default();
         if !encrypted_ssk.is_empty()
@@ -761,6 +772,103 @@ impl PcLoginClient {
             success: json["success"].as_bool().unwrap_or(false),
             data: json.get("data").cloned().unwrap_or(serde_json::Value::Null),
         })
+    }
+
+    /// 461/471 风控二维码验证前的安全引导（重跑 honeypot/redcaptcha/scripting/activate/webprofile）。
+    ///
+    /// 使用当前会话 Cookie 副本建立新的登录端档案；不会写回已保存会话。
+    ///
+    /// # Errors
+    /// 任一引导步骤失败返回 [`PcLoginError`]。
+    pub async fn risk_verify_prepare(
+        &mut self,
+        cookie_text: &str,
+        websectiga: &dyn WebsectigaRuntime,
+    ) -> Result<(), PcLoginError> {
+        self.profile.update_cookies(cookie_text);
+        self.initialize_security(websectiga).await?;
+        self.activate().await?;
+        self.ensure_webprofile().await?;
+        self.profile.cookie_map.shift_remove("xsecappid");
+        self.profile
+            .cookie_map
+            .insert("xsecappid".to_owned(), "fe-login".to_owned());
+        Ok(())
+    }
+
+    async fn redcaptcha_post(
+        &mut self,
+        path: &str,
+        payload: &serde_json::Value,
+    ) -> Result<serde_json::Value, PcLoginError> {
+        let body = serde_json::to_string(payload)
+            .map_err(|err| PcLoginError::Transport(err.to_string()))?;
+        let response = self
+            .signed_request(
+                path,
+                Body::Object(&body),
+                "POST",
+                Some("0201"),
+                Some("security_initial"),
+                None,
+                true,
+                HeaderKind::Post,
+            )
+            .await?;
+        Self::parse_json(&response)
+    }
+
+    /// `POST /api/redcaptcha/v2/qr/init`：获取 461/471 人工扫码验证二维码的 `rid`。
+    ///
+    /// # Errors
+    /// 引导态失效（如 40001）或响应缺 `data.rid` 返回错误。
+    pub async fn risk_qr_init(
+        &mut self,
+        verify_uuid: &str,
+        verify_type: &str,
+        verify_biz: &str,
+    ) -> Result<String, PcLoginError> {
+        let payload = serde_json::json!({
+            "verifyType": verify_type,
+            "verifyUuid": verify_uuid,
+            "verifyBiz": verify_biz,
+            "sourceSite": "/",
+        });
+        let json = self
+            .redcaptcha_post("/api/redcaptcha/v2/qr/init", &payload)
+            .await?;
+        let rid = json["data"]["rid"].as_str().unwrap_or_default().to_owned();
+        if rid.is_empty() {
+            return Err(PcLoginError::BadResponse(format!(
+                "redcaptcha qr/init 未返回 rid: {}",
+                json["msg"].as_str().unwrap_or_default()
+            )));
+        }
+        Ok(rid)
+    }
+
+    /// `POST /api/redcaptcha/v2/qr/status/query`：查询验证状态（1 init / 2 scan / 3 cancel / 4 confirm / 5 expire / 6 fail）。
+    ///
+    /// # Errors
+    /// 传输或 JSON 解析失败。
+    pub async fn risk_qr_poll(
+        &mut self,
+        verify_uuid: &str,
+        verify_type: &str,
+        verify_biz: &str,
+        rid: &str,
+    ) -> Result<i64, PcLoginError> {
+        let payload = serde_json::json!({
+            "verifyType": verify_type,
+            "verifyUuid": verify_uuid,
+            "verifyBiz": verify_biz,
+            "sourceSite": "/",
+            "rid": rid,
+        });
+        let json = self
+            .redcaptcha_post("/api/redcaptcha/v2/qr/status/query", &payload)
+            .await?;
+        Ok(json["data"]["status"].as_i64().unwrap_or(0))
     }
 
     /// 步骤 6.1：发送手机验证码（GET `login/send_code`，默认策略）。
@@ -873,6 +981,13 @@ impl PcLoginClient {
         self.profile
             .cookie_map
             .insert("web_session".to_owned(), session.to_owned());
+        let secure_session = json["data"]["secure_session"].as_str().unwrap_or_default();
+        if !secure_session.is_empty() {
+            self.profile.cookie_map.shift_remove("web_session_sec");
+            self.profile
+                .cookie_map
+                .insert("web_session_sec".to_owned(), secure_session.to_owned());
+        }
         Ok(json)
     }
 

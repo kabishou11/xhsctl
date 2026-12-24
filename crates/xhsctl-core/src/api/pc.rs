@@ -8,6 +8,8 @@
 //! 的正常分支）；传输、解析、签名等异常以 `Err(ApiError)` 返回（对应上游
 //! 风格 A 的 `except` 分支，`msg` 即错误文案）。
 
+use std::collections::HashMap;
+
 use serde_json::{Map, Value, json};
 
 use crate::http::client::{REQUEST_TIMEOUT, WireClient, WireRequest, WireResponse};
@@ -25,7 +27,7 @@ use crate::session::now_ms;
 use crate::sign::ids::{generate_search_id, generate_search_request_id};
 use crate::sign::rap::{RapBody, RapInput, XRAP_SDK_VERSION, x_rap_param};
 use crate::sign::xs::WebSsk;
-use crate::store::BudgetStore;
+use crate::store::{BudgetStore, SearchSessionStore};
 
 use super::fetch_dsl;
 use super::pc_auth::{AuthError, PcAuth};
@@ -362,24 +364,18 @@ pub fn search_note_body(params: &SearchNoteParams<'_>, timestamp_ms: u64) -> Val
     map.insert("sort".to_owned(), json!(sort));
     map.insert("note_type".to_owned(), json!(body_note_type));
     map.insert("ext_flags".to_owned(), json!([]));
+    map.insert(
+        "filters".to_owned(),
+        json!([
+            {"tags": [sort], "type": "sort_type"},
+            {"tags": [note_type_label(params.note_type)], "type": "filter_note_type"},
+            {"tags": [note_time_label(params.note_time)], "type": "filter_note_time"},
+            {"tags": [note_range_label(params.note_range)], "type": "filter_note_range"},
+            {"tags": [pos_distance_label(params.pos_distance)], "type": "filter_pos_distance"},
+        ]),
+    );
     map.insert("geo".to_owned(), json!(geo_text(params.geo)));
     map.insert("image_formats".to_owned(), json!(["jpg", "webp", "avif"]));
-    map.insert(
-        "session_id".to_owned(),
-        json!(uuid::Uuid::new_v4().to_string()),
-    );
-    if params.note_time != 0 || params.note_range != 0 || params.pos_distance != 0 {
-        map.insert(
-            "filters".to_owned(),
-            json!([
-                {"tags": [sort], "type": "sort_type"},
-                {"tags": [note_type_label(params.note_type)], "type": "filter_note_type"},
-                {"tags": [note_time_label(params.note_time)], "type": "filter_note_time"},
-                {"tags": [note_range_label(params.note_range)], "type": "filter_note_range"},
-                {"tags": [pos_distance_label(params.pos_distance)], "type": "filter_pos_distance"},
-            ]),
-        );
-    }
     Value::Object(map)
 }
 
@@ -434,6 +430,9 @@ pub struct PcApi {
     pub sign_format: SignFormat,
     /// 会话持久化路径（设置后，响应轮换的 Cookie 会立即写回该文件）。
     pub session_path: Option<std::path::PathBuf>,
+    /// 搜索会话缓存（跨进程复用 `search_id`；`None` 时仅进程内缓存）。
+    pub search_session_store: Option<SearchSessionStore>,
+    search_session_cache: HashMap<String, (String, i64)>,
 }
 
 impl PcApi {
@@ -454,6 +453,8 @@ impl PcApi {
             aggregate_limits: AggregateLimits::default(),
             sign_format: SignFormat::Xys,
             session_path: None,
+            search_session_store: None,
+            search_session_cache: HashMap::new(),
         })
     }
 
@@ -498,6 +499,59 @@ impl PcApi {
     pub fn with_session_path(mut self, path: std::path::PathBuf) -> Self {
         self.session_path = Some(path);
         self
+    }
+
+    /// 启用搜索会话缓存持久化（`search_sessions.json`，10 分钟内复用 `search_id`）。
+    #[must_use]
+    pub fn with_search_session_store(mut self, store: SearchSessionStore) -> Self {
+        self.search_session_store = Some(store);
+        self
+    }
+
+    /// 取得或创建搜索会话 `search_id`，返回 `(search_id, 是否新会话)`。
+    fn acquire_search_session(
+        &mut self,
+        keyword: &str,
+        sort: &str,
+        note_type: i64,
+        timestamp_ms: u64,
+    ) -> Result<(String, bool), ApiError> {
+        let key = format!("{}\u{1f}{sort}\u{1f}{note_type}", keyword.trim());
+        let now_ms_i = i64::try_from(timestamp_ms).unwrap_or(i64::MAX);
+        let new_id = generate_search_id(timestamp_ms, random_search_part());
+        if let Some(store) = &self.search_session_store {
+            return store
+                .acquire(&key, &new_id, now_ms_i)
+                .map_err(ApiError::Api);
+        }
+        self.search_session_cache
+            .retain(|_, (_, last)| now_ms_i.saturating_sub(*last) <= SearchSessionStore::TTL_MS);
+        if let Some((id, last)) = self.search_session_cache.get_mut(&key) {
+            *last = now_ms_i;
+            return Ok((id.clone(), false));
+        }
+        while self.search_session_cache.len() >= SearchSessionStore::MAX_ENTRIES {
+            let Some(oldest) = self
+                .search_session_cache
+                .iter()
+                .min_by_key(|(_, (_, last))| *last)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            self.search_session_cache.remove(&oldest);
+        }
+        self.search_session_cache
+            .insert(key, (new_id.clone(), now_ms_i));
+        Ok((new_id, true))
+    }
+
+    /// 新搜索会话预热：onebox + filter（失败忽略，不阻断正式搜索）。
+    async fn search_prewarm(&mut self, keyword: &str, search_id: &str) {
+        let _ = self
+            .search_onebox(keyword, Some(search_id), "web_search_user", None)
+            .await;
+        let _ = self.search_filter(keyword, search_id).await;
     }
 
     /// 把当前会话（含响应轮换后的 Cookie）写回磁盘。
@@ -578,15 +632,44 @@ impl PcApi {
         params: &SearchNoteParams<'_>,
     ) -> Result<ApiResult, ApiError> {
         let timestamp_ms = u64::try_from(now_ms()).unwrap_or(0);
-        let body = search_note_body(params, timestamp_ms);
-        let so = self.endpoints.search.clone();
-        self.request(
-            "/api/sns/web/v2/search/notes",
-            RequestBody::Json(&body),
-            "POST",
-            Some(&so),
-        )
-        .await
+        let (search_id, is_new_session) =
+            if let Some(id) = params.search_id.filter(|id| !id.is_empty()) {
+                (id.to_owned(), false)
+            } else {
+                self.acquire_search_session(
+                    params.query,
+                    sort_label(params.sort_type_choice),
+                    params.note_type,
+                    timestamp_ms,
+                )?
+            };
+        if is_new_session {
+            self.search_prewarm(params.query, &search_id).await;
+        }
+        let page_params = SearchNoteParams {
+            query: params.query,
+            page: params.page,
+            sort_type_choice: params.sort_type_choice,
+            note_type: params.note_type,
+            note_time: params.note_time,
+            note_range: params.note_range,
+            pos_distance: params.pos_distance,
+            geo: params.geo,
+            search_id: Some(&search_id),
+        };
+        let body = search_note_body(&page_params, timestamp_ms);
+        let result = self
+            .request(
+                "/api/sns/web/v1/search/notes",
+                RequestBody::Json(&body),
+                "POST",
+                None,
+            )
+            .await;
+        if is_new_session && result.is_ok() {
+            let _ = self.get_search_keyword(params.query).await;
+        }
+        result
     }
 
     /// 通用入口（§2 的 1–12 步 + 重试策略）。
@@ -739,7 +822,6 @@ impl PcApi {
             .get("webSsk")
             .filter(|value| !value.is_empty())
             .and_then(|text| WebSsk::from_storage_json(text, "xhs-pc-web"));
-        let xy = needs_xy(api);
         let input = SignedRequestInput {
             cookies: &cookies,
             api,
@@ -753,7 +835,7 @@ impl PcApi {
             trace_headers: true,
             client_hints: false,
             accept_language: ACCEPT_LANGUAGE_BUSINESS,
-            with_xy_direction: xy,
+            with_xy_direction: false,
             user_id: &self.auth.user_id,
         };
         let signed = generate_request_params(&input)?;
@@ -768,11 +850,6 @@ impl PcApi {
         if needs_no_cache(api) {
             headers.push(("cache-control".to_owned(), "no-cache".to_owned()));
             headers.push(("pragma".to_owned(), "no-cache".to_owned()));
-        }
-        // 8) RAP
-        if needs_rap(api) {
-            let rap = build_x_rap_param(api, &body_text, u64::try_from(context.now).unwrap_or(0));
-            headers.push(("x-rap-param".to_owned(), rap));
         }
         // 8.5) 可选 XYW_ 签名：仅白名单数据接口替换 x-s，其余头保持不变
         if self.sign_format == SignFormat::Xyw && needs_xyw(api) {
@@ -1269,8 +1346,7 @@ impl PcApi {
             "category": params.category,
             "search_key": "",
             "need_num": params.need_num,
-            "image_formats": ["jpg", "webp", "avif"],
-            "need_filter_image": false,
+            "image_scenes": ["FD_PRV_WEBP", "FD_WM_WEBP"],
         });
         self.request(
             "/api/sns/web/v1/homefeed",
@@ -1377,12 +1453,18 @@ impl PcApi {
         &mut self,
         user_id: &str,
         cursor: &str,
-        xsec_token: &str,
-        xsec_source: &str,
+        _xsec_token: &str,
+        _xsec_source: &str,
     ) -> Result<ApiResult, ApiError> {
+        // 2026-12 线上参数：image_scenes；旧 xsec_token/xsec_source 已移除
         let api = format!(
             "/api/sns/web/v1/user_posted?{}",
-            user_notes_query(user_id, cursor, xsec_token, xsec_source)
+            query(&[
+                ("num", "30".to_owned()),
+                ("cursor", cursor.to_owned()),
+                ("user_id", user_id.to_owned()),
+                ("image_scenes", "FD_WM_WEBP".to_owned()),
+            ])
         );
         self.request(&api, RequestBody::None, "GET", None).await
     }
@@ -1405,12 +1487,16 @@ impl PcApi {
         &mut self,
         user_id: &str,
         cursor: &str,
-        xsec_token: &str,
-        xsec_source: &str,
+        _xsec_token: &str,
+        _xsec_source: &str,
     ) -> Result<ApiResult, ApiError> {
         let api = format!(
             "/api/sns/web/v1/note/like/page?{}",
-            user_notes_query(user_id, cursor, xsec_token, xsec_source)
+            query(&[
+                ("user_id", user_id.to_owned()),
+                ("cursor", cursor.to_owned()),
+                ("num", "30".to_owned()),
+            ])
         );
         self.request(&api, RequestBody::None, "GET", None).await
     }
@@ -1436,12 +1522,16 @@ impl PcApi {
         &mut self,
         user_id: &str,
         cursor: &str,
-        xsec_token: &str,
-        xsec_source: &str,
+        _xsec_token: &str,
+        _xsec_source: &str,
     ) -> Result<ApiResult, ApiError> {
         let api = format!(
             "/api/sns/web/v2/note/collect/page?{}",
-            user_notes_query(user_id, cursor, xsec_token, xsec_source)
+            query(&[
+                ("user_id", user_id.to_owned()),
+                ("cursor", cursor.to_owned()),
+                ("num", "30".to_owned()),
+            ])
         );
         self.request(&api, RequestBody::None, "GET", None).await
     }
@@ -1983,19 +2073,14 @@ impl PcApi {
         query_text: &str,
         page: i64,
     ) -> Result<ApiResult, ApiError> {
-        let now = u64::try_from(now_ms()).unwrap_or(0);
+        let now = now_ms();
         let body = json!({
-            "search_user_request": {
-                "keyword": query_text,
-                "search_id": generate_search_id(now, random_search_part()),
-                "page": page,
-                "page_size": 15,
-                "biz_type": "web_search_user",
-                "request_id": generate_search_request_id(random_search_part(), now),
-            }
+            "keyword": query_text,
+            "search_id": now.to_string(),
+            "page": {"page_size": 20, "page": page},
         });
         self.request(
-            "/api/sns/web/v1/search/usersearch",
+            "/web_api/sns/v1/search/user_info",
             RequestBody::Json(&body),
             "POST",
             None,
@@ -2039,7 +2124,11 @@ impl PcApi {
             let Some(data) = result.json.get("data") else {
                 break;
             };
-            let Some(batch) = data.get("users").and_then(Value::as_array) else {
+            let Some(batch) = data
+                .get("users")
+                .or_else(|| data.get("user_info_dtos"))
+                .and_then(Value::as_array)
+            else {
                 break;
             };
             users.extend(batch.iter().cloned());
@@ -2074,7 +2163,15 @@ impl PcApi {
         let mut truncated = require_num < requested;
         let mut pages = 0usize;
         let now = u64::try_from(now_ms()).unwrap_or(0);
-        let search_id = generate_search_id(now, random_search_part());
+        let (search_id, is_new_session) = self.acquire_search_session(
+            params.query,
+            sort_label(params.sort_type_choice),
+            params.note_type,
+            now,
+        )?;
+        if is_new_session {
+            self.search_prewarm(params.query, &search_id).await;
+        }
         let mut page = 1i64;
         let mut items: Vec<Value> = Vec::new();
         let mut msg = String::new();
@@ -2119,6 +2216,9 @@ impl PcApi {
         }
         if items.len() > require_num {
             items.truncate(require_num);
+        }
+        if is_new_session {
+            let _ = self.get_search_keyword(params.query).await;
         }
         Ok(Collected {
             success: true,
@@ -2229,18 +2329,15 @@ impl PcApi {
         note_id: &str,
         root_comment_id: &str,
         cursor: &str,
-        xsec_token: &str,
+        _xsec_token: &str,
     ) -> Result<ApiResult, ApiError> {
         let api = format!(
             "/api/sns/web/v2/comment/sub/page?{}",
             query(&[
                 ("note_id", note_id.to_owned()),
                 ("root_comment_id", root_comment_id.to_owned()),
-                ("num", "10".to_owned()),
+                ("num", "30".to_owned()),
                 ("cursor", cursor.to_owned()),
-                ("image_formats", "jpg,webp,avif".to_owned()),
-                ("top_comment_id", String::new()),
-                ("xsec_token", xsec_token.to_owned()),
             ])
         );
         self.request(&api, RequestBody::None, "GET", None).await
@@ -2487,17 +2584,6 @@ impl PcApi {
 }
 
 /// 用户笔记列表的六键查询串（§4.7/4.9/4.11 同序）。
-fn user_notes_query(user_id: &str, cursor: &str, xsec_token: &str, xsec_source: &str) -> String {
-    query(&[
-        ("num", "30".to_owned()),
-        ("cursor", cursor.to_owned()),
-        ("user_id", user_id.to_owned()),
-        ("image_formats", "jpg,webp,avif".to_owned()),
-        ("xsec_token", xsec_token.to_owned()),
-        ("xsec_source", xsec_source.to_owned()),
-    ])
-}
-
 fn value_to_string(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
@@ -2722,11 +2808,11 @@ mod tests {
                 "sort",
                 "note_type",
                 "ext_flags",
+                "filters",
                 "geo",
-                "image_formats",
-                "session_id"
+                "image_formats"
             ],
-            "无筛选时不追加 filters"
+            "v1 搜索始终带默认 filters，无 session_id"
         );
         assert_eq!(body["keyword"], "穿搭");
         assert_eq!(body["page"], 1);
@@ -2737,21 +2823,30 @@ mod tests {
         assert_eq!(body["geo"], "");
         assert_eq!(body["image_formats"], json!(["jpg", "webp", "avif"]));
         assert_ne!(body["search_id"].as_str().expect("search_id"), "");
-        let session = body["session_id"].as_str().expect("session_id");
-        assert_eq!(session.len(), 36, "UUIDv4: {session}");
-        assert!(body.get("filters").is_none());
+        assert!(body.get("session_id").is_none());
+        let default_filters = body["filters"].as_array().expect("filters");
+        assert_eq!(default_filters.len(), 5);
+        assert_eq!(
+            default_filters[0],
+            json!({"tags": ["general"], "type": "sort_type"})
+        );
+        assert_eq!(
+            default_filters[1],
+            json!({"tags": ["不限"], "type": "filter_note_type"})
+        );
     }
 
     #[test]
-    fn search_note_filters_appended_only_with_time_range_or_distance() {
+    fn search_note_filters_reflect_sort_type_and_extended_filters() {
         let mut params = SearchNoteParams::new("穿搭");
         params.sort_type_choice = 2;
         params.note_type = 1;
-        // 只改 sort/note_type 不追加 filters
         let body = search_note_body(&params, 0);
-        assert!(body.get("filters").is_none());
         assert_eq!(body["sort"], "popularity_descending");
         assert_eq!(body["note_type"], 1);
+        let filters = body["filters"].as_array().expect("filters");
+        assert_eq!(filters[0]["tags"], json!(["popularity_descending"]));
+        assert_eq!(filters[1]["tags"], json!(["视频笔记"]));
 
         params.note_time = 1;
         params.note_range = 3;

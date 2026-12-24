@@ -7,6 +7,7 @@
 //! [`WebsectigaRuntime`] 注入（rquickjs 实现随 M1 的 JS 引擎项落地）。
 
 use indexmap::IndexMap;
+use serde_json::Value;
 
 use crate::http::client::{DS_TIMEOUT, WireClient, WireRequest, WireResponse};
 use crate::http::cookies::{HostCookieStore, cookie_header};
@@ -162,6 +163,33 @@ pub struct PcLoginClient {
     /// 登录端自己的 localStorage（上游 `XHSLoginApi.local_storage`，**不**进签名状态；
     /// 二维码链路解出的正式 SSK 只写这里）。
     pub local_storage: IndexMap<String, String>,
+}
+
+fn validate_qr_completion(json: &serde_json::Value) -> Result<(), PcLoginError> {
+    let success = json.get("success").and_then(Value::as_bool) == Some(true);
+    let data = json.get("data").cloned().unwrap_or(serde_json::Value::Null);
+    let code_status = data.get("code_status").and_then(|value| {
+        value
+            .as_i64()
+            .or_else(|| value.as_str().and_then(|text| text.parse::<i64>().ok()))
+    });
+    let has_login_info = data
+        .get("login_info")
+        .and_then(serde_json::Value::as_object)
+        .is_some_and(|object| !object.is_empty());
+    // 新版响应偶发不带 code_status；只要 success=true 就交给后续正式会话校验兜底。
+    if success && (code_status == Some(2) || has_login_info || code_status.is_none()) {
+        return Ok(());
+    }
+    let base = json
+        .get("msg")
+        .and_then(serde_json::Value::as_str)
+        .filter(|message| !message.is_empty())
+        .unwrap_or("二维码最终登录状态无效");
+    let status_text = code_status.map_or_else(|| "null".to_owned(), |value| value.to_string());
+    Err(PcLoginError::Api(format!(
+        "{base}（success={success}, code_status={status_text}）"
+    )))
 }
 
 impl PcLoginClient {
@@ -694,17 +722,8 @@ impl PcLoginClient {
             "x-rednote-holderctry",
         ]);
         let json = Self::parse_json(&response)?;
-        // 6) 校验最终状态
-        if json["success"].as_bool() != Some(true)
-            || json["data"]["code_status"].as_i64() != Some(2)
-        {
-            return Err(PcLoginError::Api(
-                json["msg"]
-                    .as_str()
-                    .unwrap_or("二维码最终登录状态无效")
-                    .to_owned(),
-            ));
-        }
+        // 6) 校验最终状态（兼容新版响应：成功且带 login_info 时不再强制 code_status=2）
+        validate_qr_completion(&json)?;
         // 7) 正式会话
         let login_info = json["data"]["login_info"].clone();
         let session = login_info["session"].as_str().unwrap_or_default();
@@ -1409,6 +1428,33 @@ mod tests {
         assert_eq!(extract_getdss(code), Some("42".to_owned()));
         assert_eq!(extract_getdss("no match"), None);
         assert_eq!(extract_getdss("function getdss(){return ''}"), None);
+    }
+
+    #[test]
+    fn qr_completion_accepts_login_info_without_code_status() {
+        let ok = serde_json::json!({
+            "success": true,
+            "msg": "成功",
+            "data": {"code_status": 0, "login_info": {"session": "formal-session"}}
+        });
+        validate_qr_completion(&ok).expect("成功响应带 login_info 应放行（后续 user/me 验收）");
+        let missing = serde_json::json!({
+            "success": true,
+            "msg": "成功",
+            "data": {"code_status": 0}
+        });
+        let error =
+            validate_qr_completion(&missing).expect_err("无 login_info 且 code_status != 2 应拒绝");
+        assert!(
+            error.to_string().contains("code_status=0"),
+            "错误应带诊断信息: {error}"
+        );
+        let bad = serde_json::json!({
+            "success": false,
+            "msg": "二维码已过期",
+            "data": {"login_info": {"session": "s"}}
+        });
+        assert!(validate_qr_completion(&bad).is_err());
     }
 
     #[test]

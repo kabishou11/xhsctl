@@ -147,7 +147,7 @@ enum CreatorAction {
         /// 话题关键词
         keyword: String,
     },
-    /// 发布图文笔记（默认 dry-run 预览；加 --yes 才真正发布，单次执行）
+    /// 发布图文/视频笔记（默认 dry-run 预览；加 --yes 才真正发布，单次执行）
     Publish {
         /// 标题（使用 --from-topic 时可省略，默认取选题关键词）
         #[arg(long)]
@@ -676,6 +676,12 @@ enum CollectAction {
         /// 额外写出 notes.xlsx（Excel 汇总表）
         #[arg(long)]
         xlsx: bool,
+        /// 显式 xsec_token（覆盖 URL / 缓存中的 token）
+        #[arg(long)]
+        xsec_token: Option<String>,
+        /// 显式 xsec_source（默认 pc_search）
+        #[arg(long)]
+        xsec_source: Option<String>,
     },
     /// 采集用户主页的全部笔记
     User {
@@ -819,6 +825,12 @@ enum Command {
         /// 额外输出 Markdown 评论分析简报
         #[arg(long)]
         md: Option<String>,
+        /// 显式 xsec_token（覆盖 URL / 缓存中的 token）
+        #[arg(long)]
+        xsec_token: Option<String>,
+        /// 显式 xsec_source（默认 pc_search）
+        #[arg(long)]
+        xsec_source: Option<String>,
     },
     /// 查看某条评论的二级回复（支持短序号 / URL / note_id）
     SubComments {
@@ -829,6 +841,12 @@ enum Command {
         /// 最多返回条数（默认 100，上限 500）
         #[arg(long)]
         limit: Option<usize>,
+        /// 显式 xsec_token（覆盖 URL / 缓存中的 token）
+        #[arg(long)]
+        xsec_token: Option<String>,
+        /// 显式 xsec_source（默认 pc_search）
+        #[arg(long)]
+        xsec_source: Option<String>,
     },
     /// 通知只读：unread / mentions / likes / connections / inbox
     Notify {
@@ -845,6 +863,12 @@ enum Command {
         /// 评论最多返回条数（默认 100，上限 500）
         #[arg(long)]
         limit: Option<usize>,
+        /// 显式 xsec_token（覆盖 URL / 缓存中的 token）
+        #[arg(long)]
+        xsec_token: Option<String>,
+        /// 显式 xsec_source（默认 pc_search）
+        #[arg(long)]
+        xsec_source: Option<String>,
     },
     /// 用户信息（--notes / --likes / --collects 拉对应列表）
     User {
@@ -912,6 +936,12 @@ enum Command {
         /// 从文件批量登记/更新笔记（每行一个链接/分享文案/短序号，# 开头为注释）
         #[arg(long)]
         file: Option<String>,
+        /// 显式 xsec_token（仅配合单个笔记链接，覆盖 URL / 缓存中的 token）
+        #[arg(long)]
+        xsec_token: Option<String>,
+        /// 显式 xsec_source（仅配合单个笔记链接，默认 pc_search）
+        #[arg(long)]
+        xsec_source: Option<String>,
     },
     /// 生成追踪笔记的增长报告（速率 / 每日分桶 / 拐点 / 同账号排名）
     Report {
@@ -995,7 +1025,7 @@ enum Command {
         #[command(subcommand)]
         action: BenchmarkAction,
     },
-    /// 发现类只读接口：trending / channels / onebox / filter / board / dqa
+    /// 发现类只读接口：trending / channels / onebox / filter / board / dqa / suggest
     Discover {
         #[command(subcommand)]
         action: DiscoverAction,
@@ -1047,11 +1077,17 @@ enum Command {
     },
     /// 下载笔记的图片/视频（去水印）
     Download {
-        /// 笔记链接
+        /// 笔记链接 / note_id / 短序号
         url: String,
         /// 输出目录
         #[arg(long, default_value = "xhsctl-downloads")]
         out: String,
+        /// 显式 xsec_token（覆盖 URL / 缓存中的 token）
+        #[arg(long)]
+        xsec_token: Option<String>,
+        /// 显式 xsec_source（默认 pc_search）
+        #[arg(long)]
+        xsec_source: Option<String>,
     },
 }
 
@@ -1573,18 +1609,55 @@ async fn run(cli: Cli) -> Result<(Value, Value), CtlError> {
             })
             .await
         }
-        Command::Comments { url, limit, md } => cmd_comments(&url, limit, md.as_deref()).await,
+        Command::Comments {
+            url,
+            limit,
+            md,
+            xsec_token,
+            xsec_source,
+        } => {
+            cmd_comments(
+                &url,
+                limit,
+                md.as_deref(),
+                xsec_token.as_deref(),
+                xsec_source.as_deref(),
+            )
+            .await
+        }
         Command::SubComments {
             note,
             comment_id,
             limit,
-        } => cmd_sub_comments(&note, &comment_id, limit).await,
+            xsec_token,
+            xsec_source,
+        } => {
+            cmd_sub_comments(
+                &note,
+                &comment_id,
+                limit,
+                xsec_token.as_deref(),
+                xsec_source.as_deref(),
+            )
+            .await
+        }
         Command::Notify { action } => cmd_notify(action).await,
         Command::Note {
             url,
             comments,
             limit,
-        } => cmd_note(&url, comments, limit).await,
+            xsec_token,
+            xsec_source,
+        } => {
+            cmd_note(
+                &url,
+                comments,
+                limit,
+                xsec_token.as_deref(),
+                xsec_source.as_deref(),
+            )
+            .await
+        }
         Command::User {
             url,
             notes,
@@ -1612,7 +1685,20 @@ async fn run(cli: Cli) -> Result<(Value, Value), CtlError> {
             limit,
             stale_hours,
             file,
-        } => cmd_track(url.as_deref(), all, limit, stale_hours, file.as_deref()).await,
+            xsec_token,
+            xsec_source,
+        } => {
+            cmd_track(
+                url.as_deref(),
+                all,
+                limit,
+                stale_hours,
+                file.as_deref(),
+                xsec_token.as_deref(),
+                xsec_source.as_deref(),
+            )
+            .await
+        }
         Command::Report { days, html, xlsx } => cmd_report(days, html.as_deref(), xlsx.as_deref()),
         Command::Export {
             out,
@@ -1649,7 +1735,12 @@ async fn run(cli: Cli) -> Result<(Value, Value), CtlError> {
         Command::Pgy { action } => cmd_pgy(action).await,
         Command::Qf { action } => cmd_qf(action).await,
         Command::Collect { action } => cmd_collect(action).await,
-        Command::Download { url, out } => cmd_download(&url, &out).await,
+        Command::Download {
+            url,
+            out,
+            xsec_token,
+            xsec_source,
+        } => cmd_download(&url, &out, xsec_token.as_deref(), xsec_source.as_deref()).await,
         Command::Creator { action } => cmd_creator(action).await,
         Command::Asset { action } => cmd_asset(&action),
         Command::Live { action } => cmd_live(action).await,
@@ -2639,8 +2730,10 @@ async fn cmd_note(
     url: &str,
     comments: bool,
     limit: Option<usize>,
+    xsec_token: Option<&str>,
+    xsec_source: Option<&str>,
 ) -> Result<(Value, Value), CtlError> {
-    let (note_id, token, source) = resolve_note_ref(url, None).await?;
+    let (note_id, token, source) = resolve_note_ref(url, xsec_token, xsec_source).await?;
     let mut api = load_api()?;
     let (xsec_token, xsec_source) = ensure_note_token(&mut api, &note_id, token, source).await?;
     if comments {
@@ -2765,7 +2858,7 @@ async fn cmd_user(
 }
 
 /// 频道别名 → 频道名（常见热榜频道与参考仓库保持一致）。
-fn normalize_feed_category(category: &str) -> String {
+pub(crate) fn normalize_feed_category(category: &str) -> String {
     match category.trim() {
         "fashion" => "homefeed.fashion_v3".to_owned(),
         "food" => "homefeed.food_v3".to_owned(),
@@ -2942,6 +3035,7 @@ pub(crate) fn normalize_user_ref(input: &str) -> String {
 pub(crate) async fn resolve_note_ref(
     input: &str,
     explicit_token: Option<&str>,
+    explicit_source: Option<&str>,
 ) -> Result<(String, String, String), CtlError> {
     let input = input.trim();
     if input.is_empty() {
@@ -2973,11 +3067,14 @@ pub(crate) async fn resolve_note_ref(
         } else {
             token
         };
-        let source = if entry.xsec_source.is_empty() {
+        let mut source = if entry.xsec_source.is_empty() {
             "pc_search".to_owned()
         } else {
             entry.xsec_source.clone()
         };
+        if let Some(explicit_source) = explicit_source.filter(|value| !value.is_empty()) {
+            explicit_source.clone_into(&mut source);
+        }
         return Ok((entry.note_id.clone(), token, source));
     }
     let resolved;
@@ -3017,6 +3114,9 @@ pub(crate) async fn resolve_note_ref(
         "pc_search".clone_into(&mut source);
         String::new()
     };
+    if let Some(explicit_source) = explicit_source.filter(|value| !value.is_empty()) {
+        explicit_source.clone_into(&mut source);
+    }
     Ok((note_id, token, source))
 }
 
@@ -3032,7 +3132,7 @@ async fn track_batch(refs: &[String]) -> Result<(Value, Value), CtlError> {
     let mut ok_count = 0usize;
     let mut failed_count = 0usize;
     for raw in refs {
-        let (note_id, token, source) = match resolve_note_ref(raw, None).await {
+        let (note_id, token, source) = match resolve_note_ref(raw, None, None).await {
             Ok(value) => value,
             Err(err) => {
                 if matches!(err.kind(), ErrorKind::RiskVerify | ErrorKind::RateLimited) {
@@ -3144,13 +3244,25 @@ async fn track_batch(refs: &[String]) -> Result<(Value, Value), CtlError> {
     ))
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "单条 / 批量文件 / --all 分支与显式 token 校验集中，便于保持语义一致"
+)]
 async fn cmd_track(
     url: Option<&str>,
     all: bool,
     limit: Option<usize>,
     stale_hours: Option<i64>,
     file: Option<&str>,
+    xsec_token: Option<&str>,
+    xsec_source: Option<&str>,
 ) -> Result<(Value, Value), CtlError> {
+    if (xsec_token.is_some() || xsec_source.is_some()) && (all || file.is_some() || url.is_none()) {
+        return Err(CtlError::new(
+            ErrorKind::Usage,
+            "--xsec-token / --xsec-source 只能配合单个笔记链接使用",
+        ));
+    }
     if let Some(path) = file {
         if all || url.is_some() || stale_hours.is_some() {
             return Err(CtlError::new(
@@ -3197,7 +3309,7 @@ async fn cmd_track(
             "需要提供笔记链接，或用 --all 刷新全部已追踪笔记",
         ));
     };
-    let (note_id, token, source) = resolve_note_ref(url, None).await?;
+    let (note_id, token, source) = resolve_note_ref(url, xsec_token, xsec_source).await?;
     let mut api = load_api()?;
     let (xsec_token, xsec_source) = ensure_note_token(&mut api, &note_id, token, source).await?;
     let result = api
@@ -5163,7 +5275,19 @@ async fn cmd_collect(action: CollectAction) -> Result<(Value, Value), CtlError> 
             out,
             with_media,
             xlsx,
-        } => collect_note(&note, &out, with_media, xlsx).await,
+            xsec_token,
+            xsec_source,
+        } => {
+            collect_note(
+                &note,
+                &out,
+                with_media,
+                xlsx,
+                xsec_token.as_deref(),
+                xsec_source.as_deref(),
+            )
+            .await
+        }
         CollectAction::User {
             url,
             out,
@@ -5226,8 +5350,10 @@ async fn collect_note(
     out: &str,
     with_media: bool,
     xlsx: bool,
+    xsec_token: Option<&str>,
+    xsec_source: Option<&str>,
 ) -> Result<(Value, Value), CtlError> {
-    let (note_id, token, _source) = resolve_note_ref(note, None).await?;
+    let (note_id, token, _source) = resolve_note_ref(note, xsec_token, xsec_source).await?;
     let item = json!({"id": note_id, "xsec_token": token});
     let mut api = load_api()?;
     let root = Path::new(out);
@@ -5647,8 +5773,13 @@ async fn collect_items(
     Ok((rows, csv_path, xlsx_path))
 }
 
-async fn cmd_download(url: &str, out: &str) -> Result<(Value, Value), CtlError> {
-    let (note_id, token, source) = resolve_note_ref(url, None).await?;
+async fn cmd_download(
+    url: &str,
+    out: &str,
+    xsec_token: Option<&str>,
+    xsec_source: Option<&str>,
+) -> Result<(Value, Value), CtlError> {
+    let (note_id, token, source) = resolve_note_ref(url, xsec_token, xsec_source).await?;
     let mut api = load_api()?;
     let (xsec_token, xsec_source) = ensure_note_token(&mut api, &note_id, token, source).await?;
     let result = api
@@ -7274,8 +7405,11 @@ async fn cmd_comments(
     url: &str,
     limit: Option<usize>,
     md_out: Option<&str>,
+    explicit_token: Option<&str>,
+    explicit_source: Option<&str>,
 ) -> Result<(Value, Value), CtlError> {
-    let (note_id, xsec_token, xsec_source) = resolve_note_ref(url, None).await?;
+    let (note_id, xsec_token, xsec_source) =
+        resolve_note_ref(url, explicit_token, explicit_source).await?;
     let (mut data, meta) =
         comments_analysis_data(&note_id, &xsec_token, &xsec_source, limit).await?;
     if let Some(path) = md_out {
@@ -7293,11 +7427,13 @@ async fn cmd_sub_comments(
     note: &str,
     comment_id: &str,
     limit: Option<usize>,
+    xsec_token: Option<&str>,
+    xsec_source: Option<&str>,
 ) -> Result<(Value, Value), CtlError> {
     if comment_id.trim().is_empty() {
         return Err(CtlError::new(ErrorKind::Usage, "comment_id 不能为空"));
     }
-    let (note_id, xsec_token, _source) = resolve_note_ref(note, None).await?;
+    let (note_id, xsec_token, _source) = resolve_note_ref(note, xsec_token, xsec_source).await?;
     let max_items = limit.unwrap_or(100).clamp(1, MAX_ITEMS_LIMIT);
     let mut api = load_api()?;
     let mut cursor = String::new();

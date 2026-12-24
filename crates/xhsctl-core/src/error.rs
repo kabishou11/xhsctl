@@ -134,7 +134,7 @@ impl ErrorKind {
             Self::RiskVerify => "已暂停：运行 xhsctl risk verify 交人工扫码验证；恢复后限流减半",
             Self::ProtocolDrift => "平台协议可能已更新，运行 xhsctl doctor 检查或升级 xhsctl",
             Self::WriteBlocked => {
-                "写操作默认关闭：CLI 加 --yes，MCP 启动时加 --allow-write 并在参数里带 confirm=true"
+                "写操作默认关闭：仅在 CLI 通过 --yes 单次确认执行并写审计；MCP 不暴露写工具"
             }
         }
     }

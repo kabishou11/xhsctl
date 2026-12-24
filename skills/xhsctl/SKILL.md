@@ -93,15 +93,15 @@ xhsctl im inbox --limit 20                          # 私信未读会话 + 待�
 `0` 成功 · `1` 通用 · `2` 用法 · `3` 未登录 · `4` 限流 · `5` 不存在 ·
 `6` 风控验证（交人工）· `7` 协议漂移 · `8` 写操作被拦截
 
-## MCP 工具（41 个只读）
+## MCP 工具（45 个只读）
 
 - 基础：`xhs_status` · `xhs_doctor` · `xhs_risk_status` · `xhs_get_me` · `xhs_download_note`
-- 搜索与发现：`xhs_search_notes` · `xhs_search_users` · `xhs_search_suggest` · `xhs_search_filter` · `xhs_get_trending`
+- 搜索与发现：`xhs_search_notes` · `xhs_search_users` · `xhs_search_suggest` · `xhs_search_filter` · `xhs_get_trending` · `xhs_search_onebox` · `xhs_get_feed_channels` · `xhs_get_user_board`
 - 笔记引用输入：`note` / `comments` / `sub-comments` / `track` / `download` / `collect note` 与 MCP 笔记工具都接受整段分享文案与 `xhslink.com` 短链（自动提取 URL、跟随官方 302、解析 `xsec_token`/`xsec_source`；短链请求计入限流/日预算并受风控守卫约束）。
 - 笔记与用户：`xhs_get_note` · `xhs_get_note_comments` · `xhs_comment_analysis` · `xhs_get_user` · `xhs_get_user_notes` · `xhs_get_user_likes` · `xhs_get_user_collects` · `xhs_get_feed`
 - 调研与运营：`xhs_research` · `xhs_list_tracked` · `xhs_report` · `xhs_audit_list` · `xhs_list_topics` · `xhs_topic_calendar` · `xhs_list_benchmarks` · `xhs_list_assets` · `xhs_list_publish_history` · `xhs_analyze_user` · `xhs_publish_preview`
 - 通知与创作：`xhs_get_notifications` · `xhs_get_notifications_detail` · `xhs_get_inbox` · `xhs_get_creator_me` · `xhs_get_creator_notes` · `xhs_get_creator_topics`
-- 私域与竞品：`xhs_live_room` · `xhs_im_chats` · `xhs_im_history` · `xhs_pgy_users` · `xhs_pgy_user_detail` · `xhs_qf_users`
+- 私域与竞品：`xhs_live_categories` · `xhs_live_room` · `xhs_im_chats` · `xhs_im_history` · `xhs_pgy_users` · `xhs_pgy_user_detail` · `xhs_qf_users`
 
 写操作（点赞/收藏/评论/关注/私信发送/发布提交/蒲公英邀请）不在 MCP 暴露；`xhs_publish_preview` 是纯本地预览。
 

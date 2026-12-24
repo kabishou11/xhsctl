@@ -1211,6 +1211,77 @@ fn mock_collect_fast_mode_skips_detail_requests() {
 }
 
 #[test]
+fn mock_explicit_xsec_token_options() {
+    let home = temp_home();
+    let server = common::MockServer::start();
+    common::write_mock_session(&home);
+    let endpoints = server.endpoints_json();
+    let env = [("XHSCTL_TEST_ENDPOINTS", endpoints.as_str())];
+
+    // 显式 token 覆盖缓存，裸 note_id 不应回退抓 HTML
+    let (code, json, _) = run_env(
+        &[
+            "--format",
+            "json",
+            "note",
+            "note-1",
+            "--xsec-token",
+            "tok-explicit",
+            "--xsec-source",
+            "pc_explicit",
+        ],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["items"][0]["id"], "note-1");
+
+    let (code, json, _) = run_env(
+        &[
+            "--format",
+            "json",
+            "comments",
+            "note-1",
+            "--xsec-token",
+            "tok-explicit",
+            "--limit",
+            "5",
+        ],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["note_id"], "note-1");
+
+    let requests = server.requests();
+    assert!(
+        !requests.iter().any(|line| line.contains("/explore/note-1")),
+        "显式 xsec_token 不应触发 HTML 兜底: {requests:?}"
+    );
+
+    // 与批量模式互斥
+    let (code, json, _) = run_env(
+        &[
+            "--format",
+            "json",
+            "track",
+            "--all",
+            "--xsec-token",
+            "tok-explicit",
+        ],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 2, "{json}");
+    assert!(
+        json["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("--xsec-token")),
+        "{json}"
+    );
+}
+
+#[test]
 fn mock_share_text_and_short_link_refs() {
     let home = temp_home();
     let server = common::MockServer::start();

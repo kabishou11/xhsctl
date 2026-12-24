@@ -58,6 +58,8 @@
 
 | Creator 新版登录域/JSVMP 兼容 | 实测 `creator login` 失败：`_dsf` 返回 `Uint8Array`、`gid` 长度 79、`Endpoints.login` 误用 www CAS 路径；`qrcode_login` 还吞掉二维码生成错误 | `vm::run_dsf_program` 兼容 `Array.from`；`security_cookie_length_ok` 允许 gid 72..=96；`Endpoints.login` 默认 `https://customer.xiaohongshu.com`；二维码生成错误向上返回 | 真实账号 Creator 扫码登录、`user/info` 验收和单次图文发布通过 |
 
+| MCP 与 CLI 只读能力存在 4 个缺口（onebox / 频道 / 用户 board / 直播分类） | 对齐参考仓库与 CLI 已有能力，新增只读工具 `xhs_search_onebox`、`xhs_get_feed_channels`、`xhs_get_user_board`、`xhs_live_categories`（MCP 41→45，均带 `readOnlyHint`），并更新 CLI/README/文档计数与测试 | MCP 端到端 mock 覆盖新增 4 个工具的真实端点命中 |
+
 ## 2. 微基准（本机 macOS arm64）
 
 | 项 | debug | release |

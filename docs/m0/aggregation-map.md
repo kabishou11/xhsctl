@@ -3,7 +3,7 @@
 > 依据：[license-audit.md](license-audit.md)（2026-12-23 审计）。
 > 来源缩写：**SPX** = cv-cat/Spider_XHS（规格洁净室）；**XH** = Cloxl/xhshow（MIT，可移植）；
 > **JW** = jackwener/xiaohongshu-cli（声明 Apache-2.0，工程借鉴）。
-> “现状”列：✅ 已在 `xhsctl-core` 实现并通过 KAT；🔜 计划中。
+> “现状”列：✅ 已在 `xhsctl-core` 实现并通过测试/KAT。
 
 ## 1. 签名与协议产物
 
@@ -28,11 +28,11 @@
 | `profileData`（webprofile / gid） | 仅 SPX 规格（DES 密钥 XH 同值） | 无 | ✅ |
 | `x-rap-param`（PC 形态） | **XH `core/xrap.py`（MIT）** —— S-box、轮密钥与 SPX 同值，且自带已知对测试 | XH `tests/test_xrap.py` | ✅ |
 | `x-rap-param` 的交互轨迹 / 环境快照 | XH 的两段默认快照（196+84B，与 SPX 模板不同值，属可替换采集件） | XH | ✅（默认值内置，可注入替换） |
-| Creator `XYW_` AES-128-CBC 签名 | **XH `core/xyw_crypto.py`（MIT）**（JW 的移植版本反而有来源瑕疵） | XH | 🔜 M5 |
-| Creator `urlSing`（MD5+盐） | 仅 SPX 规格 | 无 | 🔜 M5 |
-| `q-sign-algorithm`（ROS 直传鉴权） | 仅 SPX 规格（HMAC-SHA1/SHA1，标准原语） | 无 | 🔜 M5 |
-| 服务端 DS 程序执行（`_dsf` VM） | 无静态来源（程序运行时下发） | — | 🔜 M1（rquickjs 实测） |
-| `websectiga`（JSVMP） | 无静态来源 | — | 🔜 M1（rquickjs 实测） |
+| Creator `XYW_` AES-128-CBC 签名 | **XH `core/xyw_crypto.py`（MIT）**（JW 的移植版本反而有来源瑕疵） | XH | ✅ `sign/creator.rs`（KAT + CLI `--sign-format xyw`） |
+| Creator `urlSing`（MD5+盐） | 仅 SPX 规格 | 无 | ✅ `sign/creator.rs`（上传许可签名） |
+| `q-sign-algorithm`（ROS 直传鉴权） | 仅 SPX 规格（HMAC-SHA1/SHA1，标准原语） | 无 | ✅ `sign/creator.rs`（`upload_media_*`） |
+| 服务端 DS 程序执行（`_dsf` VM） | 无静态来源（程序运行时下发） | — | ✅ `vm`（rquickjs；Creator 登录/发布实测） |
+| `websectiga`（JSVMP） | 无静态来源 | — | ✅ `vm`（rquickjs；PC 登录/风控链） |
 
 ## 2. 流程与工程形态
 
@@ -56,7 +56,7 @@
 对 XH 与 SPX 都覆盖的算法，Rust 实现必须同时通过两家的向量：
 
 1. **向量来源 A（已有）**：`spikes/sign/vectors/core_vectors.json`（165 项，SPX JS 参考实现产出）；
-2. **向量来源 B（M1 补）**：运行 XH 的公开 API（`a1`、`sign_xs`、`sign_xs_common`、
+2. **向量来源 B**：运行 XH 的公开 API（`a1`、`sign_xs`、`sign_xs_common`、
    `x_rap_param`、`sign_xyw`、`get_sharding_key` 等）在相同注入参数下产出第二组向量；
    XH 自带的 `tests/test_xrap.py` 已知对直接转录；
 3. 两组合计通过 = 双源一致；只有单源的部分在 `docs/parity.md` 标注“单源验证”。

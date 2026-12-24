@@ -107,7 +107,7 @@ fn stdio_handshake_and_tools() {
     client.send(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
     let list = client.read();
     let tools = list["result"]["tools"].as_array().expect("tools 数组");
-    assert_eq!(tools.len(), 41, "41 个只读工具");
+    assert_eq!(tools.len(), 45, "45 个只读工具");
     let names: Vec<&str> = tools
         .iter()
         .filter_map(|tool| tool["name"].as_str())
@@ -150,6 +150,10 @@ fn stdio_handshake_and_tools() {
         "xhs_pgy_users",
         "xhs_pgy_user_detail",
         "xhs_qf_users",
+        "xhs_search_onebox",
+        "xhs_get_feed_channels",
+        "xhs_get_user_board",
+        "xhs_live_categories",
         "xhs_live_room",
         "xhs_im_chats",
         "xhs_im_history",
@@ -379,6 +383,29 @@ fn mock_endpoints_tool_flow() {
     assert_eq!(payload["top_notes"][0]["note_id"], "note-1");
     assert_eq!(payload["items"].as_array().expect("items").len(), 2);
 
+    // 新增只读工具：onebox / 频道 / 用户 board / 直播分类
+    for (id, name, arguments) in [
+        (
+            20,
+            "xhs_search_onebox",
+            json!({"query": "咖啡", "biz_type": "web_search_user"}),
+        ),
+        (21, "xhs_get_feed_channels", json!({})),
+        (
+            22,
+            "xhs_get_user_board",
+            json!({"user_id": "u1", "num": 5, "page": 1}),
+        ),
+        (23, "xhs_live_categories", json!({})),
+    ] {
+        client.send(&json!({
+            "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"name": name, "arguments": arguments}
+        }));
+        let response = client.read();
+        assert_eq!(response["result"]["isError"], false, "{name}: {response}");
+    }
+
     // 请求确实打到 mock 端点
     let requests = server.requests();
     assert!(
@@ -401,4 +428,15 @@ fn mock_endpoints_tool_flow() {
             .iter()
             .any(|request| request.contains("/api/sns/web/v2/comment/page"))
     );
+    for endpoint in [
+        "/api/sns/web/v1/search/onebox",
+        "/api/sns/web/v1/homefeed/category",
+        "/api/sns/web/v1/board/user",
+        "/api/sns/red/live/web/feed/category",
+    ] {
+        assert!(
+            requests.iter().any(|request| request.contains(endpoint)),
+            "未命中 mock 端点 {endpoint}: {requests:?}"
+        );
+    }
 }

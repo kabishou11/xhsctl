@@ -1,4 +1,4 @@
-//! MCP 服务：把核心只读能力暴露为 41 个 `xhs_*` 工具（stdio / Streamable HTTP）。
+//! MCP 服务：把核心只读能力暴露为 45 个 `xhs_*` 工具（stdio / Streamable HTTP）。
 //!
 //! 每个返回列表的工具支持 `limit` / `fields` / `summary` 以控制上下文体积：
 //! `limit` 前置到抓取阶段（并在超出时给出 `truncated`），`fields` 支持点路径投影
@@ -113,6 +113,10 @@ fn skips_common_fields(name: &str) -> bool {
             | "xhs_get_creator_me"
             | "xhs_comment_analysis"
             | "xhs_get_inbox"
+            | "xhs_search_onebox"
+            | "xhs_get_feed_channels"
+            | "xhs_get_user_board"
+            | "xhs_live_categories"
     )
 }
 
@@ -153,7 +157,8 @@ fn tools() -> Vec<Tool> {
                     "note_type": {"type": "integer", "description": "0 不限 1 视频笔记 2 普通笔记"},
                     "note_time": {"type": "integer", "description": "0 不限 1 一天内 2 一周内 3 半年内"},
                     "note_range": {"type": "integer", "description": "0 不限 1 已看过 2 未看过 3 已关注"},
-                    "pos_distance": {"type": "integer", "description": "0 不限 1 同城 2 附近"}
+                    "pos_distance": {"type": "integer", "description": "0 不限 1 同城 2 附近"},
+                    "geo": {"type": "string", "description": "地理范围（JSON 对象或字符串）"}
                 }),
                 &["query"],
             ),
@@ -194,6 +199,36 @@ fn tools() -> Vec<Tool> {
                     "type": {"type": "string", "description": "默认 trend"}
                 }),
                 &[],
+            ),
+        ),
+        read_only_tool(
+            "xhs_search_onebox",
+            "搜索 onebox（用户 / 话题直达）",
+            schema(
+                json!({
+                    "query": {"type": "string"},
+                    "biz_type": {"type": "string", "description": "默认 web_search_user"},
+                    "search_id": {"type": "string"},
+                    "request_id": {"type": "string"}
+                }),
+                &["query"],
+            ),
+        ),
+        read_only_tool(
+            "xhs_get_feed_channels",
+            "首页全部频道（只读）",
+            schema(json!({}), &[]),
+        ),
+        read_only_tool(
+            "xhs_get_user_board",
+            "用户 board（user_id / num / page，只读）",
+            schema(
+                json!({
+                    "user_id": {"type": "string"},
+                    "num": {"type": "integer", "description": "每页条数，默认 15"},
+                    "page": {"type": "integer", "description": "页码，默认 1"}
+                }),
+                &["user_id"],
             ),
         ),
         read_only_tool(
@@ -301,7 +336,14 @@ fn tools() -> Vec<Tool> {
         read_only_tool(
             "xhs_download_note",
             "笔记图片/视频的去水印链接（图片改写为 ci.xiaohongshu.com 直链）",
-            schema(json!({"url": {"type": "string"}}), &["url"]),
+            schema(
+                json!({
+                    "url": {"type": "string"},
+                    "note_id": {"type": "string"},
+                    "xsec_token": {"type": "string"}
+                }),
+                &[],
+            ),
         ),
         read_only_tool(
             "xhs_research",
@@ -472,6 +514,11 @@ fn tools() -> Vec<Tool> {
                 }),
                 &[],
             ),
+        ),
+        read_only_tool(
+            "xhs_live_categories",
+            "直播分类（只读）",
+            schema(json!({}), &[]),
         ),
         read_only_tool(
             "xhs_live_room",
@@ -678,7 +725,8 @@ fn apply_controls(mut data: Value, args: &JsonObject) -> Value {
 async fn note_ref(args: &JsonObject) -> Result<(String, String), CtlError> {
     if let Some(url) = get_str(args, "url") {
         let explicit = get_str(args, "xsec_token");
-        let (note_id, token, _source) = crate::resolve_note_ref(&url, explicit.as_deref()).await?;
+        let (note_id, token, _source) =
+            crate::resolve_note_ref(&url, explicit.as_deref(), None).await?;
         return Ok((note_id, token));
     }
     let note_id = get_str(args, "note_id")
@@ -747,6 +795,9 @@ async fn dispatch(name: &str, args: &JsonObject) -> Result<Value, CtlError> {
         "xhs_risk_status" => crate::risk_status_data(),
         "xhs_search_filter" => dispatch_search_filter(args).await,
         "xhs_get_trending" => dispatch_get_trending(args).await,
+        "xhs_search_onebox" => dispatch_search_onebox(args).await,
+        "xhs_get_feed_channels" => dispatch_get_feed_channels().await,
+        "xhs_get_user_board" => dispatch_get_user_board(args).await,
         "xhs_get_user_likes" => dispatch_user_notes_list(args, true).await,
         "xhs_get_user_collects" => dispatch_user_notes_list(args, false).await,
         "xhs_get_notifications_detail" => dispatch_notifications_detail(args).await,
@@ -767,6 +818,7 @@ async fn dispatch(name: &str, args: &JsonObject) -> Result<Value, CtlError> {
         "xhs_pgy_users" => dispatch_pgy_users(args).await,
         "xhs_pgy_user_detail" => dispatch_pgy_user_detail(args).await,
         "xhs_qf_users" => dispatch_qf_users(args).await,
+        "xhs_live_categories" => dispatch_live_categories().await,
         "xhs_live_room" => dispatch_live_room(args).await,
         "xhs_im_chats" => dispatch_im_chats(args).await,
         "xhs_im_history" => dispatch_im_history(args).await,
@@ -964,6 +1016,7 @@ async fn dispatch_get_user_notes(args: &JsonObject) -> Result<Value, CtlError> {
 
 async fn dispatch_get_feed(args: &JsonObject) -> Result<Value, CtlError> {
     let category = get_str(args, "category").unwrap_or_else(|| "homefeed_recommend".to_owned());
+    let category = crate::normalize_feed_category(&category);
     let limit = get_usize(args, "limit").unwrap_or(20).clamp(1, 500);
     let mut api = load_api()?;
     api.aggregate_limits.max_items = limit;
@@ -1074,6 +1127,50 @@ async fn dispatch_get_trending(args: &JsonObject) -> Result<Value, CtlError> {
     let mut api = load_api()?;
     let result = api
         .get_trending_queries(&params)
+        .await
+        .map_err(|err| api_err(&err))?;
+    ensure_success(&result)?;
+    Ok(result.data().clone())
+}
+
+async fn dispatch_search_onebox(args: &JsonObject) -> Result<Value, CtlError> {
+    let keyword =
+        get_str(args, "query").ok_or_else(|| CtlError::new(ErrorKind::Usage, "缺少 query"))?;
+    let biz_type = get_str(args, "biz_type").unwrap_or_else(|| "web_search_user".to_owned());
+    let search_id = get_str(args, "search_id");
+    let request_id = get_str(args, "request_id");
+    let mut api = load_api()?;
+    let result = api
+        .search_onebox(
+            &keyword,
+            search_id.as_deref(),
+            &biz_type,
+            request_id.as_deref(),
+        )
+        .await
+        .map_err(|err| api_err(&err))?;
+    ensure_success(&result)?;
+    Ok(result.data().clone())
+}
+
+async fn dispatch_get_feed_channels() -> Result<Value, CtlError> {
+    let mut api = load_api()?;
+    let result = api
+        .get_homefeed_all_channel()
+        .await
+        .map_err(|err| api_err(&err))?;
+    ensure_success(&result)?;
+    Ok(result.data().clone())
+}
+
+async fn dispatch_get_user_board(args: &JsonObject) -> Result<Value, CtlError> {
+    let user_id =
+        get_str(args, "user_id").ok_or_else(|| CtlError::new(ErrorKind::Usage, "缺少 user_id"))?;
+    let num = get_i64(args, "num").unwrap_or(15).clamp(1, 100);
+    let page = get_i64(args, "page").unwrap_or(1).max(1);
+    let mut api = load_api()?;
+    let result = api
+        .get_user_board(&user_id, num, page)
         .await
         .map_err(|err| api_err(&err))?;
     ensure_success(&result)?;
@@ -1347,6 +1444,11 @@ async fn dispatch_qf_users(args: &JsonObject) -> Result<Value, CtlError> {
         json!({"items": items, "total": total, "page": page}),
         args,
     ))
+}
+
+async fn dispatch_live_categories() -> Result<Value, CtlError> {
+    let mut live = LiveApi { pc: load_api()? };
+    live.list_categories().await.map_err(|err| api_err(&err))
 }
 
 async fn dispatch_live_room(args: &JsonObject) -> Result<Value, CtlError> {

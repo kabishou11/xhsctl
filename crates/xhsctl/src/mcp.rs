@@ -698,11 +698,14 @@ fn apply_controls(mut data: Value, args: &JsonObject) -> Value {
         && let Some(items) = data.get_mut("items").and_then(Value::as_array_mut)
     {
         for item in items.iter_mut() {
-            let original = item.clone();
+            // 用 take 避免整条 JSON 深拷贝；未命中的条目不重建。
+            let original = std::mem::take(item);
             if explicit_fields.is_none() && original.get("note_card").is_none() {
+                *item = original;
                 continue;
             }
             let Some(map) = original.as_object() else {
+                *item = original;
                 continue;
             };
             let mut filtered = Map::new();
@@ -1558,6 +1561,20 @@ fn is_loopback_host(addr: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
+/// 常量时间比较（避免 token 前缀匹配的时序侧信道）。
+fn constant_time_eq(expected: &str, provided: &str) -> bool {
+    let expected = expected.as_bytes();
+    let provided = provided.as_bytes();
+    if expected.len() != provided.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (left, right) in expected.iter().zip(provided) {
+        diff |= left ^ right;
+    }
+    diff == 0
+}
+
 /// 启动 Streamable HTTP MCP 服务（默认只绑回环地址，如 `127.0.0.1:8765`）。
 ///
 /// 路由：`POST/GET/DELETE /mcp`（rmcp `StreamableHttpService`，内存会话）。
@@ -1574,14 +1591,23 @@ pub async fn serve_http(addr: &str, token: Option<&str>) -> Result<(), CtlError>
     };
 
     let token = token.map(str::trim).filter(|value| !value.is_empty());
-    if !is_loopback_host(addr) && token.is_none() {
-        return Err(CtlError::new(
-            ErrorKind::Usage,
-            format!("HTTP MCP 监听非回环地址 {addr} 时必须提供 --token"),
-        )
-        .with_hint(
-            "加 --token <随机长串>，客户端用 Authorization: Bearer <token> 访问；或改绑 127.0.0.1:8765",
-        ));
+    if !is_loopback_host(addr) {
+        if token.is_none() {
+            return Err(CtlError::new(
+                ErrorKind::Usage,
+                format!("HTTP MCP 监听非回环地址 {addr} 时必须提供 --token"),
+            )
+            .with_hint(
+                "加 --token <随机长串>，客户端用 Authorization: Bearer <token> 访问；或改绑 127.0.0.1:8765",
+            ));
+        }
+        if token.is_some_and(|value| value.len() < 16) {
+            return Err(CtlError::new(
+                ErrorKind::Usage,
+                "HTTP MCP 监听非回环地址时 --token 至少 16 个字符",
+            )
+            .with_hint("用 openssl rand -hex 24 生成随机 token"));
+        }
     }
     let service = StreamableHttpService::new(
         || Ok(XhsMcp::new()),
@@ -1600,9 +1626,8 @@ pub async fn serve_http(addr: &str, token: Option<&str>) -> Result<(), CtlError>
                         .get(axum::http::header::AUTHORIZATION)
                         .and_then(|value| value.to_str().ok())
                         .and_then(|value| {
-                            value
-                                .strip_prefix("Bearer ")
-                                .or_else(|| value.strip_prefix("bearer "))
+                            let (scheme, token) = value.split_once(' ')?;
+                            scheme.eq_ignore_ascii_case("bearer").then(|| token.trim())
                         })
                         .or_else(|| {
                             request
@@ -1610,7 +1635,7 @@ pub async fn serve_http(addr: &str, token: Option<&str>) -> Result<(), CtlError>
                                 .get("x-xhsctl-token")
                                 .and_then(|value| value.to_str().ok())
                         });
-                    if provided.is_some_and(|provided| provided == expected) {
+                    if provided.is_some_and(|provided| constant_time_eq(&expected, provided)) {
                         next.run(request).await.into_response()
                     } else {
                         (
@@ -1653,6 +1678,13 @@ fn log(message: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn constant_time_eq_checks_full_token() {
+        assert!(constant_time_eq("secret-token", "secret-token"));
+        assert!(!constant_time_eq("secret-token", "secret-tokeX"));
+        assert!(!constant_time_eq("secret-token", "secret"));
+    }
 
     #[test]
     fn apply_controls_projects_dotted_fields_and_summary() {

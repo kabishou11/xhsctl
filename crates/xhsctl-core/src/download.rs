@@ -90,7 +90,7 @@ pub async fn fetch_media_with(http: &WireClient, url: &str) -> Result<Vec<u8>, S
     let response = http
         .execute(&request)
         .await
-        .map_err(|err| err.to_string())?;
+        .map_err(|err| format!("传输失败: {err}"))?;
     if !(200..300).contains(&response.status) {
         return Err(format!("HTTP {}", response.status));
     }

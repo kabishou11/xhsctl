@@ -3730,6 +3730,27 @@ fn latest_json(point: &MetricPoint) -> Value {
     })
 }
 
+/// CSV 字段转义：加引号、双引号翻倍；对公式起始字符加 `'` 防 Excel 公式注入。
+fn csv_field(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 4);
+    out.push('"');
+    if text
+        .chars()
+        .next()
+        .is_some_and(|ch| matches!(ch, '=' | '+' | '-' | '@' | '\t' | '\r'))
+    {
+        out.push('\'');
+    }
+    for ch in text.chars() {
+        if ch == '"' {
+            out.push('"');
+        }
+        out.push(ch);
+    }
+    out.push('"');
+    out
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "导出四种格式（CSV 快照/序列、JSON、XLSX）共用一次库读取与输出信封"
@@ -3742,7 +3763,6 @@ fn cmd_export(
 ) -> Result<(Value, Value), CtlError> {
     let db = Db::open_default().map_err(db_err)?;
     let notes = db.tracked_notes().map_err(db_err)?;
-    let escape = |text: &str| format!("\"{}\"", text.replace('"', "\"\""));
     if xlsx {
         let target = if out == "xhsctl-export.csv" {
             "xhsctl-export.xlsx"
@@ -3881,10 +3901,10 @@ fn cmd_export(
                 let _ = writeln!(
                     csv,
                     "{},{},{},{},{},{},{},{},{}",
-                    escape(&note.note_id),
-                    escape(&note.title),
-                    escape(&note.user_id),
-                    escape(&note.user_name),
+                    csv_field(&note.note_id),
+                    csv_field(&note.title),
+                    csv_field(&note.user_id),
+                    csv_field(&note.user_name),
                     point.ts,
                     point.liked,
                     point.collected,
@@ -3918,10 +3938,10 @@ fn cmd_export(
         let _ = writeln!(
             csv,
             "{},{},{},{},{},{liked},{collected},{comment},{share},{ts}",
-            escape(&note.note_id),
-            escape(&note.title),
-            escape(&note.user_id),
-            escape(&note.user_name),
+            csv_field(&note.note_id),
+            csv_field(&note.title),
+            csv_field(&note.user_id),
+            csv_field(&note.user_name),
             note.updated_at
         );
     }
@@ -5714,23 +5734,22 @@ async fn collect_items(
         }));
     }
     let csv_path = root.join(csv_name);
-    let escape = |text: &str| format!("\"{}\"", text.replace('"', "\"\""));
     let mut csv =
         String::from("note_id,title,user_id,user_name,liked,collected,comment,share,link,dir\n");
     for row in &rows {
         let _ = writeln!(
             csv,
             "{},{},{},{},{},{},{},{},{},{}",
-            escape(row["note_id"].as_str().unwrap_or_default()),
-            escape(row["title"].as_str().unwrap_or_default()),
-            escape(row["user_id"].as_str().unwrap_or_default()),
-            escape(row["user_name"].as_str().unwrap_or_default()),
+            csv_field(row["note_id"].as_str().unwrap_or_default()),
+            csv_field(row["title"].as_str().unwrap_or_default()),
+            csv_field(row["user_id"].as_str().unwrap_or_default()),
+            csv_field(row["user_name"].as_str().unwrap_or_default()),
             row["liked"].as_i64().unwrap_or(0),
             row["collected"].as_i64().unwrap_or(0),
             row["comment"].as_i64().unwrap_or(0),
             row["share"].as_i64().unwrap_or(0),
-            escape(row["link"].as_str().unwrap_or_default()),
-            escape(row["dir"].as_str().unwrap_or_default()),
+            csv_field(row["link"].as_str().unwrap_or_default()),
+            csv_field(row["dir"].as_str().unwrap_or_default()),
         );
     }
     std::fs::write(&csv_path, csv)
@@ -7789,6 +7808,15 @@ async fn cmd_im(action: ImAction) -> Result<(Value, Value), CtlError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn csv_field_escapes_quotes_and_formulas() {
+        assert_eq!(csv_field("正常标题"), "\"正常标题\"");
+        assert_eq!(csv_field("a\"b"), "\"a\"\"b\"");
+        assert_eq!(csv_field("=1+1"), "\"'=1+1\"");
+        assert_eq!(csv_field("+SUM(A1)"), "\"'+SUM(A1)\"");
+        assert_eq!(csv_field("@cmd"), "\"'@cmd\"");
+    }
 
     #[test]
     fn ensure_success_maps_login_expired_to_not_logged_in() {

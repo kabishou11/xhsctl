@@ -591,6 +591,15 @@ fn mcp_http_non_loopback_requires_token() {
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("--token"), "{stderr}");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_xhsctl"))
+        .args(["mcp", "--http", "0.0.0.0:0", "--token", "short"])
+        .env("XHSCTL_HOME", &home)
+        .output()
+        .expect("运行 xhsctl");
+    assert_eq!(output.status.code(), Some(2), "短 token 也应拒绝");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("至少 16"), "{stderr}");
 }
 
 #[test]

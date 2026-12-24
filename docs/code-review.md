@@ -60,6 +60,21 @@
 
 | MCP 与 CLI 只读能力存在 4 个缺口（onebox / 频道 / 用户 board / 直播分类） | 对齐参考仓库与 CLI 已有能力，新增只读工具 `xhs_search_onebox`、`xhs_get_feed_channels`、`xhs_get_user_board`、`xhs_live_categories`（MCP 41→45，均带 `readOnlyHint`），并更新 CLI/README/文档计数与测试 | MCP 端到端 mock 覆盖新增 4 个工具的真实端点命中 |
 
+
+## 1.1 第二轮审查：性能 / 安全 / 精简（2026-12-24）
+
+| 发现 | 处理 | 效果 |
+|---|---|---|
+| `store.rs` 6 处「`fs::write` 后 chmod 0600」非原子：新文件存在短暂权限窗口，进程中断可能留下半截 JSON | 抽出 `write_private`：同目录临时文件 `create_new + 0600` 写入后 rename 覆盖；6 处重复收敛为 1 个 helper；新增权限/无残留测试 | 更安全（消除权限窗口/半截文件）+ 代码更精简 |
+| MCP HTTP token 用 `==` 比较存在时序侧信道；非回环允许弱短 token；`Bearer` 只认两种大小写 | `constant_time_eq` 常量时间比较；`Bearer` 大小写不敏感解析；非回环 token 至少 16 字符；补单测与 CLI 端到端测试 | 降低 token 侧信道与弱口令风险 |
+| `apply_controls` 字段投影对每条 JSON 整条 `clone()` 后再重建 | `std::mem::take` 原地取出后投影，未命中条目原样放回 | 大列表投影减少一遍 JSON 深拷贝 |
+| `export`/`collect` 两处重复 CSV escape；标题/作者等外部字段未防 Excel 公式注入 | 抽出 `csv_field`（引号/双引号转义 + `= + - @ tab CR` 前缀 `'`）；补单测 | 输出更安全 + 去除重复逻辑 |
+| `extract_note_summary`/`analyze_notes`/`analyze_comments` 克隆整块 `user`/`interact_info`/`sub_comments`；`extract_xhscdn_urls` 用 `Vec::contains` O(n²) 去重 | 改为借用字段读取；URL 去重改 `HashSet<&str>` 线性化 | 减少堆分配与大响应去重开销 |
+| `WireClientError::Transport` 已带「传输失败」，外层再包一次出现「传输失败: 传输失败:」 | 内层 Display 去前缀，`download` 直用点补一次前缀；加单测 | 错误文案统一、少一层噪音 |
+| SQLite 备份/恢复文件未收紧权限；无 `busy_timeout`；按时间查询缺少索引 | `Db::open`/`backup_to`/`restore_from` 统一 0600；设置 5s `busy_timeout`；新增 audit/topics/publish_history/assets 索引 | 备份不泄露 + CLI/MCP 并发少 lock 报错 + 查询更快 |
+
+验证：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`、KAT 194、b1 链对拍全部通过；release 签名微基准本次测得 ~5.7 µs/次（`next_sign_context` ~0.4 µs）。
+
 ## 2. 微基准（本机 macOS arm64）
 
 | 项 | debug | release |

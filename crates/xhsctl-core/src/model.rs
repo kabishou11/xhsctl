@@ -3,7 +3,7 @@
 //! 上游只透传 `data`，字段形状以线上为准（规格 §7 未确认清单 #1）；这里对
 //! 常见字段做容错读取（`note_card` / `interact_info` 等），缺失时返回空值。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
 
@@ -79,56 +79,59 @@ pub fn extract_note_summary(data: &Value) -> Option<NoteSummary> {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
-    let user = card.get("user").cloned().unwrap_or(Value::Null);
+    let user = card.get("user");
     let user_id = user
-        .get("user_id")
+        .and_then(|value| value.get("user_id"))
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
     let user_name = user
-        .get("nickname")
-        .or_else(|| user.get("name"))
+        .and_then(|value| value.get("nickname").or_else(|| value.get("name")))
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
-    let interact = card.get("interact_info").cloned().unwrap_or(Value::Null);
+    let interact = card.get("interact_info");
     Some(NoteSummary {
         note_id,
         title,
         user_id,
         user_name,
-        liked: count_of(interact.get("liked_count")),
-        collected: count_of(interact.get("collected_count")),
-        comment: count_of(interact.get("comment_count")),
-        share: count_of(interact.get("share_count")),
+        liked: count_of(interact.and_then(|value| value.get("liked_count"))),
+        collected: count_of(interact.and_then(|value| value.get("collected_count"))),
+        comment: count_of(interact.and_then(|value| value.get("comment_count"))),
+        share: count_of(interact.and_then(|value| value.get("share_count"))),
     })
 }
 
 /// 递归收集响应中所有 `xhscdn.com` 的 http(s) 链接（去重、保序）。
 #[must_use]
 pub fn extract_xhscdn_urls(value: &Value) -> Vec<String> {
-    fn walk(value: &Value, out: &mut Vec<String>) {
+    fn walk<'a>(value: &'a Value, out: &mut Vec<String>, seen: &mut HashSet<&'a str>) {
         match value {
             Value::String(text) => {
-                if text.starts_with("http") && text.contains("xhscdn.com") && !out.contains(text) {
+                if text.starts_with("http")
+                    && text.contains("xhscdn.com")
+                    && seen.insert(text.as_str())
+                {
                     out.push(text.clone());
                 }
             }
             Value::Array(items) => {
                 for item in items {
-                    walk(item, out);
+                    walk(item, out, seen);
                 }
             }
             Value::Object(map) => {
                 for item in map.values() {
-                    walk(item, out);
+                    walk(item, out, seen);
                 }
             }
             _ => {}
         }
     }
     let mut out = Vec::new();
-    walk(value, &mut out);
+    let mut seen = HashSet::new();
+    walk(value, &mut out, &mut seen);
     out
 }
 
@@ -258,11 +261,19 @@ pub fn analyze_notes(items: &[Value]) -> Value {
     let mut words: HashMap<String, usize> = HashMap::new();
     for item in items {
         let card = item.get("note_card").unwrap_or(item);
-        let interact = card.get("interact_info").cloned().unwrap_or(Value::Null);
-        likes.push(count_of(interact.get("liked_count")));
-        collects.push(count_of(interact.get("collected_count")));
-        comments.push(count_of(interact.get("comment_count")));
-        shares.push(count_of(interact.get("share_count")));
+        let interact = card.get("interact_info");
+        likes.push(count_of(
+            interact.and_then(|value| value.get("liked_count")),
+        ));
+        collects.push(count_of(
+            interact.and_then(|value| value.get("collected_count")),
+        ));
+        comments.push(count_of(
+            interact.and_then(|value| value.get("comment_count")),
+        ));
+        shares.push(count_of(
+            interact.and_then(|value| value.get("share_count")),
+        ));
         let title = card
             .get("display_title")
             .or_else(|| card.get("title"))
@@ -338,14 +349,13 @@ pub fn analyze_comments(items: &[Value], author_id: &str) -> Value {
         if !commenter_id.is_empty() {
             authors.insert(commenter_id.clone());
         }
-        let subs = comment
+        let subs: &[Value] = comment
             .get("sub_comments")
             .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
+            .map_or(&[], Vec::as_slice);
         sub_total += subs.len();
         let mut author_replied = false;
-        for sub in &subs {
+        for sub in subs {
             let sub_user = sub.get("user_info").unwrap_or(sub);
             let sub_id = sub_user
                 .get("user_id")

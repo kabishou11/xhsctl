@@ -195,6 +195,15 @@ pub struct Asset {
     pub last_used_at: i64,
 }
 
+#[cfg(unix)]
+fn set_private_permissions(path: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+}
+
+#[cfg(not(unix))]
+fn set_private_permissions(_path: &Path) {}
+
 /// 指标库。
 pub struct Db {
     conn: Connection,
@@ -218,11 +227,9 @@ impl Db {
             std::fs::create_dir_all(parent).map_err(|err| format!("创建目录失败: {err}"))?;
         }
         let conn = Connection::open(path).map_err(|err| format!("打开数据库失败: {err}"))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-        }
+        conn.busy_timeout(std::time::Duration::from_secs(5))
+            .map_err(|err| format!("设置数据库 busy_timeout 失败: {err}"))?;
+        set_private_permissions(path);
         Self::init(&conn)?;
         Ok(Self { conn })
     }
@@ -313,7 +320,11 @@ impl Db {
                 error TEXT NOT NULL DEFAULT '',
                 uploads TEXT NOT NULL DEFAULT '[]',
                 options TEXT NOT NULL DEFAULT '{}'
-            );",
+            );
+            CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_log(ts);
+            CREATE INDEX IF NOT EXISTS idx_topics_status_plan ON topics(status, plan_date);
+            CREATE INDEX IF NOT EXISTS idx_publish_history_created ON publish_history(created_at);
+            CREATE INDEX IF NOT EXISTS idx_assets_last_used ON assets(last_used_at);",
         )
         .map_err(|err| format!("初始化数据库失败: {err}"))?;
         // 旧库迁移：audit_log 缺少 state 列时补上。
@@ -598,6 +609,7 @@ impl Db {
         self.conn
             .execute_batch(&format!("VACUUM INTO '{escaped}'"))
             .map_err(|err| format!("备份数据库失败: {err}"))?;
+        set_private_permissions(out);
         Ok(())
     }
 
@@ -627,6 +639,7 @@ impl Db {
             let backup_path = target.with_extension(format!("db.bak-{stamp}"));
             std::fs::copy(target, &backup_path)
                 .map_err(|err| format!("自动备份当前库失败: {err}"))?;
+            set_private_permissions(&backup_path);
             Some(backup_path)
         } else {
             None
@@ -637,6 +650,7 @@ impl Db {
             std::fs::create_dir_all(parent).map_err(|err| format!("创建目录失败: {err}"))?;
         }
         std::fs::copy(backup, target).map_err(|err| format!("恢复数据库失败: {err}"))?;
+        set_private_permissions(target);
         // 清理可能残留的 WAL/SHM，避免旧日志作用到新库
         for suffix in ["-wal", "-shm"] {
             let mut sidecar = target.as_os_str().to_owned();

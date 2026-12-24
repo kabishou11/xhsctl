@@ -5,6 +5,8 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -31,6 +33,72 @@ pub fn app_dir_from(xhsctl_home: Option<&str>, home: Option<&str>) -> PathBuf {
         return PathBuf::from(dir);
     }
     PathBuf::from(home.unwrap_or(".")).join(APP_DIR)
+}
+
+/// 原子写私有文件：先写同目录临时文件（Unix 创建即 0600），再 rename 覆盖目标。
+///
+/// 避免 `fs::write` + 事后 chmod 的暴露窗口，也避免进程中断留下半截 JSON。
+fn write_private(path: &Path, text: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| format!("创建目录失败: {err}"))?;
+    }
+    write_private_bytes(path, text.as_bytes())
+}
+
+#[cfg(unix)]
+fn write_private_bytes(path: &Path, data: &[u8]) -> Result<(), String> {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let name = path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("file");
+    let mut last_error = String::new();
+    for _ in 0..8 {
+        let tmp = parent.join(format!(
+            ".{name}.tmp.{}.{}",
+            std::process::id(),
+            TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)
+        {
+            Ok(mut file) => {
+                let result = file
+                    .write_all(data)
+                    .map_err(|err| err.to_string())
+                    .and_then(|()| {
+                        drop(file);
+                        std::fs::rename(&tmp, path).map_err(|err| err.to_string())
+                    });
+                if let Err(err) = result {
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(err);
+                }
+                return Ok(());
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                last_error = err.to_string();
+            }
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+    Err(if last_error.is_empty() {
+        "无法创建临时文件".to_owned()
+    } else {
+        last_error
+    })
+}
+
+#[cfg(not(unix))]
+fn write_private_bytes(path: &Path, data: &[u8]) -> Result<(), String> {
+    std::fs::write(path, data).map_err(|err| err.to_string())
 }
 
 /// 持久化的会话（与 [`crate::api::PcAuthInput`] 一一对应，另存 `user_id`）。
@@ -145,17 +213,9 @@ impl SessionStore {
     /// # Errors
     /// IO 失败。
     pub fn save(&self, session: &SavedSession) -> Result<(), String> {
-        if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent).map_err(|err| format!("创建目录失败: {err}"))?;
-        }
         let text = serde_json::to_string_pretty(session)
             .map_err(|err| format!("会话序列化失败: {err}"))?;
-        std::fs::write(&self.path, text).map_err(|err| format!("写入会话文件失败: {err}"))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o600));
-        }
+        write_private(&self.path, &text).map_err(|err| format!("写入会话文件失败: {err}"))?;
         Ok(())
     }
 
@@ -252,18 +312,10 @@ impl CreatorSessionStore {
     /// # Errors
     /// IO 失败。
     pub fn save(&self, session: &SavedCreatorSession) -> Result<(), String> {
-        if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent).map_err(|err| format!("创建目录失败: {err}"))?;
-        }
         let text = serde_json::to_string_pretty(session)
             .map_err(|err| format!("Creator 会话序列化失败: {err}"))?;
-        std::fs::write(&self.path, text)
+        write_private(&self.path, &text)
             .map_err(|err| format!("写入 Creator 会话文件失败: {err}"))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o600));
-        }
         Ok(())
     }
 
@@ -351,17 +403,9 @@ impl IndexStore {
         if entries.is_empty() {
             return self.clear();
         }
-        if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent).map_err(|err| format!("创建目录失败: {err}"))?;
-        }
         let text = serde_json::to_string_pretty(entries)
             .map_err(|err| format!("列表索引序列化失败: {err}"))?;
-        std::fs::write(&self.path, text).map_err(|err| format!("写入列表索引失败: {err}"))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o600));
-        }
+        write_private(&self.path, &text).map_err(|err| format!("写入列表索引失败: {err}"))?;
         Ok(())
     }
 
@@ -427,17 +471,9 @@ impl SearchSessionStore {
     }
 
     fn save_raw(&self, map: &BTreeMap<String, SearchSessionEntry>) -> Result<(), String> {
-        if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent).map_err(|err| format!("创建目录失败: {err}"))?;
-        }
         let text = serde_json::to_string_pretty(map)
             .map_err(|err| format!("搜索会话序列化失败: {err}"))?;
-        std::fs::write(&self.path, text).map_err(|err| format!("写入搜索会话失败: {err}"))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o600));
-        }
+        write_private(&self.path, &text).map_err(|err| format!("写入搜索会话失败: {err}"))?;
         Ok(())
     }
 
@@ -580,17 +616,9 @@ impl RiskStore {
     /// # Errors
     /// IO 失败。
     pub fn save(&self, state: &RiskState) -> Result<(), String> {
-        if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent).map_err(|err| format!("创建目录失败: {err}"))?;
-        }
         let text = serde_json::to_string_pretty(state)
             .map_err(|err| format!("风控状态序列化失败: {err}"))?;
-        std::fs::write(&self.path, text).map_err(|err| format!("写入风控状态文件失败: {err}"))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o600));
-        }
+        write_private(&self.path, &text).map_err(|err| format!("写入风控状态文件失败: {err}"))?;
         Ok(())
     }
 
@@ -667,17 +695,9 @@ impl BudgetStore {
     /// # Errors
     /// IO 失败。
     pub fn save(&self, state: &BudgetState) -> Result<(), String> {
-        if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent).map_err(|err| format!("创建目录失败: {err}"))?;
-        }
         let text = serde_json::to_string_pretty(state)
             .map_err(|err| format!("预算状态序列化失败: {err}"))?;
-        std::fs::write(&self.path, text).map_err(|err| format!("写入预算状态文件失败: {err}"))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o600));
-        }
+        write_private(&self.path, &text).map_err(|err| format!("写入预算状态文件失败: {err}"))?;
         Ok(())
     }
 
@@ -917,6 +937,29 @@ mod tests {
         }
         store.clear().expect("clear");
         assert!(store.load().expect("empty").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_write_replaces_existing_file_with_0600() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("xhsctl-atomic-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("secret.json");
+        std::fs::write(&path, "old").expect("old");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        write_private(&path, "new").expect("write");
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), "new");
+        assert_eq!(
+            std::fs::metadata(&path).expect("meta").permissions().mode() & 0o777,
+            0o600
+        );
+        let names: Vec<String> = std::fs::read_dir(&dir)
+            .expect("dir")
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["secret.json".to_owned()], "不应残留临时文件");
     }
 
     #[test]

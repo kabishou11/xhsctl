@@ -106,8 +106,8 @@ pub enum WireClientError {
         /// 原因。
         reason: String,
     },
-    /// 发送 / 接收 / 解压失败。
-    #[error("传输失败: {0}")]
+    /// 发送 / 接收 / 解压失败（外层 Transport 错误负责加“传输失败”前缀）。
+    #[error("{0}")]
     Transport(String),
 }
 
@@ -295,6 +295,12 @@ mod tests {
             ]
         );
         assert_eq!(response.header("Content-Type"), Some("application/json"));
+    }
+
+    #[test]
+    fn transport_error_does_not_double_prefix() {
+        let error = WireClientError::Transport("connection reset".to_owned());
+        assert_eq!(error.to_string(), "connection reset");
     }
 
     #[test]

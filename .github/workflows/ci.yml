@@ -22,4 +22,15 @@ jobs:
       - name: clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: test
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
+      # 签名逐字节护栏：KAT 194 项 + b1 链路对拍（密钥流用仓库内 sign/data，可完全离线跑）
+      - name: kat
+        env:
+          XHSCTL_KAT_VECTORS: ${{ github.workspace }}/spikes/sign/vectors/core_vectors.json
+          XHSCTL_KAT_KEYSTREAMS: ${{ github.workspace }}/crates/xhsctl-core/src/sign/data
+          XHSCTL_RAP_VECTORS: ${{ github.workspace }}/spikes/sign/vectors/rap_vectors.json
+        run: cargo test -p xhsctl-core --test kat -- --ignored
+      - name: b1-chain
+        env:
+          XHSCTL_B1_CHAIN_VECTORS: ${{ github.workspace }}/spikes/sign/vectors/b1_chain.json
+        run: cargo test -p xhsctl-core --lib pc_login_chain -- --ignored

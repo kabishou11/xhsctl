@@ -36,6 +36,11 @@ jobs:
           rustup target add ${{ matrix.target }}
       - name: 构建
         run: cargo build --release --locked -p xhsctl --target ${{ matrix.target }}
+      - name: 产物冒烟
+        run: |
+          bin="target/${{ matrix.target }}/release/xhsctl"
+          "$bin" --version
+          XHSCTL_HOME="$(mktemp -d)" "$bin" doctor --format json > /dev/null
       - name: 打包
         run: |
           name="xhsctl-${{ matrix.target }}"
@@ -43,6 +48,8 @@ jobs:
           cp "target/${{ matrix.target }}/release/xhsctl" "dist/$name/xhsctl"
           tar -czf "dist/$name.tar.gz" -C dist "$name"
           (cd dist && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
+          (cd dist && shasum -a 256 -c "$name.tar.gz.sha256")
       - uses: softprops/action-gh-release@v2
         with:
-          files: dist/*.tar.gz
+          # 必须同时上传 .sha256：scripts/install.sh 依赖它做完整性校验
+          files: dist/*.tar.gz*

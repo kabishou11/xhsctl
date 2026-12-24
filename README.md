@@ -425,15 +425,19 @@ XHSCTL_HOME=~/.xhsctl-new xhsctl creator login
 ```bash
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo test --workspace --locked
 
-# 可选：KAT / b1 链路对拍（需向量文件与参考密钥流）
+# KAT 194 项签名逐字节 + b1 链路对拍（密钥流用仓库内 sign/data，可完全离线跑；CI 同样执行）
 XHSCTL_KAT_VECTORS=$PWD/spikes/sign/vectors/core_vectors.json \
+XHSCTL_KAT_KEYSTREAMS=$PWD/crates/xhsctl-core/src/sign/data \
 XHSCTL_RAP_VECTORS=$PWD/spikes/sign/vectors/rap_vectors.json \
 cargo test -p xhsctl-core --test kat -- --ignored
+
+XHSCTL_B1_CHAIN_VECTORS=$PWD/spikes/sign/vectors/b1_chain.json \
+cargo test -p xhsctl-core --lib pc_login_chain -- --ignored
 ```
 
-- 测试：单元/集成/CLI/MCP mock 端到端 / KAT / b1 链路对拍。
+- 测试：单元/集成/CLI/MCP mock 端到端 / KAT / b1 链路对拍（后两者已在 CI 中执行）。
 - 依赖：wreq、rmcp、rquickjs、rusqlite、openh264、jpeg-encoder、qrcode、clap_complete、toml_edit 等。
 
 ---

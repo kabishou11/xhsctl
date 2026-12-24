@@ -555,3 +555,115 @@ async fn response_cookies_are_persisted_when_session_path_configured() {
     );
     assert_eq!(saved.user_id, "uid-1");
 }
+
+/// 搜索会话流程的请求序列与条数等价性护栏。
+///
+/// 钉住「预热 → 正式搜索 → 尾部联想」这条链路，防止后续精简/提速时
+/// 悄悄少发或多发请求（少发预热会降低风控通过率，多发会浪费日预算）。
+#[tokio::test]
+async fn search_flow_request_sequence_is_stable() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("绑定端口");
+    let address = listener.local_addr().expect("地址");
+    let api_base = format!("http://{address}");
+    let log = Arc::new(Mutex::new(Vec::new()));
+    tokio::spawn(serve(listener, Arc::clone(&log)));
+
+    let mut auth = auth();
+    auth.set_user_id("uid-1").expect("user_id");
+    // 预置 dsl（profile + auth 同步），避免 DS 懒取混进序列断言
+    auth.profile.set_dsl("1760000000000;1792000000123");
+    auth.dsl.clone_from(&auth.profile.dsl);
+    let mut api = PcApi::new(auth)
+        .expect("构造函数")
+        .with_endpoints(endpoints(&api_base))
+        .with_rate_limit(RateLimitConfig {
+            requests_per_second: 1000.0,
+            burst: 1000,
+            daily_budget: 800,
+            jitter_fraction: 0.0,
+        });
+
+    // ① 新会话：onebox + filter 预热 → search → recommend
+    api.search_note(&SearchNoteParams::new("咖啡"))
+        .await
+        .expect("首次搜索");
+
+    let first: Vec<String> = {
+        let requests = log.lock().expect("日志锁");
+        requests
+            .iter()
+            .map(|item| format!("{} {}", item.method, item.path))
+            .collect()
+    };
+    let expected_first = vec![
+        "POST /edith/api/sns/web/v1/search/onebox".to_owned(),
+        format!(
+            "GET /edith/api/sns/web/v1/search/filter?keyword=%E5%92%96%E5%95%A1&search_id={}",
+            first_search_id(&first)
+        ),
+        "POST /edith/api/sns/web/v1/search/notes".to_owned(),
+        "GET /edith/api/sns/web/v1/search/recommend?keyword=%E5%92%96%E5%95%A1".to_owned(),
+    ];
+    assert_eq!(
+        first, expected_first,
+        "新会话的请求序列或条数漂移（预热 onebox+filter → 搜索 → 联想）"
+    );
+
+    // ② 复用会话（同关键词/排序/类型，TTL 内）：不再预热、不再尾部联想
+    log.lock().expect("日志锁").clear();
+    api.search_note(&SearchNoteParams::new("咖啡"))
+        .await
+        .expect("复用会话搜索");
+    let second: Vec<String> = {
+        let requests = log.lock().expect("日志锁");
+        requests
+            .iter()
+            .map(|item| format!("{} {}", item.method, item.path))
+            .collect()
+    };
+    assert_eq!(
+        second,
+        vec!["POST /edith/api/sns/web/v1/search/notes".to_owned()],
+        "复用会话不应再发预热与尾部联想请求"
+    );
+
+    // ③ 显式传入 search_id：同样不预热、不联想
+    log.lock().expect("日志锁").clear();
+    let explicit = SearchNoteParams {
+        search_id: Some("sid-explicit"),
+        ..SearchNoteParams::new("咖啡")
+    };
+    api.search_note(&explicit).await.expect("显式 search_id");
+    let third: Vec<String> = {
+        let requests = log.lock().expect("日志锁");
+        requests
+            .iter()
+            .map(|item| format!("{} {}", item.method, item.path))
+            .collect()
+    };
+    assert_eq!(
+        third,
+        vec!["POST /edith/api/sns/web/v1/search/notes".to_owned()],
+        "显式 search_id 不应触发预热与尾部联想"
+    );
+
+    // ④ 显式 search_id 必须原样进入请求体（预热与正式搜索共用同一 search_id）
+    let requests = log.lock().expect("日志锁");
+    let body = String::from_utf8_lossy(&requests[0].body).into_owned();
+    assert!(
+        body.contains(r#""search_id":"sid-explicit""#),
+        "显式 search_id 未进入请求体: {body}"
+    );
+}
+
+/// 从首次序列里取出预热 filter 请求带的 `search_id`（用于拼出期望路径）。
+fn first_search_id(sequence: &[String]) -> String {
+    let filter = sequence
+        .iter()
+        .find(|entry| entry.contains("/search/filter?"))
+        .expect("应有 filter 预热请求");
+    filter
+        .rsplit_once("search_id=")
+        .map(|(_, tail)| tail.to_owned())
+        .expect("filter 请求应带 search_id")
+}

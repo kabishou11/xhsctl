@@ -1389,7 +1389,7 @@ impl PcApi {
                 num: 20,
                 need_num: 10,
             };
-            let result = self.get_homefeed_recommend(&params).await?;
+            let mut result = self.get_homefeed_recommend(&params).await?;
             msg = result.msg;
             if !result.success {
                 return Ok(Collected {
@@ -1400,13 +1400,13 @@ impl PcApi {
                 });
             }
             pages += 1;
-            let Some(data) = result.json.get("data") else {
+            let Some(data) = result.json.get_mut("data") else {
                 break;
             };
-            let Some(notes) = data.get("items").and_then(Value::as_array) else {
+            let Some(notes) = take_array(data, &["items"]) else {
                 break;
             };
-            items.extend(notes.iter().cloned());
+            items.extend(notes);
             cursor_score = data
                 .get("cursor_score")
                 .cloned()
@@ -1568,7 +1568,7 @@ impl PcApi {
                 truncated = true;
                 break;
             }
-            let result = match kind {
+            let mut result = match kind {
                 UserNotesKind::Posted => {
                     self.get_user_note_info(user_id, &cursor, xsec_token, xsec_source)
                         .await?
@@ -1592,19 +1592,16 @@ impl PcApi {
                 });
             }
             pages += 1;
-            let Some(data) = result.json.get("data") else {
+            let Some(data) = result.json.get_mut("data") else {
                 break;
             };
-            let notes = data
-                .get("notes")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
             let Some(next_cursor) = data.get("cursor") else {
                 break; // 没有 cursor 键 → 直接结束且本页不追加
             };
             cursor = value_to_string(next_cursor);
-            items.extend(notes);
+            if let Some(notes) = take_array(data, &["notes"]) {
+                items.extend(notes);
+            }
             if items.len() >= limits.max_items {
                 items.truncate(limits.max_items);
                 truncated = true;
@@ -2110,7 +2107,7 @@ impl PcApi {
                 truncated = true;
                 break;
             }
-            let result = self.search_user(query_text, page).await?;
+            let mut result = self.search_user(query_text, page).await?;
             msg = result.msg;
             if !result.success {
                 return Ok(Collected {
@@ -2121,17 +2118,13 @@ impl PcApi {
                 });
             }
             pages += 1;
-            let Some(data) = result.json.get("data") else {
+            let Some(data) = result.json.get_mut("data") else {
                 break;
             };
-            let Some(batch) = data
-                .get("users")
-                .or_else(|| data.get("user_info_dtos"))
-                .and_then(Value::as_array)
-            else {
+            let Some(batch) = take_array(data, &["users", "user_info_dtos"]) else {
                 break;
             };
-            users.extend(batch.iter().cloned());
+            users.extend(batch);
             page += 1;
             if users.len() >= require_num || !data["has_more"].as_bool().unwrap_or(false) {
                 break;
@@ -2191,7 +2184,7 @@ impl PcApi {
                 geo: params.geo,
                 search_id: Some(&search_id),
             };
-            let result = self.search_note(&page_params).await?;
+            let mut result = self.search_note(&page_params).await?;
             msg = result.msg;
             if !result.success {
                 return Ok(Collected {
@@ -2202,13 +2195,13 @@ impl PcApi {
                 });
             }
             pages += 1;
-            let Some(data) = result.json.get("data") else {
+            let Some(data) = result.json.get_mut("data") else {
                 break;
             };
-            let Some(batch) = data.get("items").and_then(Value::as_array) else {
+            let Some(batch) = take_array(data, &["items"]) else {
                 break;
             };
-            items.extend(batch.iter().cloned());
+            items.extend(batch);
             page += 1;
             if items.len() >= require_num || !data["has_more"].as_bool().unwrap_or(false) {
                 break;
@@ -2273,7 +2266,7 @@ impl PcApi {
                 truncated = true;
                 break;
             }
-            let result = self
+            let mut result = self
                 .get_note_out_comment(note_id, &cursor, xsec_token)
                 .await?;
             msg = result.msg;
@@ -2286,14 +2279,10 @@ impl PcApi {
                 });
             }
             pages += 1;
-            let Some(data) = result.json.get("data") else {
+            let Some(data) = result.json.get_mut("data") else {
                 break;
             };
-            let comments = data
-                .get("comments")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
+            let comments = take_array(data, &["comments"]).unwrap_or_default();
             let has_more = data["has_more"].as_bool().unwrap_or(false);
             if comments.is_empty() && !has_more {
                 break;
@@ -2381,18 +2370,14 @@ impl PcApi {
                 break;
             }
             *pages_left -= 1;
-            let result = self
+            let mut result = self
                 .get_note_inner_comment(&note_id, &root_id, &cursor, xsec_token)
                 .await?;
             Self::require_success(&result)?;
-            let Some(data) = result.json.get("data") else {
+            let Some(data) = result.json.get_mut("data") else {
                 break;
             };
-            let sub = data
-                .get("comments")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
+            let sub = take_array(data, &["comments"]).unwrap_or_default();
             if let Some(list) = comment
                 .get_mut("sub_comments")
                 .and_then(Value::as_array_mut)
@@ -2541,7 +2526,7 @@ impl PcApi {
                 truncated = true;
                 break;
             }
-            let result = self.you_list(path, &cursor).await?;
+            let mut result = self.you_list(path, &cursor).await?;
             msg = result.msg;
             if !result.success {
                 return Ok(Collected {
@@ -2552,14 +2537,10 @@ impl PcApi {
                 });
             }
             pages += 1;
-            let Some(data) = result.json.get("data") else {
+            let Some(data) = result.json.get_mut("data") else {
                 break;
             };
-            let batch = data
-                .get("message_list")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
+            let batch = take_array(data, &["message_list"]).unwrap_or_default();
             let Some(next_cursor) = data.get("cursor") else {
                 break;
             };
@@ -2581,6 +2562,19 @@ impl PcApi {
             truncated,
         })
     }
+}
+
+/// 从响应 `data` 中取出数组字段（移动而非克隆），没有匹配键返回 `None`。
+fn take_array(value: &mut Value, keys: &[&str]) -> Option<Vec<Value>> {
+    for key in keys {
+        if let Some(slot) = value.get_mut(key) {
+            let taken = slot.take();
+            if let Value::Array(items) = taken {
+                return Some(items);
+            }
+        }
+    }
+    None
 }
 
 /// 用户笔记列表的六键查询串（§4.7/4.9/4.11 同序）。

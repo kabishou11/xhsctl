@@ -75,6 +75,17 @@
 
 验证：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`、KAT 194、b1 链对拍全部通过；release 签名微基准本次测得 ~5.7 µs/次（`next_sign_context` ~0.4 µs）。
 
+
+## 1.2 第三轮热路径优化（2026-12-24）
+
+| 发现 | 处理 | 效果 |
+|---|---|---|
+| 翻页聚合（首页推荐 / 用户笔记 / 搜索用户 / 搜索笔记 / 一级评论 / 子评论 / 通知列表）每页都把整个响应数组 `clone()` 后再追加 | 新增 `take_array`：用 `Value::take` 移动响应中的数组字段直接 extend，避免整页 JSON 深拷贝 | 大响应/多页聚合少一遍完整内存拷贝 |
+| MCP `list_tools` 每次调用都重新构造 45 个工具的 JSON schema 与描述 | 用 `OnceLock<Vec<Tool>>` 缓存 `build_tools()` 结果，调用时只 clone 轻量的 `Arc` schema 句柄 | MCP 初始化/list_tools 更快 |
+| 传输层错误 + 外层 Transport 包装产生重复前缀（已在第二轮修）；本轮继续保持零克隆投影/移动聚合路径 | 回归测试覆盖 | 无回退 |
+
+验证：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 全绿。
+
 ## 2. 微基准（本机 macOS arm64）
 
 | 项 | debug | release |

@@ -7,7 +7,7 @@
 //! 写操作（点赞/收藏/评论/关注/私信发送/发布提交/蒲公英邀请）不在 MCP 暴露；
 //! 发布只提供 `xhs_publish_preview`（纯本地 dry-run 检查，不发送任何请求）。
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use rmcp::ErrorData as McpError;
 use rmcp::ServerHandler;
@@ -120,11 +120,17 @@ fn skips_common_fields(name: &str) -> bool {
     )
 }
 
+static TOOLS_CACHE: OnceLock<Vec<Tool>> = OnceLock::new();
+
+fn tools() -> Vec<Tool> {
+    TOOLS_CACHE.get_or_init(build_tools).clone()
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "全部只读工具的 schema 表驱动，纵向排列更易读"
 )]
-fn tools() -> Vec<Tool> {
+fn build_tools() -> Vec<Tool> {
     let mut list = vec![
         read_only_tool(
             "xhs_status",

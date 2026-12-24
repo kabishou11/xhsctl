@@ -609,7 +609,9 @@ impl PcApi {
     /// 见 [`ApiError`]。
     pub async fn get_user_me(&mut self) -> Result<ApiResult, ApiError> {
         // 直接走 request_signed：user/me 不命中 xy / RAP，也避免与 bootstrap 形成
-        // 异步递归（bootstrap → get_user_me → request → bootstrap）
+        // 异步递归（bootstrap → get_user_me → request → bootstrap）。
+        // 但仍必须识别 461/471：绕过 request_response_with 不等于可以放行风控，
+        // 否则 antiSpider 响应（`{"code":0,"success":true,"data":{}}`）会被当成成功结果。
         self.auth.validate(false)?;
         let response = self
             .request_signed(
@@ -620,6 +622,9 @@ impl PcApi {
                 &[],
             )
             .await?;
+        if matches!(classify_status(response.status), StatusClass::RiskVerify) {
+            return Err(risk_verify_error(response.status, &response));
+        }
         parse_result(&response)
     }
 

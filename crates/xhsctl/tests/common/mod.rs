@@ -8,11 +8,46 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-/// 本地 mock 服务端：返回小红书接口形状的最小 JSON，并记录命中路径。
+/// 一次被 mock 记录下来的请求（含头与 body，用于等价性回归）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedRequest {
+    /// HTTP 方法。
+    pub method: String,
+    /// 完整路径（含查询串）。
+    pub path: String,
+    /// 请求头（名统一小写，按到达顺序）。
+    pub headers: Vec<(String, String)>,
+    /// 请求体（UTF-8 lossy）。
+    pub body: String,
+}
+
+impl RecordedRequest {
+    /// 取某个头的值（名大小写不敏感）。
+    #[must_use]
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+
+    /// 去掉 `host` / `content-length` / `connection` 后的头名序列（用于比对线上头序）。
+    #[must_use]
+    pub fn header_names(&self) -> Vec<&str> {
+        self.headers
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .filter(|name| !matches!(*name, "host" | "content-length" | "connection"))
+            .collect()
+    }
+}
+
+/// 本地 mock 服务端：返回小红书接口形状的最小 JSON，并记录命中路径与完整请求。
 pub struct MockServer {
     /// `http://127.0.0.1:<port>`
     pub base: String,
     hits: Arc<Mutex<Vec<String>>>,
+    details: Arc<Mutex<Vec<RecordedRequest>>>,
     stop: Arc<AtomicBool>,
     fail_note_submit: Arc<AtomicBool>,
 }
@@ -24,9 +59,11 @@ impl MockServer {
         listener.set_nonblocking(true).expect("设置非阻塞");
         let address = listener.local_addr().expect("mock 地址");
         let hits = Arc::new(Mutex::new(Vec::new()));
+        let details = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
         let fail_note_submit = Arc::new(AtomicBool::new(false));
         let hits_clone = Arc::clone(&hits);
+        let details_clone = Arc::clone(&details);
         let stop_clone = Arc::clone(&stop);
         let fail_clone = Arc::clone(&fail_note_submit);
         thread::spawn(move || {
@@ -34,8 +71,9 @@ impl MockServer {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
                         let hits = Arc::clone(&hits_clone);
+                        let details = Arc::clone(&details_clone);
                         let fail = Arc::clone(&fail_clone);
-                        thread::spawn(move || handle(&mut stream, &hits, &fail));
+                        thread::spawn(move || handle(&mut stream, &hits, &details, &fail));
                     }
                     // 非阻塞 accept 可能因并发/信号返回 WouldBlock/EINTR/ECONNABORTED 等瞬时错误，继续监听
                     Err(_) => {
@@ -47,6 +85,7 @@ impl MockServer {
         Self {
             base: format!("http://{address}"),
             hits,
+            details,
             stop,
             fail_note_submit,
         }
@@ -71,6 +110,27 @@ impl MockServer {
     pub fn requests(&self) -> Vec<String> {
         self.hits.lock().expect("hits 锁").clone()
     }
+
+    /// 已收到的完整请求（含头与 body），按到达顺序。
+    #[must_use]
+    pub fn request_details(&self) -> Vec<RecordedRequest> {
+        self.details.lock().expect("details 锁").clone()
+    }
+
+    /// 命中某个路径片段的完整请求列表。
+    #[must_use]
+    pub fn requests_matching(&self, needle: &str) -> Vec<RecordedRequest> {
+        self.request_details()
+            .into_iter()
+            .filter(|request| request.path.contains(needle))
+            .collect()
+    }
+
+    /// 清空已记录的请求（路径 + 详情）。
+    pub fn clear_requests(&self) {
+        self.hits.lock().expect("hits 锁").clear();
+        self.details.lock().expect("details 锁").clear();
+    }
 }
 
 impl Drop for MockServer {
@@ -79,7 +139,12 @@ impl Drop for MockServer {
     }
 }
 
-fn handle(stream: &mut TcpStream, hits: &Mutex<Vec<String>>, fail_note_submit: &AtomicBool) {
+fn handle(
+    stream: &mut TcpStream,
+    hits: &Mutex<Vec<String>>,
+    details: &Mutex<Vec<RecordedRequest>>,
+    fail_note_submit: &AtomicBool,
+) {
     // macOS 上 accept 出来的连接会继承监听 socket 的非阻塞标志；这里显式改回阻塞，
     // 否则偶发在请求字节到达前读到 WouldBlock 并提前关闭连接（客户端 SendRequest 错误）。
     let _ = stream.set_nonblocking(false);
@@ -127,6 +192,12 @@ fn handle(stream: &mut TcpStream, hits: &Mutex<Vec<String>>, fail_note_submit: &
     hits.lock()
         .expect("hits 锁")
         .push(format!("{method} {path}"));
+    details.lock().expect("details 锁").push(RecordedRequest {
+        method: method.clone(),
+        path: path.clone(),
+        headers: headers.clone(),
+        body: String::from_utf8_lossy(&body).into_owned(),
+    });
     if path.split('?').next() == Some("/a/short") {
         let response = "HTTP/1.1 302 Found\r\nlocation: https://www.xiaohongshu.com/explore/note-3?xsec_token=tok-3&xsec_source=pc_share\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
         let _ = stream.write_all(response.as_bytes());

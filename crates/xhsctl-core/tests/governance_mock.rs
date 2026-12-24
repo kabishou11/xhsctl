@@ -9,6 +9,7 @@ use tokio::net::TcpListener;
 
 use xhsctl_core::api::{
     AggregateLimits, ApiError, CreatorApi, CreatorProfile, LiveApi, PcApi, PcAuth, PcAuthInput,
+    PgyClient, QfClient,
 };
 use xhsctl_core::download::{DownloadLimits, download_media_to_dir_with};
 use xhsctl_core::policy::{RateLimitConfig, RateLimiter, unix_day_from_ms};
@@ -359,4 +360,121 @@ fn default_aggregate_and_download_limits_are_bounded() {
     let download = DownloadLimits::default();
     assert!(download.max_files > 0 && download.max_files <= 100);
     assert!(download.max_total_bytes > 0);
+}
+
+/// PC 域 461：立即返回 `RiskVerify`、不重试、预算落盘（此前无任何 mock 覆盖）。
+#[tokio::test]
+async fn pc_461_returns_risk_verify_without_retry_and_persists_budget() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("绑定端口");
+    let address = listener.local_addr().expect("地址");
+    let api_base = format!("http://{address}");
+    let hits = Arc::new(Mutex::new(0usize));
+    let respond: Respond = Arc::new(|_path| {
+        (
+            461,
+            vec![
+                ("verifyuuid".to_owned(), "vu-pc".to_owned()),
+                ("verifytype".to_owned(), "124".to_owned()),
+            ],
+            r#"{"code":0,"success":true,"data":{}}"#.to_owned(),
+        )
+    });
+    tokio::spawn(serve(listener, Arc::clone(&hits), respond));
+
+    let budget = temp_budget_store();
+    let mut api = PcApi::new(pc_auth())
+        .expect("客户端")
+        .with_rate_limit(fast_rate_limit())
+        .with_budget_store(budget.clone())
+        .with_endpoints(endpoints(&api_base));
+
+    let error = api.get_user_me().await.expect_err("461 应返回 RiskVerify");
+    match error {
+        ApiError::RiskVerify {
+            status,
+            verify_uuid,
+            verify_type,
+            ..
+        } => {
+            assert_eq!(status, 461);
+            assert_eq!(verify_uuid.as_deref(), Some("vu-pc"));
+            assert_eq!(verify_type.as_deref(), Some("124"));
+        }
+        other => panic!("期望 RiskVerify，实际: {other}"),
+    }
+    assert_eq!(*hits.lock().expect("锁"), 1, "461 不应重试");
+    let saved = budget.load().expect("读取预算").expect("已写入");
+    assert_eq!(saved.used, 1, "PC 请求计入日预算并落盘");
+}
+
+/// 蒲公英 471：立即返回 `RiskVerify`、不重试、预算落盘。
+#[tokio::test]
+async fn pgy_471_returns_risk_verify_without_retry_and_persists_budget() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("绑定端口");
+    let address = listener.local_addr().expect("地址");
+    let api_base = format!("http://{address}");
+    let hits = Arc::new(Mutex::new(0usize));
+    let respond: Respond = Arc::new(|_path| {
+        (
+            471,
+            vec![("verifyuuid".to_owned(), "vu-pgy".to_owned())],
+            r#"{"success":false}"#.to_owned(),
+        )
+    });
+    tokio::spawn(serve(listener, Arc::clone(&hits), respond));
+
+    let budget = temp_budget_store();
+    let mut client = PgyClient::from_cookie_str("a1=abc; web_session=ws")
+        .expect("客户端")
+        .with_rate_limit(fast_rate_limit())
+        .with_base_url(&api_base)
+        .with_budget_store(budget.clone());
+
+    let error = client
+        .get_all_categories()
+        .await
+        .expect_err("471 应返回 RiskVerify");
+    assert!(
+        matches!(error, ApiError::RiskVerify { status: 471, .. }),
+        "期望 RiskVerify(471)，实际: {error}"
+    );
+    assert_eq!(*hits.lock().expect("锁"), 1, "471 不应重试");
+    let saved = budget.load().expect("读取预算").expect("已写入");
+    assert_eq!(saved.used, 1, "蒲公英请求计入日预算并落盘");
+}
+
+/// 千帆 461：立即返回 `RiskVerify`、不重试、预算落盘。
+#[tokio::test]
+async fn qf_461_returns_risk_verify_without_retry_and_persists_budget() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("绑定端口");
+    let address = listener.local_addr().expect("地址");
+    let api_base = format!("http://{address}");
+    let hits = Arc::new(Mutex::new(0usize));
+    let respond: Respond = Arc::new(|_path| {
+        (
+            461,
+            vec![("verifyuuid".to_owned(), "vu-qf".to_owned())],
+            r#"{"success":false}"#.to_owned(),
+        )
+    });
+    tokio::spawn(serve(listener, Arc::clone(&hits), respond));
+
+    let budget = temp_budget_store();
+    let mut client = QfClient::from_cookie_str("a1=abc; web_session=ws")
+        .expect("客户端")
+        .with_rate_limit(fast_rate_limit())
+        .with_base_url(&api_base)
+        .with_budget_store(budget.clone());
+
+    let error = client
+        .get_all_categories()
+        .await
+        .expect_err("461 应返回 RiskVerify");
+    assert!(
+        matches!(error, ApiError::RiskVerify { status: 461, .. }),
+        "期望 RiskVerify(461)，实际: {error}"
+    );
+    assert_eq!(*hits.lock().expect("锁"), 1, "461 不应重试");
+    let saved = budget.load().expect("读取预算").expect("已写入");
+    assert_eq!(saved.used, 1, "千帆请求计入日预算并落盘");
 }

@@ -2526,3 +2526,136 @@ fn mcp_http_token_auth_enforced() {
     let _ = child.kill();
     let _ = child.wait();
 }
+
+/// 输出信封形状护栏：键集合恰好是 5 个（不多不少），键序固定。
+#[test]
+fn envelope_shape_is_stable() {
+    let home = temp_home();
+
+    // 成功信封
+    let (code, json, _) = run(&["--format", "json", "status"], &home);
+    assert_eq!(code, 0);
+    let keys: Vec<&str> = json
+        .as_object()
+        .expect("信封是对象")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        keys,
+        vec!["ok", "schema_version", "data", "error", "meta"],
+        "信封键集合或键序漂移"
+    );
+    assert_eq!(json["ok"], true);
+    assert_eq!(json["schema_version"], 1);
+    assert!(json["data"].is_object());
+    assert_eq!(json["error"], Value::Null);
+    assert!(json["meta"].is_object(), "meta 必须是对象");
+
+    // 失败信封
+    let (code, json, _) = run(&["--format", "json", "me"], &home);
+    assert_eq!(code, 3);
+    let keys: Vec<&str> = json
+        .as_object()
+        .expect("信封是对象")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(keys, vec!["ok", "schema_version", "data", "error", "meta"]);
+    assert_eq!(json["ok"], false);
+    assert_eq!(json["data"], Value::Null, "失败时 data 必须是 null");
+    assert_eq!(json["error"]["kind"], "not-logged-in");
+    assert!(json["meta"].is_object());
+}
+
+/// CLI 层请求等价性护栏：用 mock 记录的完整请求钉住线上头序与 body 键序。
+#[test]
+fn mock_request_shapes_are_pinned() {
+    let home = temp_home();
+    let server = common::MockServer::start();
+    common::write_mock_session(&home);
+    let endpoints = server.endpoints_json();
+    let env = [("XHSCTL_TEST_ENDPOINTS", endpoints.as_str())];
+
+    let (code, json, _) = run_env(&["--format", "json", "search", "咖啡"], &home, &env);
+    assert_eq!(code, 0, "{json}");
+
+    let searches = server.requests_matching("/api/sns/web/v1/search/notes");
+    assert_eq!(
+        searches.len(),
+        1,
+        "应恰好一次搜索请求: {:?}",
+        server.requests()
+    );
+    let search = &searches[0];
+    assert_eq!(search.method, "POST");
+
+    // 线上头序 = PC_BUSINESS_POST（无 RAP / xy-direction）。
+    let names = search.header_names();
+    assert_eq!(
+        names,
+        vec![
+            "referer",
+            "x-xray-traceid",
+            "x-t",
+            "x-b3-traceid",
+            "x-s-common",
+            "user-agent",
+            "accept",
+            "content-type",
+            "x-s",
+            "accept-encoding",
+            "accept-language",
+            "cookie",
+            "origin",
+            "priority",
+            "sec-fetch-dest",
+            "sec-fetch-mode",
+            "sec-fetch-site",
+        ],
+        "CLI 搜索请求的线上头序漂移"
+    );
+    assert!(search.header("x-s").is_some_and(|v| v.starts_with("XYS_")));
+    assert!(search.header("x-t").is_some());
+    assert!(search.header("x-s-common").is_some());
+    assert!(search.header("x-rap-param").is_none());
+    assert!(search.header("xy-direction").is_none());
+
+    // body 键序（preserve_order 下即线上字节）。
+    let body = &search.body;
+    let keys: Vec<&str> = [
+        "keyword",
+        "page",
+        "page_size",
+        "search_id",
+        "sort",
+        "note_type",
+        "ext_flags",
+        "filters",
+        "geo",
+        "image_formats",
+    ]
+    .into_iter()
+    .filter(|key| body.contains(&format!("\"{key}\"")))
+    .collect();
+    assert_eq!(
+        keys,
+        vec![
+            "keyword",
+            "page",
+            "page_size",
+            "search_id",
+            "sort",
+            "note_type",
+            "ext_flags",
+            "filters",
+            "geo",
+            "image_formats",
+        ],
+        "搜索 body 键序漂移: {body}"
+    );
+    assert!(
+        body.contains(r#""keyword":"咖啡""#),
+        "关键词应原样进入 body: {body}"
+    );
+}

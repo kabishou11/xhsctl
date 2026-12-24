@@ -1944,7 +1944,8 @@ fn cmd_risk(action: &RiskAction) -> Result<(Value, Value), CtlError> {
                     "verify_uuid": state.verify_uuid,
                     "verify_type": state.verify_type,
                     "steps": [
-                        "打开小红书官方 App，在通知/安全中心完成本次风控安全验证（不使用任何第三方绕过手段）",
+                        "461/471 是 Web 接口 antiSpider 风控验证（verifytype 常见 124），不是账号封禁；App 通知中心可能没有任何消息提示，这是正常现象",
+                        "用浏览器打开 https://www.xiaohongshu.com 并登录，在网页端搜索或访问触发安全验证，按页面提示用官方 App 扫码完成（不使用任何第三方绕过手段）",
                         "验证完成后运行 xhsctl risk clear：解除本地暂停，并把后续请求限流降为默认的一半（0.5 rps）",
                         "随后用单条低频只读命令（如 xhsctl me）确认恢复；若再次触发 461/471 会重新进入暂停，不会自动重试",
                     ],

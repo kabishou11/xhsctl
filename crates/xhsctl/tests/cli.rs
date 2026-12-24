@@ -507,7 +507,14 @@ fn risk_commands_and_guard() {
 
     let (code, json, _) = run(&["--format", "json", "risk", "verify"], &home);
     assert_eq!(code, 0);
-    assert_eq!(json["data"]["steps"].as_array().expect("steps").len(), 3);
+    let steps = json["data"]["steps"].as_array().expect("steps");
+    assert_eq!(steps.len(), 4);
+    assert!(
+        steps
+            .iter()
+            .any(|step| step.as_str().unwrap_or("").contains("通知中心")),
+        "{json}"
+    );
 
     // 模拟上一次 461 + 已登录会话：后续命令被本地守卫拦截（退出码 6，不发请求）
     let home_path = std::path::Path::new(&home);

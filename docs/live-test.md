@@ -25,7 +25,7 @@
 
 - 触发 `461/471` 时 CLI 自动把事件写入 `~/.xhsctl/risk.json`（0600）；之后的业务命令在本地即被拦截（退出码 6），不会继续发请求。
 - `xhsctl risk status`：查看暂停/恢复状态与记录到的 `verifyuuid`/`verifytype`。
-- `xhsctl risk verify`：显示人工验证步骤（不发任何请求；在官方 App 内完成验证）。
+- `xhsctl risk verify`：显示人工验证步骤（不发任何请求；Web 端 antiSpider 验证可能不会在 App 通知中心出现消息，可在浏览器打开 xiaohongshu.com 触发安全验证并用官方 App 扫码）。
 - `xhsctl risk clear`：人工验证完成后解除暂停，并让本机后续 PC/Creator 请求按默认限流的一半（0.5 rps）执行；再次触发风控会重新进入暂停。
 
 ### 只读冒烟（默认忽略）
@@ -65,3 +65,14 @@ M10 新增护栏（待风控恢复后再做真实账号低频验证）：
 - 翻页聚合有页数/条数上限（`truncated` 标记），评论与下载有默认上限；下载逐 URL 计入限流与预算；
 - 写操作继续只有 `creator publish`（发布前 7 项检查未过会阻止 `--yes`）与 `im send`，均单次 + `--yes` + 审计四态；其他库层写方法收口为 `pub(crate)` 写门，MCP 不暴露写工具；
 - 真实账号恢复步骤不变：用户在官方 App 完成验证 → `xhsctl risk clear` → `xhsctl me` 单条确认 → 再低频只读；Creator 登录/发布验证仍待用户参与。
+
+## 2026-12-24 · 重新扫码登录后的单次只读验证
+
+| 项 | 结果 |
+|---|---|
+| 登录 | `xhsctl login` 重新扫码成功，会话写入 `~/.xhsctl/session.json`（qrcode） |
+| 解除旧暂停 | `xhsctl risk clear`（恢复后限流减半 0.5 rps） |
+| 只读 1 | `xhsctl me`（1 次请求）成功，会话有效 |
+| 只读 2 | 间隔 3 秒 `xhsctl search "咖啡" --limit 5`（1 次请求）仍返回 **HTTP 461（verifytype=124，响应体 `{"code":0,"success":true,"data":{}}`）** |
+| 处置 | 退出码 6，自动重新写入 `risk.json`（active，含新的 verifyuuid）；未重试、未绕过 |
+| 说明 | 461 是 Web 接口 antiSpider 验证，不是账号封禁；App 通知中心没有消息属正常现象，验证入口通常在网页端安全验证二维码；工具本地命令（report/overview --offline/topic/asset/export/db/audit 等）不受影响，联网命令按守卫暂停 |

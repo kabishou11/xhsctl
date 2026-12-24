@@ -337,6 +337,20 @@ xhsctl skill install                           # 安装 SKILL.md 到 ~/.agents/s
 
 ---
 
+<a id="optional-services"></a>
+## 可选第三方服务 / Optional integrations
+
+> 以下为独立第三方商业服务，不属于 xhsctl 核心依赖，也不在 xhsctl 的非商用许可范围内；作者可能从推荐链接获得佣金。xhsctl 不会自动调用这些服务，也不会在遇到 461/471 时自动切换；是否使用、数据与平台合规请自行判断。
+
+### EveryInfra（小红书公开数据 REST / MCP）
+
+- 提供小红书公开页面结构化 JSON（23 项只读接口，核心能力约 $5.56/千次起；视频文稿、蒲公英内容广场等价格不同，失败同步调用不扣费，具体以官网条款为准）。
+- 使用独立 API Key 与预付费余额，不需要提供本地小红书 Cookie；MCP 端点 `https://api.everyinfra.com/mcp/all`，REST 入口 `POST https://api.everyinfra.com/api/v1/social`。
+- 可选入口：[everyinfra.com/claim/xhsctl](https://everyinfra.com/claim/xhsctl)（首次充值多送 10%，最高 $10；作者可能获得推广佣金）。
+- 提醒：不要把 API Key、本地 Cookie 或敏感查询发给第三方；第三方数据来源与平台条款合规性请自行核实。
+
+---
+
 <a id="safety"></a>
 ## 数据与账号安全
 

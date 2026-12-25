@@ -204,6 +204,9 @@ fn set_private_permissions(path: &Path) {
 #[cfg(not(unix))]
 fn set_private_permissions(_path: &Path) {}
 
+/// 当前库结构版本（`PRAGMA user_version`）。改表时必须递增。
+const SCHEMA_VERSION: i64 = 1;
+
 /// 指标库。
 pub struct Db {
     conn: Connection,
@@ -246,6 +249,13 @@ impl Db {
 
     #[expect(clippy::too_many_lines, reason = "建表与迁移语句集中在一处")]
     fn init(conn: &Connection) -> Result<(), String> {
+        // 已是最新版本：跳过建表与结构检查（每次 open 省去一批 DDL / PRAGMA 开销）。
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .map_err(|err| format!("读取数据库版本失败: {err}"))?;
+        if version >= SCHEMA_VERSION {
+            return Ok(());
+        }
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS notes (
                 note_id TEXT PRIMARY KEY,
@@ -379,6 +389,8 @@ impl Db {
             )
             .map_err(|err| format!("升级 publish_history 结构失败: {err}"))?;
         }
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION)
+            .map_err(|err| format!("写入数据库版本失败: {err}"))?;
         Ok(())
     }
 
@@ -1507,6 +1519,36 @@ mod tests {
             [],
         )
         .expect("写入新列");
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .expect("读版本");
+        assert_eq!(version, SCHEMA_VERSION, "迁移后应写入当前结构版本");
+    }
+
+    #[test]
+    fn schema_version_gate_skips_reinit_on_reopen() {
+        let dir = std::env::temp_dir().join(format!("xhsctl-db-ver-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("建目录");
+        let path = dir.join("ver.db");
+        let db = Db::open(&path).expect("首次打开");
+        let version: i64 = db
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .expect("读版本");
+        assert_eq!(version, SCHEMA_VERSION);
+        drop(db);
+        // 再次打开走版本门禁（不重建表、不报错）
+        let db = Db::open(&path).expect("再次打开");
+        db.upsert_note(&TrackedNote {
+            note_id: "n1".to_owned(),
+            xsec_token: "tok".to_owned(),
+            title: "标题".to_owned(),
+            user_id: "u1".to_owned(),
+            user_name: "作者".to_owned(),
+            updated_at: 1,
+        })
+        .expect("写入");
+        assert_eq!(db.tracked_notes().expect("读").len(), 1);
     }
 
     #[test]

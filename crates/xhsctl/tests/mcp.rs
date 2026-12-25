@@ -771,3 +771,119 @@ fn prompts_and_resources_are_exposed() {
     let missing = client.read();
     assert!(missing["error"].is_object(), "{missing}");
 }
+
+#[test]
+fn remaining_prompts_and_resources_branches() {
+    let home = temp_home();
+    let mut client = McpClient::start(&home);
+    client.send(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "prompt-branch-test", "version": "0.1"}
+        }
+    }));
+    client.read();
+    client.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+
+    // weekly-review：days 数字参数生效
+    client.send(&json!({
+        "jsonrpc": "2.0", "id": 2, "method": "prompts/get",
+        "params": {"name": "xhs-weekly-review", "arguments": {"days": 3}}
+    }));
+    let prompt = client.read();
+    let text = prompt["result"]["messages"][0]["content"]["text"]
+        .as_str()
+        .expect("text");
+    assert!(text.contains("近 3 天"), "{text}");
+
+    // weekly-review：缺省 days=7
+    client.send(&json!({
+        "jsonrpc": "2.0", "id": 3, "method": "prompts/get",
+        "params": {"name": "xhs-weekly-review", "arguments": {}}
+    }));
+    let prompt = client.read();
+    let text = prompt["result"]["messages"][0]["content"]["text"]
+        .as_str()
+        .expect("text");
+    assert!(text.contains("近 7 天"), "{text}");
+
+    // publish-check：title 必填，desc/topics 缺省有占位文案
+    client.send(&json!({
+        "jsonrpc": "2.0", "id": 4, "method": "prompts/get",
+        "params": {"name": "xhs-publish-check", "arguments": {"title": "测试标题"}}
+    }));
+    let prompt = client.read();
+    let text = prompt["result"]["messages"][0]["content"]["text"]
+        .as_str()
+        .expect("text");
+    assert!(text.contains("测试标题"));
+    assert!(text.contains("（未提供"));
+
+    // publish-check：缺 title 报 invalid params
+    client.send(&json!({
+        "jsonrpc": "2.0", "id": 5, "method": "prompts/get",
+        "params": {"name": "xhs-publish-check", "arguments": {}}
+    }));
+    let missing = client.read();
+    assert!(missing["error"].is_object(), "{missing}");
+
+    // research-brief：缺 keyword 报 invalid params；布尔参数被接受为字符串
+    client.send(&json!({
+        "jsonrpc": "2.0", "id": 6, "method": "prompts/get",
+        "params": {"name": "xhs-research-brief", "arguments": {}}
+    }));
+    let missing = client.read();
+    assert!(missing["error"].is_object(), "{missing}");
+    client.send(&json!({
+        "jsonrpc": "2.0", "id": 7, "method": "prompts/get",
+        "params": {"name": "xhs-account-audit", "arguments": {"account": true}}
+    }));
+    let prompt = client.read();
+    let text = prompt["result"]["messages"][0]["content"]["text"]
+        .as_str()
+        .expect("text");
+    assert!(text.contains("`true`"), "{text}");
+
+    // operations / doctor 资源可读
+    client.send(&json!({
+        "jsonrpc": "2.0", "id": 8, "method": "resources/read",
+        "params": {"uri": "xhsctl://operations"}
+    }));
+    let operations = client.read();
+    let contents = operations["result"]["contents"]
+        .as_array()
+        .expect("contents");
+    assert_eq!(contents[0]["mimeType"], "text/markdown");
+    assert!(
+        contents[0]["text"].as_str().expect("text").contains("运营"),
+        "operations 资源应含运营 playbook 内容"
+    );
+
+    client.send(&json!({
+        "jsonrpc": "2.0", "id": 9, "method": "resources/read",
+        "params": {"uri": "xhsctl://doctor"}
+    }));
+    let doctor = client.read();
+    let contents = doctor["result"]["contents"].as_array().expect("contents");
+    assert_eq!(contents[0]["mimeType"], "application/json");
+    let payload: Value =
+        serde_json::from_str(contents[0]["text"].as_str().expect("text")).expect("JSON");
+    assert!(payload["version"].is_string());
+
+    // status 资源含 version 与 budget 快照
+    client.send(&json!({
+        "jsonrpc": "2.0", "id": 10, "method": "resources/read",
+        "params": {"uri": "xhsctl://status"}
+    }));
+    let status = client.read();
+    let contents = status["result"]["contents"].as_array().expect("contents");
+    let payload: Value =
+        serde_json::from_str(contents[0]["text"].as_str().expect("text")).expect("JSON");
+    assert!(payload["version"].is_string());
+    assert!(payload["budget"]["daily_limit"].is_number());
+    assert!(payload["budget"]["remaining_today"].is_number());
+}

@@ -2544,6 +2544,23 @@ pub(crate) fn cmd_status() -> Result<(Value, Value), CtlError> {
     }
 }
 
+/// 今日预算快照（只读本地 `budget.json`，不联网；供 MCP status 资源使用）。
+pub(crate) fn budget_status_data() -> Value {
+    let store = BudgetStore::default_location();
+    let today = xhsctl_core::policy::unix_day_from_ms(now_ms());
+    let used_today = store
+        .load()
+        .ok()
+        .flatten()
+        .filter(|state| state.day == today)
+        .map_or(0, |state| state.used);
+    json!({
+        "used_today": used_today,
+        "daily_limit": xhsctl_core::policy::DEFAULT_DAILY_BUDGET,
+        "remaining_today": xhsctl_core::policy::DEFAULT_DAILY_BUDGET.saturating_sub(used_today),
+    })
+}
+
 pub(crate) fn cmd_doctor() -> Result<(Value, Value), CtlError> {
     let store = SessionStore::default_location();
     let session = store.load().map_err(store_err)?;

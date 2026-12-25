@@ -676,6 +676,7 @@ fn prompt_arg(args: &JsonObject, key: &str) -> Option<String> {
             (!trimmed.is_empty()).then(|| trimmed.to_owned())
         }
         Some(Value::Number(number)) => Some(number.to_string()),
+        Some(Value::Bool(flag)) => Some(flag.to_string()),
         _ => None,
     }
 }
@@ -721,25 +722,37 @@ fn build_prompt(name: &str, args: &JsonObject) -> Result<String, McpError> {
     }
 }
 
+/// 资源 URI 常量：`resources()` 与 `read_resource_contents()` 共用，避免两处失同步。
+const RESOURCE_GUIDE: &str = "xhsctl://guide";
+const RESOURCE_OPERATIONS: &str = "xhsctl://operations";
+const RESOURCE_STATUS: &str = "xhsctl://status";
+const RESOURCE_DOCTOR: &str = "xhsctl://doctor";
+
+static RESOURCES_CACHE: OnceLock<Vec<Resource>> = OnceLock::new();
+
 fn resources() -> Vec<Resource> {
-    vec![
-        Resource::new("xhsctl://guide", "xhsctl-guide")
-            .with_title("xhsctl 使用指南")
-            .with_description("xhsctl CLI 与 49 个只读 MCP 工具的使用说明和合规边界")
-            .with_mime_type("text/markdown"),
-        Resource::new("xhsctl://operations", "xhs-operations")
-            .with_title("小红书运营 Playbook")
-            .with_description("账号定位、选题、发布、追踪复盘与合规操作手册")
-            .with_mime_type("text/markdown"),
-        Resource::new("xhsctl://status", "xhsctl-status")
-            .with_title("当前状态")
-            .with_description("登录/风控/预算/版本本地快照（不联网）")
-            .with_mime_type("application/json"),
-        Resource::new("xhsctl://doctor", "xhsctl-doctor")
-            .with_title("本地自检")
-            .with_description("xhsctl doctor 的本地自检结果（不联网）")
-            .with_mime_type("application/json"),
-    ]
+    RESOURCES_CACHE
+        .get_or_init(|| {
+            vec![
+                Resource::new(RESOURCE_GUIDE, "xhsctl-guide")
+                    .with_title("xhsctl 使用指南")
+                    .with_description("xhsctl CLI 与 49 个只读 MCP 工具的使用说明和合规边界")
+                    .with_mime_type("text/markdown"),
+                Resource::new(RESOURCE_OPERATIONS, "xhsctl-operations")
+                    .with_title("小红书运营 Playbook")
+                    .with_description("账号定位、选题、发布、追踪复盘与合规操作手册")
+                    .with_mime_type("text/markdown"),
+                Resource::new(RESOURCE_STATUS, "xhsctl-status")
+                    .with_title("当前状态")
+                    .with_description("登录/风控/预算/版本本地快照（不联网）")
+                    .with_mime_type("application/json"),
+                Resource::new(RESOURCE_DOCTOR, "xhsctl-doctor")
+                    .with_title("本地自检")
+                    .with_description("xhsctl doctor 的本地自检结果（不联网）")
+                    .with_mime_type("application/json"),
+            ]
+        })
+        .clone()
 }
 
 #[expect(
@@ -747,29 +760,38 @@ fn resources() -> Vec<Resource> {
     reason = "与 Result::map_err 的函数指针用法保持一致"
 )]
 fn mcp_internal(err: CtlError) -> McpError {
-    McpError::internal_error(err.message().to_owned(), None)
+    // 与 call_tool 的错误输出保持同一格式，保留恢复指引。
+    McpError::internal_error(
+        format!("{}（提示：{}）", err.message(), err.hint_text()),
+        None,
+    )
 }
 
 fn read_resource_contents(uri: &str) -> Result<ResourceContents, McpError> {
     match uri {
-        "xhsctl://guide" => Ok(ResourceContents::text(
+        RESOURCE_GUIDE => Ok(ResourceContents::text(
             include_str!("../../../skills/xhsctl/SKILL.md"),
             uri,
         )
         .with_mime_type("text/markdown")),
-        "xhsctl://operations" => Ok(ResourceContents::text(
+        RESOURCE_OPERATIONS => Ok(ResourceContents::text(
             include_str!("../../../skills/xhs-operations/SKILL.md"),
             uri,
         )
         .with_mime_type("text/markdown")),
-        "xhsctl://status" => {
+        RESOURCE_STATUS => {
             let status = crate::cmd_status().map_err(mcp_internal)?.0;
             let risk = crate::risk_status_data().map_err(mcp_internal)?;
-            let text = serde_json::to_string_pretty(&json!({"status": status, "risk": risk}))
-                .map_err(|err| McpError::internal_error(err.to_string(), None))?;
+            let text = serde_json::to_string_pretty(&json!({
+                "version": env!("CARGO_PKG_VERSION"),
+                "status": status,
+                "risk": risk,
+                "budget": crate::budget_status_data(),
+            }))
+            .map_err(|err| McpError::internal_error(err.to_string(), None))?;
             Ok(ResourceContents::text(text, uri).with_mime_type("application/json"))
         }
-        "xhsctl://doctor" => {
+        RESOURCE_DOCTOR => {
             let doctor = crate::cmd_doctor().map_err(mcp_internal)?.0;
             let text = serde_json::to_string_pretty(&doctor)
                 .map_err(|err| McpError::internal_error(err.to_string(), None))?;

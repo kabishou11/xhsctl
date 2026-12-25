@@ -343,6 +343,38 @@ fn pos_distance_label(pos_distance: i64) -> &'static str {
     }
 }
 
+/// 搜索会话缓存键：关键词 + 排序 + 类型 + 时间/范围/距离/地理筛选。
+///
+/// 平台把筛选条件绑定在 `search_id` 上：同一 `search_id` 换筛选会被忽略，
+/// 所以筛选任一不同都必须开新会话。
+fn search_session_key(params: &SearchNoteParams<'_>) -> String {
+    format!(
+        "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
+        params.query.trim(),
+        sort_label(params.sort_type_choice),
+        params.note_type,
+        params.note_time,
+        params.note_range,
+        params.pos_distance,
+        geo_text(params.geo),
+    )
+}
+
+/// 笔记页非 2xx / 非风控失败的文案：3xx 时结合重定向目标给出可操作提示。
+fn note_page_failure_message(status: u16, location: &str) -> String {
+    if (300..400).contains(&status) {
+        let detail = if location.contains("/404/") || location.contains("300031") {
+            "当前笔记暂时无法浏览：平台要求带 xsec_token 才能打开笔记页"
+        } else {
+            "笔记页发生重定向"
+        };
+        return format!(
+            "note page request failed (HTTP {status}): {detail}；请改用带 xsec_token 的分享链接（或 xhslink 短链），本人笔记可先运行 `xhsctl user me --notes` 缓存 token 后再试"
+        );
+    }
+    format!("note page request failed (HTTP {status})")
+}
+
 /// 组装 `search_note` 的请求体（键序逐字对应 §4.34）。
 #[must_use]
 pub fn search_note_body(params: &SearchNoteParams<'_>, timestamp_ms: u64) -> Value {
@@ -508,24 +540,22 @@ impl PcApi {
     }
 
     /// 取得或创建搜索会话 `search_id`，返回 `(search_id, 是否新会话)`。
+    ///
+    /// `key` 由 [`search_session_key`] 生成：筛选条件不同必须换会话，
+    /// 否则复用的 `search_id` 会让新筛选被平台忽略。
     fn acquire_search_session(
         &mut self,
-        keyword: &str,
-        sort: &str,
-        note_type: i64,
+        key: &str,
         timestamp_ms: u64,
     ) -> Result<(String, bool), ApiError> {
-        let key = format!("{}\u{1f}{sort}\u{1f}{note_type}", keyword.trim());
         let now_ms_i = i64::try_from(timestamp_ms).unwrap_or(i64::MAX);
         let new_id = generate_search_id(timestamp_ms, random_search_part());
         if let Some(store) = &self.search_session_store {
-            return store
-                .acquire(&key, &new_id, now_ms_i)
-                .map_err(ApiError::Api);
+            return store.acquire(key, &new_id, now_ms_i).map_err(ApiError::Api);
         }
         self.search_session_cache
             .retain(|_, (_, last)| now_ms_i.saturating_sub(*last) <= SearchSessionStore::TTL_MS);
-        if let Some((id, last)) = self.search_session_cache.get_mut(&key) {
+        if let Some((id, last)) = self.search_session_cache.get_mut(key) {
             *last = now_ms_i;
             return Ok((id.clone(), false));
         }
@@ -541,7 +571,7 @@ impl PcApi {
             self.search_session_cache.remove(&oldest);
         }
         self.search_session_cache
-            .insert(key, (new_id.clone(), now_ms_i));
+            .insert(key.to_owned(), (new_id.clone(), now_ms_i));
         Ok((new_id, true))
     }
 
@@ -633,12 +663,7 @@ impl PcApi {
             if let Some(id) = params.search_id.filter(|id| !id.is_empty()) {
                 (id.to_owned(), false)
             } else {
-                self.acquire_search_session(
-                    params.query,
-                    sort_label(params.sort_type_choice),
-                    params.note_type,
-                    timestamp_ms,
-                )?
+                self.acquire_search_session(&search_session_key(params), timestamp_ms)?
             };
         if is_new_session {
             self.search_prewarm(params.query, &search_id).await;
@@ -1167,6 +1192,8 @@ impl PcApi {
     /// 抓取笔记页 HTML（导航头 + 当前 Cookie）并从元数据解析 `xsec_token` / `xsec_source`。
     ///
     /// 仅在本地无 token 缓存、API 无法直接读取时使用；遇到 461/471 仍按风控验证直接返回错误。
+    /// 新版笔记页要求带 `xsec_token` 才能打开：无 token 访问会 302 到 `/404`（`error_code=300031`），
+    /// 此时返回带处置提示的错误，而不是裸的 HTTP 状态码。
     ///
     /// # Errors
     /// 传输失败、风控验证（461/471）、HTTP 4xx/5xx 或页面未暴露 `xsec_token`。
@@ -1231,9 +1258,9 @@ impl PcApi {
             StatusClass::Ok => {}
             StatusClass::RiskVerify => return Err(risk_verify_error(response.status, &response)),
             _ => {
-                return Err(ApiError::Api(format!(
-                    "note page request failed (HTTP {})",
-                    response.status
+                return Err(ApiError::Api(note_page_failure_message(
+                    response.status,
+                    response.header("location").unwrap_or_default(),
                 )));
             }
         }
@@ -2152,12 +2179,8 @@ impl PcApi {
         let mut truncated = require_num < requested;
         let mut pages = 0usize;
         let now = u64::try_from(now_ms()).unwrap_or(0);
-        let (search_id, is_new_session) = self.acquire_search_session(
-            params.query,
-            sort_label(params.sort_type_choice),
-            params.note_type,
-            now,
-        )?;
+        let (search_id, is_new_session) =
+            self.acquire_search_session(&search_session_key(params), now)?;
         if is_new_session {
             self.search_prewarm(params.query, &search_id).await;
         }
@@ -2872,6 +2895,57 @@ mod tests {
             .map(String::as_str)
             .collect();
         assert_eq!(first, ["tags", "type"]);
+    }
+
+    #[test]
+    fn note_page_failure_message_explains_redirect_to_token_required() {
+        let message = note_page_failure_message(
+            302,
+            "https://www.xiaohongshu.com/404/sec_x?error_code=300031&error_msg=x",
+        );
+        assert!(message.contains("HTTP 302"), "{message}");
+        assert!(message.contains("xsec_token"), "{message}");
+        assert!(message.contains("user me --notes"), "{message}");
+
+        let generic = note_page_failure_message(302, "https://example.com/other");
+        assert!(generic.contains("重定向"), "{generic}");
+
+        assert_eq!(
+            note_page_failure_message(500, ""),
+            "note page request failed (HTTP 500)"
+        );
+    }
+
+    #[test]
+    fn search_session_key_includes_every_filter_dimension() {
+        let base = SearchNoteParams::new("咖啡");
+        let base_key = search_session_key(&base);
+        // 相同筛选（含首尾空白）得到同一个键
+        assert_eq!(
+            base_key,
+            search_session_key(&SearchNoteParams::new(" 咖啡 "))
+        );
+
+        let mut params = SearchNoteParams::new("咖啡");
+        params.note_time = 1;
+        assert_ne!(
+            base_key,
+            search_session_key(&params),
+            "时间筛选不同必须换会话，否则平台会忽略新筛选"
+        );
+        params.note_time = 0;
+
+        params.note_range = 2;
+        assert_ne!(base_key, search_session_key(&params));
+        params.note_range = 0;
+
+        params.pos_distance = 1;
+        assert_ne!(base_key, search_session_key(&params));
+        params.pos_distance = 0;
+
+        let geo = json!({"lat": 31.2, "lng": 121.4});
+        params.geo = Some(&geo);
+        assert_ne!(base_key, search_session_key(&params));
     }
 
     #[test]

@@ -398,11 +398,39 @@ fn creator_publish_previews_without_yes() {
     );
     assert_eq!(json["data"]["images"][0]["width"], 100);
     assert_eq!(json["data"]["images"][0]["height"], 50);
+    assert_eq!(json["data"]["privacy_type"], 0, "不传 --privacy 时默认公开");
+    assert!(json["data"]["privacy_warning"].is_null());
     assert!(
         json["data"]["note"]
             .as_str()
             .unwrap_or("")
             .contains("--yes")
+    );
+
+    // 显式 --privacy 1：仍允许，但输出提醒「仅自己可见不会获得曝光」
+    let (code, json, _) = run(
+        &[
+            "--format",
+            "json",
+            "creator",
+            "publish",
+            "--title",
+            "测试标题",
+            "--images",
+            &png,
+            "--privacy",
+            "1",
+        ],
+        &home,
+    );
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["privacy_type"], 1);
+    assert!(
+        json["data"]["privacy_warning"]
+            .as_str()
+            .unwrap_or("")
+            .contains("仅自己可见"),
+        "仅自己可见应给出提醒: {json}"
     );
 
     // --yes 才会走真实路径；没有 Creator 会话时退出码 3
@@ -2317,8 +2345,8 @@ fn mock_creator_publish_and_retry_flow() {
         record["options"]
             .as_str()
             .unwrap_or("")
-            .contains("\"privacy_type\":1"),
-        "options 应落库: {record}"
+            .contains("\"privacy_type\":0"),
+        "options 应落库（默认公开）: {record}"
     );
 
     // 发布成功自动入指标库

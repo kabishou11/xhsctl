@@ -11,7 +11,7 @@
 | 每请求签名开销 | 同一 `api` + body 调 2000 次 `generate_request_params` 的均值 | **~9.9 µs/次（release）** | Node 子进程（每请求 2–3 个，~200ms 量级） |
 | 100 张图下载耗时 | 固定 100 个图片 URL 顺序/并发下载 | 未测（下载受默认 1 rps 限流约束，且需真实媒体 URL） | 未测 |
 | MCP 工具延迟 | stdio：initialize 后 20 次 `tools/call xhs_status` 往返中位数（不含联网） | **init 2.9 ms；调用 0.05 ms** | — |
-| 二进制大小 | `ls -lh target/release/xhsctl` | **14.6 MB**（thin LTO + `strip = "symbols"`，含 OpenH264） | — |
+| 二进制大小 | `ls -lh target/release/xhsctl` | **16.2 MB**（thin LTO + `strip = "symbols"`，含 OpenH264；4a3f5be 重建实测） | — |
 
 「未测」项需真实账号会话与媒体 URL 后补测；**不要**用基准脚本压测线上
 （默认限流本身即目标）。

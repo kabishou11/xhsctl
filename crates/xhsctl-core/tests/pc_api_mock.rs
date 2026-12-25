@@ -561,6 +561,10 @@ async fn response_cookies_are_persisted_when_session_path_configured() {
 /// 钉住「预热 → 正式搜索 → 尾部联想」这条链路，防止后续精简/提速时
 /// 悄悄少发或多发请求（少发预热会降低风控通过率，多发会浪费日预算）。
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "一条链路同时覆盖新会话/复用/显式 search_id/换筛选四种路径"
+)]
 async fn search_flow_request_sequence_is_stable() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("绑定端口");
     let address = listener.local_addr().expect("地址");
@@ -648,11 +652,51 @@ async fn search_flow_request_sequence_is_stable() {
     );
 
     // ④ 显式 search_id 必须原样进入请求体（预热与正式搜索共用同一 search_id）
-    let requests = log.lock().expect("日志锁");
-    let body = String::from_utf8_lossy(&requests[0].body).into_owned();
+    {
+        let requests = log.lock().expect("日志锁");
+        let body = String::from_utf8_lossy(&requests[0].body).into_owned();
+        assert!(
+            body.contains(r#""search_id":"sid-explicit""#),
+            "显式 search_id 未进入请求体: {body}"
+        );
+    }
+
+    // ⑤ 同一关键词换时间筛选：平台把筛选绑定在 search_id 上，必须开新会话（重新预热并换 search_id）
+    log.lock().expect("日志锁").clear();
+    let filtered = SearchNoteParams {
+        note_time: 1,
+        ..SearchNoteParams::new("咖啡")
+    };
+    api.search_note(&filtered).await.expect("换筛选搜索");
+    let fourth: Vec<String> = {
+        let requests = log.lock().expect("日志锁");
+        requests
+            .iter()
+            .map(|item| format!("{} {}", item.method, item.path))
+            .collect()
+    };
+    let fresh_sid = first_search_id(&fourth);
+    assert_ne!(
+        fresh_sid,
+        first_search_id(&first),
+        "换时间筛选必须换 search_id（否则新筛选会被平台忽略）"
+    );
+    assert_eq!(fourth[0], "POST /edith/api/sns/web/v1/search/onebox");
     assert!(
-        body.contains(r#""search_id":"sid-explicit""#),
-        "显式 search_id 未进入请求体: {body}"
+        fourth[1].contains(&format!("search_id={fresh_sid}")),
+        "预热应与正式搜索共用新的 search_id: {fourth:?}"
+    );
+    assert_eq!(fourth.len(), 4, "新会话应重新走预热→搜索→联想: {fourth:?}");
+    let requests = log.lock().expect("日志锁");
+    let body = requests
+        .iter()
+        .find(|item| item.path.ends_with("/search/notes"))
+        .map(|item| String::from_utf8_lossy(&item.body).into_owned())
+        .expect("search 请求");
+    assert!(body.contains("一天内"), "时间筛选未进入请求体: {body}");
+    assert!(
+        body.contains(&format!(r#""search_id":"{fresh_sid}""#)),
+        "{body}"
     );
 }
 

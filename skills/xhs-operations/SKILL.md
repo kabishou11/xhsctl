@@ -20,7 +20,7 @@ description: 小红书账号日常运营 playbook：热点监控、账号画像�
    - `title.txt`（≤20 字）、`desc.txt`（≤1000 字）、`topics.txt`
    - `POST.md`（文案 + 图片顺序 + 发布方式）、`ANALYSIS.md`（选题依据/对标）
    - 用 `xhsctl creator publish ... --dry-run` 验证 checklist 7 项全过
-6. **发布**：由用户本人确认；App 手动发或 `creator publish --yes` 单次发布（写审计）。先用 `--privacy 1` 自见试发更稳。
+6. **发布**：由用户本人确认；App 手动发或 `creator publish --yes` 单次发布（写审计，默认公开）。如确需 `--privacy 1` 自见试发，发布后必须在 App 手动改公开，否则不会获得曝光。
 7. **追踪复盘**：`xhsctl track <url>` / `track --file`，7 天后 `xhsctl report --xlsx` / `overview --md`，评论区 `xhsctl comments <url> --md`。
 
 ## 账号定位模板（AI/技术博主）

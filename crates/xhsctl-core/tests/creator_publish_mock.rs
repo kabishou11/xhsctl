@@ -122,6 +122,14 @@ fn scripted(path: &str, body: &[u8]) -> (&'static str, Vec<String>, Vec<u8>) {
             br#"{"result":0,"success":true,"msg":""}"#.to_vec(),
         );
     }
+    if path.starts_with("/api/galaxy/v2/creator/note/user/posted?") {
+        let payload = if path.ends_with("&page=0") {
+            r#"{"success":true,"msg":"成功","data":{"notes":[{"id":"n1","display_title":"第一篇","likes":3}],"page":1}}"#
+        } else {
+            r#"{"success":true,"msg":"成功","data":{"notes":[{"id":"n2","display_title":"第二篇","likes":5}],"page":-1}}"#
+        };
+        return ("200 OK", vec![], payload.as_bytes().to_vec());
+    }
     ("404 Not Found", vec![], b"{}".to_vec())
 }
 
@@ -658,4 +666,39 @@ async fn post_note_with_uploads_skips_upload_and_submits() {
         .await
         .expect_err("缺少上传产物");
     assert!(error.to_string().contains("image retry requires"));
+}
+
+#[tokio::test]
+async fn creator_posted_notes_paginate_and_expose_data_notes() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("绑定端口");
+    let address = listener.local_addr().expect("地址");
+    let api_base = format!("http://{address}");
+    let log = Arc::new(Mutex::new(Vec::new()));
+    tokio::spawn(serve(listener, Arc::clone(&log)));
+
+    let mut api = CreatorApi::new(ready_profile())
+        .expect("客户端")
+        .with_rate_limit(fast_rate_limit());
+    api.endpoints = endpoints(&api_base);
+
+    let result = api.get_all_posted_notes(0).await.expect("作品列表");
+    assert!(result.success, "{}", result.msg);
+    let notes = result
+        .data()
+        .get("notes")
+        .and_then(serde_json::Value::as_array)
+        .expect("结果应放在 data.notes 下（与其它接口一致，CLI/MCP 用 data() 取）");
+    assert_eq!(notes.len(), 2);
+    assert_eq!(notes[0]["id"], "n1");
+    assert_eq!(notes[1]["id"], "n2");
+
+    let paths: Vec<String> = log
+        .lock()
+        .expect("日志锁")
+        .iter()
+        .map(|seen| seen.path.clone())
+        .collect();
+    assert_eq!(paths.len(), 2, "{paths:?}");
+    assert!(paths[0].ends_with("tab=0&page=0"), "{paths:?}");
+    assert!(paths[1].ends_with("tab=0&page=1"), "{paths:?}");
 }

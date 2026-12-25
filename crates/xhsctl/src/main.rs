@@ -171,8 +171,8 @@ enum CreatorAction {
         /// 地点关键词
         #[arg(long)]
         location: Option<String>,
-        /// 可见范围：0 公开 / 1 仅自己 / 2 互关
-        #[arg(long, default_value_t = 1)]
+        /// 可见范围：0 公开（默认）/ 1 仅自己 / 2 互关
+        #[arg(long, default_value_t = 0)]
         privacy: i64,
         /// 定时发布（毫秒时间戳字符串）
         #[arg(long)]
@@ -2691,6 +2691,15 @@ async fn ensure_note_token(
     if !token.is_empty() {
         return Ok((token, source));
     }
+    // 先查本地已追踪 / 最近列表索引里的 token（新版笔记页不带 token 看不到内容）
+    if let Some((cached, cached_source)) = XsecTokenCache::new().token_with_source(note_id) {
+        let source = if cached_source.is_empty() {
+            source
+        } else {
+            cached_source
+        };
+        return Ok((cached, source));
+    }
     api.resolve_note_token_from_html(note_id)
         .await
         .map_err(api_err)
@@ -3413,18 +3422,15 @@ async fn refresh_tracked_notes(
         let mut xsec_token = note.xsec_token.clone();
         let mut xsec_source = "pc_search".to_owned();
         if xsec_token.is_empty() {
-            match api.resolve_note_token_from_html(&note_id).await {
+            match ensure_note_token(&mut api, &note_id, String::new(), String::new()).await {
                 Ok((resolved, source)) => {
                     xsec_token = resolved;
                     if !source.is_empty() {
                         xsec_source = source;
                     }
                 }
-                Err(err) => {
-                    let risk =
-                        matches!(err, ApiError::RiskVerify { .. } | ApiError::RateLimited(_));
-                    let ctl = api_err(err);
-                    if ctl.kind() == ErrorKind::RiskVerify || risk {
+                Err(ctl) => {
+                    if matches!(ctl.kind(), ErrorKind::RiskVerify | ErrorKind::RateLimited) {
                         return Err(ctl);
                     }
                     failed_count += 1;
@@ -3433,7 +3439,7 @@ async fn refresh_tracked_notes(
                         "title": title,
                         "status": "failed",
                         "error": ctl.message(),
-                        "hint": "笔记页未解析到 xsec_token；稍后可重试 track --all，或用分享链接重新 track",
+                        "hint": "笔记页未解析到 xsec_token；请用带 xsec_token 的分享链接重新 track，或先运行 user me --notes 缓存 token 后再试",
                     }));
                     continue;
                 }
@@ -6386,6 +6392,12 @@ fn extract_note_id(json: &Value) -> String {
     String::new()
 }
 
+/// 可见范围是「仅自己可见」时的提醒：不会进入推荐/搜索，发布后需在 App 手动改公开。
+fn privacy_warning(privacy: i64) -> Option<&'static str> {
+    (privacy == 1)
+        .then_some("仅自己可见：发布后不会进入推荐/搜索，需在 App 手动改为公开才会获得曝光")
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "CLI 发布参数与上游 noteInfo 字段一一对应"
@@ -6559,6 +6571,7 @@ pub(crate) async fn cmd_creator_publish(
                 "video": video_preview,
                 "location": location,
                 "privacy_type": privacy,
+                "privacy_warning": privacy_warning(privacy),
                 "post_time": post_time,
                 "checklist_ok": report.ok,
                 "checklist": check_json,
@@ -6688,6 +6701,7 @@ pub(crate) async fn cmd_creator_publish(
             "history_id": history_id,
             "note_id": note_id,
             "topic_id": topic_id,
+            "privacy_warning": privacy_warning(privacy),
         }),
         json!({}),
     ))

@@ -902,16 +902,29 @@ async fn dispatch_search_suggest(args: &JsonObject) -> Result<Value, CtlError> {
     Ok(result.data().clone())
 }
 
+/// 补全 `xsec_token`：先查本地已追踪 / 最近列表索引，再退回笔记页 HTML。
+async fn resolve_token_with_cache(
+    api: &mut xhsctl_core::api::PcApi,
+    note_id: &str,
+    token: String,
+) -> Result<String, CtlError> {
+    if !token.is_empty() {
+        return Ok(token);
+    }
+    if let Some(cached) = crate::cached_xsec_token(note_id) {
+        return Ok(cached);
+    }
+    Ok(api
+        .resolve_note_token_from_html(note_id)
+        .await
+        .map_err(api_err)?
+        .0)
+}
+
 async fn dispatch_get_note(args: &JsonObject) -> Result<Value, CtlError> {
     let (note_id, mut xsec_token) = note_ref(args).await?;
     let mut api = load_api()?;
-    if xsec_token.is_empty() {
-        xsec_token = api
-            .resolve_note_token_from_html(&note_id)
-            .await
-            .map_err(api_err)?
-            .0;
-    }
+    xsec_token = resolve_token_with_cache(&mut api, &note_id, xsec_token).await?;
     let result = api
         .get_note_info(&note_id, &xsec_token, "pc_search")
         .await
@@ -924,13 +937,7 @@ async fn dispatch_get_note_comments(args: &JsonObject) -> Result<Value, CtlError
     let (note_id, mut xsec_token) = note_ref(args).await?;
     let limit = get_usize(args, "limit").unwrap_or(100).clamp(1, 500);
     let mut api = load_api()?;
-    if xsec_token.is_empty() {
-        xsec_token = api
-            .resolve_note_token_from_html(&note_id)
-            .await
-            .map_err(api_err)?
-            .0;
-    }
+    xsec_token = resolve_token_with_cache(&mut api, &note_id, xsec_token).await?;
     api.aggregate_limits.max_items = limit;
     let collected = api
         .get_note_all_comment(&note_id, &xsec_token)
@@ -1009,13 +1016,7 @@ async fn dispatch_get_notifications() -> Result<Value, CtlError> {
 async fn dispatch_download_note(args: &JsonObject) -> Result<Value, CtlError> {
     let (note_id, mut xsec_token) = note_ref(args).await?;
     let mut api = load_api()?;
-    if xsec_token.is_empty() {
-        xsec_token = api
-            .resolve_note_token_from_html(&note_id)
-            .await
-            .map_err(api_err)?
-            .0;
-    }
+    xsec_token = resolve_token_with_cache(&mut api, &note_id, xsec_token).await?;
     let result = api
         .get_note_info(&note_id, &xsec_token, "pc_search")
         .await

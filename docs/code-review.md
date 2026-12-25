@@ -100,9 +100,21 @@
 | `SignedRequest.body` 对未消费的 body 做白拷贝；`Db::open` 每次重跑整套 DDL/PRAGMA；指标查询每次 `prepare`；`overview` Top5 克隆全部行再排序 | `body` 改 `Cow<'a, str>`；`PRAGMA user_version` 门禁跳过已初始化库（旧库自动迁移并写版本）；`prepare_cached`；Top5 只排序索引后克隆 5 行（稳定排序保持同分原序） | DB/导出/信封路径更省 |
 | `print_envelope` 用 `json!({... data: &Value ...})` 触发整树深拷贝；`cached_xsec_token` 在 `collect` 每条笔记循环里都开库 + 解析索引 | 借用 `Serialize` 信封结构体逐字节等价；`XsecTokenCache` 让 collect 循环内数据库/索引只加载一次 | collect/大列表输出省深拷贝与 IO |
 | `main.rs` / `mcp.rs` 大量重复样板：`CtlError::new` 151 处、`api_err(&err)` 闭包 ~100 处、`open_db`/`ensure_*`/写文件错误映射、`WireClient::new` + 各错误包装、MCP schema 公共字段重复且每工具克隆整表、store 6 套 JSON 读写 | 给 `CtlError` 加 8 个便捷构造器；`api_err` 改按值并去掉闭包；抽 `open_db` / `ensure_collected` / `ensure_data` / `write_text_file`；`WireClient::open`；MCP `note_ref_props`/`user_ref_props` + `Arc::make_mut` 原地补公共字段；store 抽 `load_private`/`save_private`/`clear_private`；`acquire_with_budget` 统一 4 客户端 | main -243 行、mcp -76 行、store -33 行；错误文案/JSON 形状/权限语义全部保持不变 |
-| release 构建无 `[profile.release]`（23.8 MB，无 LTO）；`panic = "abort"` 看似省体积但 rquickjs / rmcp 用 `catch_unwind` 把回调 panic 转错误 | 加 `thin LTO + codegen-units=1 + opt-level=3 + strip="symbols"`；不启用 `panic="abort"`（保持依赖 unwind 语义）；实测 fat LTO 对签名基准无额外收益且构建更慢 | release 二进制 23.8 → **14.6 MB** |
+| release 构建无 `[profile.release]`（23.8 MB，无 LTO）；`panic = "abort"` 看似省体积但 rquickjs / rmcp 用 `catch_unwind` 把回调 panic 转错误 | 加 `thin LTO + codegen-units=1 + opt-level=3 + strip="symbols"`；不启用 `panic="abort"`（保持依赖 unwind 语义）；实测 fat LTO 对签名基准无额外收益且构建更慢 | release 二进制 23.8 → **14.6 MB**（Phase 1 实测；4a3f5be 重建后为 16.2 MB） |
 
 验证：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace --locked` 全绿；KAT 194 项 + b1 链对拍通过；`bench_sign` 14 项均在基线 4.0x 内（详见 `docs/benchmark.md`）。
+
+## 1.4 第五轮：实测缺陷修复（2026-12-25）
+
+| 问题 | 根因 | 修复 |
+|---|---|---|
+| `search --note-time 1` 返回几天前的笔记（换筛选无效） | 搜索会话缓存键只有 关键词/排序/类型；平台把筛选绑定在 `search_id` 上，复用不同筛选的会话时新筛选被忽略 | `search_session_key` 把 `note_time`/`note_range`/`pos_distance`/`geo` 纳入键；单测 + mock 断言（换筛选重新预热并换 `search_id`） |
+| `track` / `note` 仅凭 note_id 解析 token 时报 `note page request failed (HTTP 302)` | 客户端不跟随重定向；新版笔记页无 token 访问会 302 到 `/404?...&error_code=300031`（当前笔记暂时无法浏览） | 3xx 文案改为可操作提示（带 xsec_token 的分享链接 / 本人笔记先 `user me --notes` 缓存 token）；`ensure_note_token` 与 MCP 3 处先查 `XsecTokenCache` 再走 HTML；`track --all` 复用同一链路 |
+| `creator notes` 恒返回空 `items`（接口本身有数据） | `get_all_posted_notes` 的 `aggregate()` 把 notes 放顶层，CLI/MCP 却用 `result.data()`（`json["data"]`）取，永远取不到 | `aggregate()` 统一包在 `data` 下；mock 分页测试；修复后真实返回带 `view_count` 的作品列表 |
+| `creator publish` 默认 `--privacy 1`（仅自己可见）且无提醒 | clap 默认沿用上游 demo 的 1，易把"试发"当发布 | 默认改 `0` 公开；显式 `--privacy 1` 时 dry-run 与发布结果输出 `privacy_warning`；README / skill 同步 |
+| 文档二进制体积 14.6 MB 与实际不一致 | Phase 1 实测后又有 Phase 2/3 改动 | 4a3f5be 重建实测 16.2 MB，`docs/benchmark.md` 已更新 |
+
+验证：`cargo fmt --all -- --check` / `cargo clippy --workspace --all-targets -- -D warnings` / `cargo test --workspace --locked` 全绿；KAT + b1 链通过；真实账号验证 `creator notes` 返回 30 条（含 `view_count`）、换筛选搜索开新会话、无 token 笔记报错为可操作文案。
 
 ## 2. 微基准（本机 macOS arm64 / Apple M5，release，2026-12-25）
 

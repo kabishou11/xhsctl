@@ -98,3 +98,14 @@ M10 新增护栏（待风控恢复后再做真实账号低频验证）：
 | 发布前检查 | 发布包（标题 20 字 / 正文 383 字 / 5 张 1080×1440 PNG / 5 个话题 / `--privacy 1`）`--dry-run` 7 项检查全部通过 |
 | 单次发布 | `xhsctl creator publish --yes --privacy 1` 单次执行成功（图文 5 图），返回 `success=true` 与 `note_id`；审计四态出现 `creator_publish attempt → success`，本地 `publish_history` 已登记；未重复提交 |
 | 结论 | Creator 登录与图文发布链路已通过真实账号验证（仅自己可见）；后续继续遵守单次、人工确认、审计与限流 0.5 rps 约定 |
+
+## 2026-12-25 · 实测发现并修复的 4 个缺陷
+
+| 项 | 现象 | 根因与修复 |
+|---|---|---|
+| 搜索时间筛选 | `search --sort 2 --note-time 1` 返回 2–4 天前的笔记（与不带筛选的结果相同） | 根因：搜索会话缓存键只有 关键词/排序/类型，平台把筛选绑定在 `search_id` 上，复用旧会话时新筛选被忽略。修复：`search_session_key` 把 `note_time`/`note_range`/`pos_distance`/`geo` 纳入键（任一不同都开新会话）。实测：同关键词换 `--note-time 3` 后开新会话、结果不同 |
+| 笔记页 302 | 仅凭 note_id 解析 `xsec_token` 时 `note page request failed (HTTP 302)` | 根因：新版笔记页无 token 访问会 302 到 `/404?...&error_code=300031`（当前笔记暂时无法浏览）。修复：3xx 文案改为可操作提示（改用带 xsec_token 的分享链接 / 本人笔记先 `user me --notes` 缓存 token）；`ensure_note_token` 与 MCP 3 处先查 `XsecTokenCache`（DB/索引）再走 HTML；`track --all` 走同一链路 |
+| Creator 作品列表 | `creator notes` 一直返回 `items: []`（接口本身有数据） | 根因：`get_all_posted_notes` 的 `aggregate()` 把 notes 放在 json 顶层，CLI/MCP 却用 `result.data()`（`json["data"]`）取。修复：统一包在 `data` 下。实测：修复后返回笔记列表，并附带 `view_count`（作品浏览量）、`likes`、`collected_count` 等字段 |
+| 发布可见范围 | `creator publish` 默认 `--privacy 1`（仅自己可见）且无任何提醒，容易把"试发"当发布 | 修复：默认改为 `0` 公开；显式 `--privacy 1` 时 dry-run 与发布结果输出 `privacy_warning`（仅自己可见不会进入推荐/搜索） |
+
+同日运维记录：`risk verify --qr` 验证单号放置过久会失效（`redcaptcha qr/init` 只回「为了您的账号安全，请退出应用重新操作」）→ 需 `risk clear` 后用一次只读请求刷新 verifyuuid 再生成二维码；二维码 180 秒过期需用户在场时生成。

@@ -290,7 +290,7 @@ xhsctl skill install                           # 安装 SKILL.md 到 ~/.agents/s
 
 </details>
 
-> 发布默认 dry-run 预览；`--privacy 1` 仅自己可见，`0` 公开。发布前 7 项检查未过会阻止 `--yes`。
+> 发布默认 dry-run 预览；`--privacy` 默认 `0` 公开（`1` 仅自己可见，输出会给出 `privacy_warning` 提醒不会获得曝光）。发布前 7 项检查未过会阻止 `--yes`。
 
 ---
 

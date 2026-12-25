@@ -976,7 +976,8 @@ fn aggregate(success: bool, msg: String, notes: Vec<Value>) -> ApiResult {
     ApiResult {
         success,
         msg,
-        json: json!({"notes": notes}),
+        // 与其它接口一致放在 `data` 下：CLI/MCP 统一用 `result.data()` 取 `notes`
+        json: json!({"data": {"notes": notes}}),
     }
 }
 

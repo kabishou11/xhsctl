@@ -6,6 +6,8 @@
   **小红书运营的 AI 原生控制面**
   一个 Rust 单二进制，同时是 **CLI**、**stdio MCP** 和 **Streamable HTTP MCP**，给人和 AI Agent 用。
 
+  **简体中文** · [English](README.en.md)
+
   [![CI](https://github.com/kabishou11/xhsctl/actions/workflows/ci.yml/badge.svg)](https://github.com/kabishou11/xhsctl/actions/workflows/ci.yml)
   ![Rust](https://img.shields.io/badge/Rust-stable-orange?logo=rust)
   ![MCP](https://img.shields.io/badge/MCP-stdio%20%2B%20HTTP-blue)

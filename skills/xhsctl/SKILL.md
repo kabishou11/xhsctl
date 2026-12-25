@@ -50,10 +50,12 @@ xhsctl track --all --limit 50                       # 批量刷新（token 失�
 xhsctl track --all --stale-hours 24                 # 只刷新过期样本（跳过刚采样的笔记）
 xhsctl track --file notes.txt                       # 批量追踪文件（每行一个引用）
 
-# 5) 复盘（纯本地）
+# 5) 复盘（纯本地 + Creator 官方口径）
 xhsctl report --days 7                              # 速率/每日分桶/拐点/同账号排名/互动构成
 xhsctl report --days 7 --html report.html           # 额外导出自包含 HTML 复盘报告
 xhsctl overview --days 7 --offline                  # 近 7 天表现（--offline 不查通知）
+xhsctl creator stats --period seven                 # 官方创作者数据中心：15 项指标 + 每日趋势
+xhsctl creator notes --with-metrics --limit 20      # 单篇笔记浏览/互动/封面点击率（找爆款与拖后腿）
 xhsctl export --out report.csv --series             # 时间序列 CSV；--json 写 JSON；--xlsx 写 Excel（Notes/Series 工作表）
 
 # 6) 互动与私域（只读）
@@ -75,25 +77,28 @@ xhsctl im inbox --limit 20                          # 私信未读会话 + 待�
 | 发现 | `discover trending` / `channels` / `board <user_id>` / `dqa <source>` / `suggest "关键词"`；`feed --category food|fashion|cosmetics|movie|career|love|home|gaming|travel|fitness` 热榜频道别名 |
 | 选题与对标 | `research "词" [--sort N] [--note-time N] [--note-type N] [--save] [--md file]`、`topic add|list|update|remove|calendar`（`--plan-date` 校验 YYYY-MM-DD）、`benchmark add|list|remove`、`benchmark analyze <user> [--limit N] [--md file]`（只读互动分布/词频/代表笔记 + Markdown 简报）；`overview` 展示待发选题；`creator publish --from-topic` 带入标题/结论并自动关联，`--topic-id` 成功后回写选题为已发布 |
 | 蒲公英 / 千帆（只读） | `pgy categories|users|user|fans|fans-history|notes|self-info`、`qf categories|users|user|cooperation|shop|item|fans` |
+| Creator 数据分析 | `creator profile`（粉丝/赞藏/等级）、`creator stats --period seven|thirty`（15 项指标 + 每日趋势）、`creator notes --with-metrics --limit N`（单篇浏览/互动/封面点击率）、`creator note-detail <note_id|URL>`（基础/流量来源/人群画像/趋势四段） |
 | 批量采集 | `collect note <引用>`（单篇归档，含 note.md）、`collect user <url>`、`collect search "词"`（`--out`、`--limit`、`--with-media`、`--xlsx` 另写 `notes.xlsx`、`--no-detail` 跳过逐条详情快速导出、`--sort/--note-time/--note-type` 筛选） |
 | 追踪 / 复盘 | `track <url>`、`track --file <file>`、`track --all [--stale-hours N]`、`report --days 7 [--html file] [--xlsx file]`、`overview [--offline] [--md file]`（本地表现 + 运维状态 + 在线账号/通知，Markdown 概览）、`export`（CSV/JSON/XLSX） |
 | 数据库维护 | `db backup --out file`、`db restore file --yes` |
 | 素材 / 发布历史 | `asset add|scan|list|remove`、`creator history`、`creator publish ... [--asset-ids 1,2]`、`creator retry <id> --yes`（复用已上传 fileIds 重试提交） |
 | 通知 / 私信 / 直播 | `notify unread|mentions|likes|connections|inbox`、`im chats|history|unread|following|inbox`、`live categories|square|room|listen` |
 | 下载去水印 | `xhsctl download <url> --out dir` |
-| 审计 / 风控 | `xhsctl audit list`、`risk status|verify|clear` |
+| 审计 / 风控 | `xhsctl audit list`、`risk status|verify|clear`（`risk verify --qr` 官方 redcaptcha 扫码验证） |
+| OpenCLI 桥（可选） | `xhsctl ext status`、`xhsctl ext opencli xiaohongshu <只读命令>`（白名单只读桥接）、`xhsctl ask "问题"`（点点问答，聚合小红书真实帖）；需另装 `npm install -g @jackwener/opencli`，未安装不影响 xhsctl 本体 |
 | 终端体验 | `xhsctl completions bash|zsh|fish|powershell|elvish` 输出补全脚本（直接写 stdout） |
 | MCP | `xhsctl mcp`（stdio）、`xhsctl mcp --http 127.0.0.1:8765`（非回环需 `--token`） |
 
 所有命令支持 `--format auto|json|table`（`auto`：终端表格、管道 JSON 信封
 `{ok, schema_version, data, error, meta}`）。列表命令的 `meta` 常带 `truncated`（触达上限）。
+`search` / `user` / `feed` 的 JSON 额外附扁平 `rows`；`note` 附 `summary`——给 Agent 直接消费，不必解析嵌套 `note_card`。
 
 ## 退出码
 
 `0` 成功 · `1` 通用 · `2` 用法 · `3` 未登录 · `4` 限流 · `5` 不存在 ·
 `6` 风控验证（交人工）· `7` 协议漂移 · `8` 写操作被拦截
 
-## MCP 工具（45 个只读）
+## MCP 工具（49 个只读）
 
 - 基础：`xhs_status` · `xhs_doctor` · `xhs_risk_status` · `xhs_get_me` · `xhs_download_note`
 - 搜索与发现：`xhs_search_notes` · `xhs_search_users` · `xhs_search_suggest` · `xhs_search_filter` · `xhs_get_trending` · `xhs_search_onebox` · `xhs_get_feed_channels` · `xhs_get_user_board`
@@ -101,9 +106,22 @@ xhsctl im inbox --limit 20                          # 私信未读会话 + 待�
 - 笔记与用户：`xhs_get_note` · `xhs_get_note_comments` · `xhs_comment_analysis` · `xhs_get_user` · `xhs_get_user_notes` · `xhs_get_user_likes` · `xhs_get_user_collects` · `xhs_get_feed`
 - 调研与运营：`xhs_research` · `xhs_list_tracked` · `xhs_report` · `xhs_audit_list` · `xhs_list_topics` · `xhs_topic_calendar` · `xhs_list_benchmarks` · `xhs_list_assets` · `xhs_list_publish_history` · `xhs_analyze_user` · `xhs_publish_preview`
 - 通知与创作：`xhs_get_notifications` · `xhs_get_notifications_detail` · `xhs_get_inbox` · `xhs_get_creator_me` · `xhs_get_creator_notes` · `xhs_get_creator_topics`
+- Creator 数据分析：`xhs_get_creator_profile` · `xhs_get_creator_stats`（period: seven/thirty）· `xhs_get_creator_note_detail`（note_id 或 Creator 详情 URL）· `xhs_get_creator_notes_metrics`
 - 私域与竞品：`xhs_live_categories` · `xhs_live_room` · `xhs_im_chats` · `xhs_im_history` · `xhs_pgy_users` · `xhs_pgy_user_detail` · `xhs_qf_users`
 
 写操作（点赞/收藏/评论/关注/私信发送/发布提交/蒲公英邀请）不在 MCP 暴露；`xhs_publish_preview` 是纯本地预览。
+
+## MCP Prompts 与 Resources
+
+除工具外，MCP 服务器还提供 4 个工作流提示词与 4 个本地资源（支持 prompts/resources 的客户端可用）：
+
+- Prompts：`xhs-research-brief`（关键词调研简报）、`xhs-weekly-review`（N 天数据复盘）、`xhs-publish-check`（发布前检查单）、`xhs-account-audit`（账号体检）。
+- Resources：`xhsctl://guide`（本指南全文）、`xhsctl://operations`（运营 playbook）、`xhsctl://status`（实时本地状态 JSON）、`xhsctl://doctor`（自检结果）。
+
+## 与 OpenCLI 双向互通（可选）
+
+- **正向桥**：`xhsctl ext opencli xiaohongshu <只读命令>` / `xhsctl ask "问题"`，借用 OpenCLI 的浏览器引擎跑浏览器专属命令（写入/互动命令不在白名单）。
+- **反向适配**：仓库 `integrations/opencli/xhsctl/` 把 xhsctl 注册为 OpenCLI 站点（`opencli xhsctl search ...` 等 7 个只读命令），见 `integrations/opencli/README.md`。
 
 ## 省上下文示例
 
@@ -127,6 +145,7 @@ xhsctl im inbox --limit 20                          # 私信未读会话 + 待�
 1. 停止调用（命令已退出码 6，自动写 `~/.xhsctl/risk.json`，后续命令本地拦截，不重试不绕过）。
 2. 461/471 是 Web antiSpider 验证，App 通知中心可能无消息；运行 `xhsctl risk verify --qr` 生成官方 redcaptcha 二维码，用官方 App 扫码并在手机确认（人工验证，成功自动解除暂停并限流减半）；或浏览器打开 xiaohongshu.com 完成安全验证。
 3. 验证完成后 `xhsctl risk clear`（限流减半 0.5 rps），再用 `xhsctl me` 单条低频确认恢复。
+4. **新注册账号注意**：浏览器正常、`me` 正常但数据接口（`user --notes`/`search`）461，且 `risk verify --qr` 提示"平台拒绝为本会话签发验证码"时，多为新号信任分不足被拒自助验证——不是工具坏了。先在官方 App 正常使用数天（完善资料、浏览、发布）再试，期间不要反复触发请求。
 
 ## 最佳实践
 

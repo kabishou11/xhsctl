@@ -10,6 +10,9 @@
   ![Rust](https://img.shields.io/badge/Rust-stable-orange?logo=rust)
   ![MCP](https://img.shields.io/badge/MCP-stdio%20%2B%20HTTP-blue)
   ![Tools](https://img.shields.io/badge/MCP%20tools-49%20read--only-blueviolet)
+  ![Prompts](https://img.shields.io/badge/MCP-4%20prompts%20%2B%204%20resources-9cf)
+  ![OpenCLI](https://img.shields.io/badge/OpenCLI-optional%20bridge%20%2B%20adapter-teal)
+  ![Skills](https://img.shields.io/badge/Agent%20skills-2%20bundled-yellow)
   ![License](https://img.shields.io/badge/license-Non--Commercial-red)
   ![Version](https://img.shields.io/badge/version-0.1.0-blue)
 
@@ -192,6 +195,23 @@ xhsctl ext opencli xiaohongshu live-comments <room-url>
 - 不安装 OpenCLI 不影响 xhsctl 任何核心功能；OpenCLI 使用你自己的 Chrome 登录态，隐私与合规由你自行判断。
 - Agent 侧可以在同一客户端同时启用 **xhsctl MCP** 与 **OpenCLI 浏览器 skill**：确定性信息查询/数据分析走 xhsctl，浏览器专属能力走 OpenCLI。
 
+### 反向：把 xhsctl 注册为 OpenCLI 站点
+
+仓库内置反向适配器（[integrations/opencli/](integrations/opencli/README.md)），让已有 OpenCLI 工作流的 Agent 直接调用 xhsctl 的纯 API 能力（无浏览器、走 xhsctl 自己的限流/风控）：
+
+```bash
+ln -s "$(pwd)/integrations/opencli/xhsctl" ~/.opencli/clis/xhsctl
+opencli adapter check xhsctl          # 7 个命令，0 错误
+opencli xhsctl search "咖啡" --limit 5
+opencli xhsctl creator-stats --period seven
+```
+
+提供 `search / note / comments / profile / creator-stats / creator-notes / creator-note-detail` 7 个只读命令；xhsctl 错误自动映射为 OpenCLI 错误码与 sysexits 退出码。已在 opencli 2.2.0 + 真实账号端到端验证。
+
+### 随二进制分发的 Agent Skills
+
+仓库 `skills/` 下带两份即插即用技能（[`xhsctl`](skills/xhsctl/SKILL.md) 用法速查、[`xhs-operations`](skills/xhs-operations/SKILL.md) 运营 playbook），复制进 `~/.agents/skills/` 即可；MCP 资源 `xhsctl://guide` / `xhsctl://operations` 与其同源，升级二进制即自动更新。
+
 ---
 
 <a id="upstream"></a>
@@ -354,6 +374,11 @@ xhsctl skill install                           # 安装 SKILL.md 到 ~/.agents/s
 ## MCP 工具（49 个只读）
 
 覆盖 6 类：状态/自检、搜索与发现、笔记与用户、调研与运营、通知与创作、私域与竞品。列表/检索类工具按需支持 `limit` / `fields` / `summary`；写操作（点赞、评论、关注、私信发送、发布提交、蒲公英邀请）**刻意不在 MCP 暴露**。
+
+除工具外，服务器还提供 **4 个工作流 Prompts** 与 **4 个本地 Resources**（支持 prompts/resources 能力的客户端可用）：
+
+- **Prompts**：`xhs-research-brief`（关键词调研简报）、`xhs-weekly-review`（N 天数据复盘）、`xhs-publish-check`（发布前检查单）、`xhs-account-audit`（账号体检）——把常用运营流程做成一键展开的中文提示词模板。
+- **Resources**：`xhsctl://guide`（使用指南全文）、`xhsctl://operations`（运营 playbook）、`xhsctl://status`（实时本地状态 JSON）、`xhsctl://doctor`（自检结果）。
 
 <details>
 <summary><b>查看全部 49 个只读工具</b></summary>

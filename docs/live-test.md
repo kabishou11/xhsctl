@@ -121,3 +121,15 @@ M10 新增护栏（待风控恢复后再做真实账号低频验证）：
 | 单篇详情 | `creator note-detail <id>` 成功：返回 note_info（type=NORMAL、desc、cover、post_time）、stats（平台 `-1` 归一化为 null）、audience（`no_data` 提示）与 raw 四段响应 |
 | 归一化修正 | 详情 `note_info` 无独立 title 字段，归一化回退 `desc` 首行作为标题；四个请求均计入限流/预算（每次 1 请求） |
 | 结论 | Creator Center 数据总览、逐篇指标、单篇详情、账号资料均已在真实账号验证；不依赖浏览器/Node/Chrome 扩展 |
+
+## 2026-12-25 · OpenCLI 反向适配器真实账号端到端验证
+
+| 项 | 结果 |
+|---|---|
+| 环境 | opencli 2.2.0（npm 临时安装，`OPENCLI_CONFIG_DIR` 隔离目录 + 符号链接 `~/.opencli/clis/xhsctl` → 仓库 `integrations/opencli/xhsctl/`）；`XHSCTL_BIN` 指向本地 debug 二进制 |
+| 适配器校验 | `opencli adapter check xhsctl`：7 个命令，0 errors / 0 warnings |
+| 前置状态 | `risk status` active=false（0.5 rps 降速）；预算 487/800 |
+| 搜索链路 | `opencli xhsctl search "咖啡" --limit 3` 成功：返回 3 条真实笔记行（title/author/likes/collects/url 齐全），信封解析与行映射正确 |
+| Creator 链路 | `opencli xhsctl creator-stats --period seven` 成功：15 项指标 + 7 天趋势逐行返回（观看 39835、曝光 174356 等，与同日直连结果一致） |
+| 消耗 | 2 个 API 请求（各计 1 次预算），未触发风控 |
+| 结论 | 反向适配器（xhsctl 作为 OpenCLI 站点）真实打通；浏览器专属命令仍应走正向桥 `xhsctl ext opencli xiaohongshu ...` |

@@ -81,6 +81,7 @@
 - **不强依赖，做只读桥**：`xhsctl ask` 与 `xhsctl ext opencli xiaohongshu <read-command>` 在检测到本机安装 OpenCLI 时，可把文档中浏览器专属的只读能力（如点点 `ask`、页面级 `suggest`、`live-comments`）接入 xhsctl 的统一 JSON 信封；不安装则不影响核心功能。
 - **写入边界不放宽**：桥接只允许白名单内的小红书只读/问答命令；评论、关注、发布、删除等写入命令被拒绝；本地风控暂停时同样拒绝调用。
 - **Agent 侧互补**：xhsctl 提供 49 个只读 MCP 工具与本地运营数据层；OpenCLI 提供 170+ 站点浏览器自动化 skill。同一个 Claude Code / Codex / Cursor 可以同时接入两者，按“确定性查询走 xhsctl、浏览器专属/其他站点走 OpenCLI”分工。
+- **反向适配**：仓库 `integrations/opencli/xhsctl/` 把 xhsctl 注册为 OpenCLI 站点（`opencli xhsctl search/creator-stats/...`，7 个只读命令，错误映射 sysexits 退出码），已在 opencli 2.2.0 + 真实账号验证；见 `integrations/opencli/README.md`。
 
 ## 5. 两个诚实的提醒
 

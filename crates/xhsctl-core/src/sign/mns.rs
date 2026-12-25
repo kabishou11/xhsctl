@@ -179,12 +179,18 @@ fn le64(value: u64) -> [u8; 8] {
 /// 把一次签名的输入打包成 144 字节的 TLV 明文。
 pub fn pack_plaintext(input: &MnsInput<'_>) -> Result<Vec<u8>, MnsError> {
     let version_key = (input.version & 0xff) as u8;
-    let full = format!("{}{}", input.api, input.data);
-    let md5_full = input.md5_full.unwrap_or_else(|| md5(full.as_bytes()));
+    // 调用方（如 sign_full）通常已算好摘要与长度：只有缺字段时才拼接 `api + data`。
+    let (md5_full, full_len) = match (input.md5_full, input.full_len) {
+        (Some(md5_full), Some(full_len)) => (md5_full, full_len),
+        (md5_full_opt, full_len_opt) => {
+            let full = format!("{}{}", input.api, input.data);
+            (
+                md5_full_opt.unwrap_or_else(|| md5(full.as_bytes())),
+                full_len_opt.unwrap_or_else(|| u32::try_from(full.len()).unwrap_or(u32::MAX)),
+            )
+        }
+    };
     let md5_url = input.md5_url.unwrap_or_else(|| md5(input.api.as_bytes()));
-    let full_len = input
-        .full_len
-        .unwrap_or_else(|| u32::try_from(full.len()).unwrap_or(u32::MAX));
 
     // 设备签名：DS 未就绪时直接用 md5(api)；否则取调用方给的，或用静态哈希算
     let mut raw_ds_sig: Vec<u8> = if input.device_tag == "nop" {
@@ -392,6 +398,23 @@ mod tests {
             md5_url: None,
             ds_sig: DsSig::Static,
         }
+    }
+
+    #[test]
+    fn precomputed_digest_and_length_match_lazy_path() {
+        let mut input = sample_input("a3");
+        let lazy = pack_plaintext(&input).expect("现场计算");
+        let full = format!("{}{}", input.api, input.data);
+        input.md5_full = Some(md5(full.as_bytes()));
+        input.full_len = Some(u32::try_from(full.len()).expect("长度"));
+        let precomputed = pack_plaintext(&input).expect("预计算");
+        assert_eq!(precomputed, lazy);
+        // 只给其中一项也要正确补齐另一项
+        input.full_len = None;
+        assert_eq!(pack_plaintext(&input).expect("只给 md5"), lazy);
+        input.md5_full = None;
+        input.full_len = Some(u32::try_from(full.len()).expect("长度"));
+        assert_eq!(pack_plaintext(&input).expect("只给长度"), lazy);
     }
 
     #[test]

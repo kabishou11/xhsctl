@@ -6,7 +6,7 @@ use base64::Engine as _;
 use serde_json::{Map, Value};
 
 use crate::sign::encoding::{ALPHABET_XS, custom_b64};
-use crate::sign::hash::{md5, sha1};
+use crate::sign::hash::{md5, md5_two, sha1};
 use crate::sign::mns::{DsSig, Keystreams, MnsError, MnsInput, Tier, sign_tier};
 use crate::sign::xs_common::{XsCommonOptions, xs_common};
 
@@ -221,8 +221,7 @@ pub struct SignFullOutput {
 /// 把 MNS、信封、`x-s-common` 拼成一组完整的签名头。
 pub fn sign_full(input: &SignFullInput<'_>) -> Result<SignFullOutput, MnsError> {
     let data_str = input.body.as_str();
-    let full = format!("{}{}", input.api, data_str);
-    let md5_full = md5(full.as_bytes());
+    let md5_full = md5_two(input.api.as_bytes(), data_str.as_bytes());
     let md5_url = md5(input.api.as_bytes());
 
     // 设备签名的优先级（nop 最先，其次调用方给的，最后静态哈希）由 pack_plaintext 统一裁决
@@ -239,7 +238,9 @@ pub fn sign_full(input: &SignFullInput<'_>) -> Result<SignFullOutput, MnsError> 
             seq: input.seq,
             env_const: input.env_const,
             env_fp_tail: input.env_fp_tail,
-            full_len: Some(u32::try_from(full.len()).unwrap_or(u32::MAX)),
+            full_len: Some(
+                u32::try_from(input.api.len().saturating_add(data_str.len())).unwrap_or(u32::MAX),
+            ),
             md5_full: Some(md5_full),
             md5_url: Some(md5_url),
             ds_sig: input.ds_sig,

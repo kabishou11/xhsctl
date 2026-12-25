@@ -12,6 +12,15 @@ pub fn md5(data: &[u8]) -> [u8; 16] {
     hasher.finalize().into()
 }
 
+/// 两段字节直接拼接后的 MD5（等价于 `md5(first ++ second)`，不构造中间字符串）。
+#[must_use]
+pub fn md5_two(first: &[u8], second: &[u8]) -> [u8; 16] {
+    let mut hasher = Md5::new();
+    hasher.update(first);
+    hasher.update(second);
+    hasher.finalize().into()
+}
+
 /// SHA-1 摘要，20 字节。
 #[must_use]
 pub fn sha1(data: &[u8]) -> [u8; 20] {
@@ -177,6 +186,26 @@ mod tests {
             md5(b"abc").to_vec(),
             hex("900150983cd24fb0d6963f7d28e17f72")
         );
+    }
+
+    #[test]
+    fn md5_two_matches_concatenation() {
+        for (first, second) in [
+            ("", ""),
+            ("api", ""),
+            ("", "body"),
+            (
+                "/api/sns/web/v1/search/notes",
+                r#"{"keyword":"咖啡","page":1}"#,
+            ),
+        ] {
+            let concatenated = format!("{first}{second}");
+            assert_eq!(
+                md5_two(first.as_bytes(), second.as_bytes()),
+                md5(concatenated.as_bytes()),
+                "first={first:?} second={second:?}"
+            );
+        }
     }
 
     #[test]

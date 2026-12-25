@@ -2090,6 +2090,7 @@ pub(crate) fn risk_status_data() -> Result<Value, CtlError> {
 }
 
 /// 官方 redcaptcha 二维码验证（人工用 App 扫码确认；成功后解除本地暂停并启用限流减半）。
+#[expect(clippy::too_many_lines)]
 async fn cmd_risk_verify_qr() -> Result<(Value, Value), CtlError> {
     let store = RiskStore::default_location();
     let mut state = store.load().map_err(store_err)?.unwrap_or_default();
@@ -2126,10 +2127,23 @@ async fn cmd_risk_verify_qr() -> Result<(Value, Value), CtlError> {
                 "风控二维码验证超时（180 秒），请重新运行 xhsctl risk verify --qr",
             ));
         }
-        let rid = client
+        let rid = match client
             .risk_qr_init(&verify_uuid, &verify_type, &verify_biz)
             .await
-            .map_err(|err| login_err(&err))?;
+        {
+            Ok(rid) => rid,
+            // 平台拒发验证码：多为新注册/低信任账号连自助验证通道都没有。
+            Err(xhsctl_core::api::PcLoginError::BadResponse(msg)) if msg.contains("未返回 rid") =>
+            {
+                return Err(CtlError::failure(format!(
+                    "生成验证二维码失败：平台拒绝为本会话签发验证码（{msg}）"
+                ))
+                .with_hint(
+                    "这通常不是工具故障：浏览器与 me 接口均正常时，多为新注册账号/低信任环境被风控拒绝自助验证（App 内没有验证入口是同一原因）。建议先在官方 App 正常使用数天（完善资料、浏览、发布）后再 risk clear 重试；期间保持本地暂停与降速保护，不要反复触发请求",
+                ));
+            }
+            Err(err) => return Err(login_err(&err)),
+        };
         let qr_url = format!(
             "https://www.xiaohongshu.com/web-login/qrcode-transfer?rid={rid}&verifyUuid={verify_uuid}&verifyType={verify_type}"
         );

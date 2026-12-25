@@ -7,7 +7,6 @@
 use std::collections::HashMap;
 
 use indexmap::IndexMap;
-use serde::{Deserialize, Serialize};
 
 /// 只按 host 存放的 Cookie 名。
 pub const HOST_ONLY_COOKIE_NAMES: &[&str] = &["acw_tc"];
@@ -38,20 +37,6 @@ pub const CREATOR_DOCUMENT_COOKIE_ORDER: &[&str] = &[
     "loadts",
 ];
 
-/// Cookie 顺序登记的键：作用域 + host + 名字。
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-struct OrderKey {
-    scope: Scope,
-    host: String,
-    name: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-enum Scope {
-    Shared,
-    Host,
-}
-
 /// 序号导出形态：`(scope, host, name)` 三元组列表。
 pub type OrderState = Vec<(String, String, String)>;
 
@@ -60,19 +45,71 @@ pub type OrderState = Vec<(String, String, String)>;
 pub struct HostCookieStore {
     /// host 专属桶（目前只有 `acw_tc`）。
     values: IndexMap<String, IndexMap<String, String>>,
-    /// 每个名字的登记序号。
-    order: HashMap<OrderKey, u64>,
+    /// 共享 Bucket 每个名字的登记序号（共享条目的 host 恒为空串）。
+    order_shared: HashMap<String, u64>,
+    /// host 专属桶的登记序号：host → name → seq。
+    order_host: HashMap<String, HashMap<String, u64>>,
     next_order: u64,
 }
 
 /// URL 的 host，小写；解析失败返回空串。
 #[must_use]
 pub fn url_host(url: &str) -> String {
+    // 常见固定 origin（纯 ASCII 域名 + http(s)）走免分配的字符串切片快路径；
+    // 端口 / userinfo / IPv6 / IDN / 异常字符交回 Url::parse。
+    if let Some(host) = simple_http_host(url) {
+        return host.to_ascii_lowercase();
+    }
     url::Url::parse(url)
         .ok()
         .and_then(|parsed| parsed.host_str().map(ToOwned::to_owned))
         .unwrap_or_default()
         .to_lowercase()
+}
+
+fn simple_http_host(url: &str) -> Option<&str> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let host = &rest[..end];
+    let valid = !host.is_empty()
+        && host.len() <= 253
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        });
+    valid.then_some(host)
+}
+
+fn remember_shared(order: &mut HashMap<String, u64>, next_order: &mut u64, name: &str, mv: bool) {
+    if mv {
+        order.remove(name);
+    }
+    if !order.contains_key(name) {
+        *next_order += 1;
+        order.insert(name.to_owned(), *next_order);
+    }
+}
+
+fn remember_host(
+    order: &mut HashMap<String, HashMap<String, u64>>,
+    next_order: &mut u64,
+    host: &str,
+    name: &str,
+    mv: bool,
+) {
+    let bucket = order.entry(host.to_owned()).or_default();
+    if mv {
+        bucket.remove(name);
+    }
+    if !bucket.contains_key(name) {
+        *next_order += 1;
+        bucket.insert(name.to_owned(), *next_order);
+    }
 }
 
 /// 把 `name=value; name2=value2` 形式的 Cookie 串解析成有序表。
@@ -332,52 +369,38 @@ impl HostCookieStore {
     pub fn from_state(values: &IndexMap<String, String>, order: &OrderState) -> Self {
         let mut store = Self::from_cookies(values);
         if !order.is_empty() {
-            store.order.clear();
+            store.order_shared.clear();
+            store.order_host.clear();
             store.next_order = 0;
             for (scope, host, name) in order {
-                let key = OrderKey {
-                    scope: if scope == "host" {
-                        Scope::Host
-                    } else {
-                        Scope::Shared
-                    },
-                    host: host.clone(),
-                    name: name.clone(),
-                };
-                store.register(key);
+                if scope == "host" {
+                    remember_host(
+                        &mut store.order_host,
+                        &mut store.next_order,
+                        host,
+                        name,
+                        false,
+                    );
+                } else {
+                    remember_shared(&mut store.order_shared, &mut store.next_order, name, false);
+                }
             }
         }
         store
     }
 
-    fn register(&mut self, key: OrderKey) {
-        self.next_order += 1;
-        self.order.insert(key, self.next_order);
-    }
-
-    /// 登记序号：首次登记决定位置，之后不变；`mv` 为真时先删旧序号。
-    fn remember(&mut self, key: OrderKey, mv: bool) {
-        if mv {
-            self.order.remove(&key);
-        }
-        if !self.order.contains_key(&key) {
-            self.register(key);
-        }
-    }
-
     fn insert_host_cookie(&mut self, host: &str, name: String, value: String) {
+        remember_host(
+            &mut self.order_host,
+            &mut self.next_order,
+            host,
+            &name,
+            false,
+        );
         self.values
             .entry(host.to_owned())
             .or_default()
-            .insert(name.clone(), value);
-        self.remember(
-            OrderKey {
-                scope: Scope::Host,
-                host: host.to_owned(),
-                name,
-            },
-            false,
-        );
+            .insert(name, value);
     }
 
     /// 用一段响应 Cookie 更新指定 host 的桶。
@@ -412,14 +435,7 @@ impl HostCookieStore {
                 continue;
             };
             if host.is_empty() {
-                self.remember(
-                    OrderKey {
-                        scope: Scope::Shared,
-                        host: String::new(),
-                        name: (*name).to_owned(),
-                    },
-                    false,
-                );
+                remember_shared(&mut self.order_shared, &mut self.next_order, name, false);
                 shared.insert(name.to_owned(), value);
             } else {
                 self.insert_host_cookie(&host, name.to_owned(), value);
@@ -437,61 +453,47 @@ impl HostCookieStore {
         shared: &IndexMap<String, String>,
     ) -> IndexMap<String, String> {
         let host = url_host(url);
-        for name in shared.keys() {
-            self.remember(
-                OrderKey {
-                    scope: Scope::Shared,
-                    host: String::new(),
-                    name: name.clone(),
-                },
-                false,
-            );
-        }
-        if let Some(bucket) = self.values.get(&host) {
-            let names: Vec<String> = bucket.keys().cloned().collect();
-            for name in names {
-                self.remember(
-                    OrderKey {
-                        scope: Scope::Host,
-                        host: host.clone(),
-                        name,
-                    },
-                    false,
-                );
+        {
+            // 只借用 order/next_order 字段：边遍历 values 边补登记不冲突
+            let Self {
+                values,
+                order_shared,
+                order_host,
+                next_order,
+                ..
+            } = self;
+            for name in shared.keys() {
+                remember_shared(order_shared, next_order, name, false);
+            }
+            if let Some(bucket) = values.get(&host) {
+                let names: Vec<&str> = bucket.keys().map(String::as_str).collect();
+                for name in names {
+                    remember_host(order_host, next_order, &host, name, false);
+                }
             }
         }
-        let mut combined: Vec<(u64, String, String)> = Vec::new();
+        let mut entries: Vec<(u64, &str, &str)> =
+            Vec::with_capacity(shared.len() + self.values.get(&host).map_or(0, IndexMap::len));
         for (name, value) in shared {
-            let key = OrderKey {
-                scope: Scope::Shared,
-                host: String::new(),
-                name: name.clone(),
-            };
-            combined.push((
-                self.order.get(&key).copied().unwrap_or(u64::MAX),
-                name.clone(),
-                value.clone(),
-            ));
+            let seq = self.order_shared.get(name).copied().unwrap_or(u64::MAX);
+            entries.push((seq, name.as_str(), value.as_str()));
         }
         if let Some(bucket) = self.values.get(&host) {
+            let host_order = self.order_host.get(&host);
             for (name, value) in bucket {
-                let key = OrderKey {
-                    scope: Scope::Host,
-                    host: host.clone(),
-                    name: name.clone(),
-                };
-                combined.push((
-                    self.order.get(&key).copied().unwrap_or(u64::MAX),
-                    name.clone(),
-                    value.clone(),
-                ));
+                let seq = host_order
+                    .and_then(|map| map.get(name))
+                    .copied()
+                    .unwrap_or(u64::MAX);
+                entries.push((seq, name.as_str(), value.as_str()));
             }
         }
-        combined.sort_by_key(|(seq, _, _)| *seq);
+        entries.sort_by_key(|(seq, _, _)| *seq);
+        let mut combined = IndexMap::with_capacity(entries.len());
+        for (_, name, value) in entries {
+            combined.insert(name.to_owned(), value.to_owned());
+        }
         combined
-            .into_iter()
-            .map(|(_, name, value)| (name, value))
-            .collect()
     }
 
     /// 合并响应 Cookie：host 专属名进 host 桶，其余进共享桶。
@@ -508,14 +510,7 @@ impl HostCookieStore {
         let host = url_host(response_host);
         // 现有共享名先登记（同步语义）
         for name in shared.keys() {
-            self.remember(
-                OrderKey {
-                    scope: Scope::Shared,
-                    host: String::new(),
-                    name: name.clone(),
-                },
-                false,
-            );
+            remember_shared(&mut self.order_shared, &mut self.next_order, name, false);
         }
         for (name, value) in response_cookies {
             if HOST_ONLY_COOKIE_NAMES.contains(&name.as_str()) {
@@ -524,16 +519,11 @@ impl HostCookieStore {
                 }
                 continue;
             }
-            let key = OrderKey {
-                scope: Scope::Shared,
-                host: String::new(),
-                name: name.clone(),
-            };
             if append_shared.contains(&name.as_str()) && shared.contains_key(name) {
                 shared.shift_remove(name);
-                self.remember(key, true);
+                remember_shared(&mut self.order_shared, &mut self.next_order, name, true);
             } else {
-                self.remember(key, false);
+                remember_shared(&mut self.order_shared, &mut self.next_order, name, false);
             }
             shared.insert(name.clone(), value.clone());
         }
@@ -569,21 +559,19 @@ impl HostCookieStore {
     /// 导出登记序（用于持久化）。
     #[must_use]
     pub fn order_state(&self) -> OrderState {
-        let mut entries: Vec<(u64, &OrderKey)> =
-            self.order.iter().map(|(key, seq)| (*seq, key)).collect();
-        entries.sort_by_key(|(seq, _)| *seq);
+        let mut entries: Vec<(u64, &str, &str, &str)> = Vec::new();
+        for (name, seq) in &self.order_shared {
+            entries.push((*seq, "shared", "", name.as_str()));
+        }
+        for (host, bucket) in &self.order_host {
+            for (name, seq) in bucket {
+                entries.push((*seq, "host", host.as_str(), name.as_str()));
+            }
+        }
+        entries.sort_by_key(|(seq, _, _, _)| *seq);
         entries
             .into_iter()
-            .map(|(_, key)| {
-                (
-                    match key.scope {
-                        Scope::Shared => "shared".to_owned(),
-                        Scope::Host => "host".to_owned(),
-                    },
-                    key.host.clone(),
-                    key.name.clone(),
-                )
-            })
+            .map(|(_, scope, host, name)| (scope.to_owned(), host.to_owned(), name.to_owned()))
             .collect()
     }
 }
@@ -750,6 +738,31 @@ mod tests {
         );
         assert_eq!(url_host("edith.xiaohongshu.com"), "");
         assert_eq!(url_host("not a url"), "");
+    }
+
+    #[test]
+    fn url_host_fast_path_matches_url_parser() {
+        for url in [
+            "https://edith.xiaohongshu.com/api/sns/web/v1/feed",
+            "https://EDIT.XIAOHONGSHU.COM/path",
+            "http://www.xiaohongshu.com/?a=1",
+            "https://www.xiaohongshu.com/x#frag",
+            "https://edith.xiaohongshu.com:8443/x",
+            "https://user@edith.xiaohongshu.com/x",
+            "https://[::1]/x",
+            "https://例え.jp/x",
+            "https://example..com/x",
+            "https://example.com\\x",
+            "edith.xiaohongshu.com",
+            "not a url",
+        ] {
+            let expected = url::Url::parse(url)
+                .ok()
+                .and_then(|parsed| parsed.host_str().map(ToOwned::to_owned))
+                .unwrap_or_default()
+                .to_lowercase();
+            assert_eq!(url_host(url), expected, "url={url}");
+        }
     }
 
     #[test]

@@ -2,6 +2,8 @@
 //!
 //! 纯状态对象，不做 I/O；登录链与业务层在它之上取签名材料、回写 Cookie。
 
+use std::sync::Arc;
+
 use indexmap::IndexMap;
 
 use crate::http::cookies::{cookie_header, parse_cookie_kv_strict, pc_document_cookie};
@@ -26,10 +28,10 @@ pub struct PcDeviceProfile {
     pub session_storage: IndexMap<String, String>,
     /// 非空时 `current_b1` 恒返回它。
     pub fixed_b1: String,
-    /// 当前 Web 构建号。
-    pub web_build: String,
-    /// 随 `web_build` 联动的版本组。
-    pub release: PcReleaseProfile,
+    /// 当前 Web 构建号（与签名上下文共享）。
+    pub web_build: Arc<str>,
+    /// 随 `web_build` 联动的版本组（共享只读，请求上下文按 Arc 复用）。
+    pub release: Arc<PcReleaseProfile>,
     /// 默认 b1 状态（业务请求逐次现算）。
     pub b1_state: PcB1RuntimeState,
     /// 会话状态机。
@@ -97,13 +99,13 @@ impl PcDeviceProfile {
         } else {
             input.web_build.clone()
         };
-        let release = PcReleaseProfile::v6_57_6().sync_for_web_build(&web_build);
+        let release = Arc::new(PcReleaseProfile::v6_57_6().sync_for_web_build(&web_build));
         let mut profile = Self {
             cookie_map,
             local_storage,
             session_storage,
             fixed_b1: input.fixed_b1.clone(),
-            web_build: web_build.clone(),
+            web_build: web_build.into(),
             release,
             b1_state,
             session,
@@ -132,9 +134,10 @@ impl PcDeviceProfile {
         let mut session_storage = IndexMap::new();
         Self::sync_storage(&session, &mut local_storage, &mut session_storage);
         let release = PcReleaseProfile::v6_57_6();
+        let web_build = Arc::from(release.web_build.as_str());
         Self {
-            web_build: release.web_build.clone(),
-            release,
+            web_build,
+            release: Arc::new(release),
             cookie_map: IndexMap::new(),
             local_storage,
             session_storage,
@@ -204,8 +207,8 @@ impl PcDeviceProfile {
         };
         // webBuild 非空 → 联动版本组
         if let Some(web_build) = value_of(&self.cookie_map, "webBuild") {
-            self.web_build.clone_from(&web_build);
-            self.release = PcReleaseProfile::v6_57_6().sync_for_web_build(&web_build);
+            self.release = Arc::new(PcReleaseProfile::v6_57_6().sync_for_web_build(&web_build));
+            self.web_build = Arc::from(web_build);
         }
         if let Some(loadts) = value_of(&self.cookie_map, "loadts")
             && let Ok(loadts) = loadts.trim().parse::<i64>()
@@ -288,7 +291,7 @@ impl PcDeviceProfile {
             &mut self.session,
             &self.mns_stages,
             &self.release,
-            &self.web_build,
+            self.web_build.clone(),
             web_ssk,
         )
     }
@@ -340,7 +343,7 @@ impl PcDeviceProfile {
     pub fn state_snapshot(&mut self) -> serde_json::Value {
         let mut snapshot = self.session.snapshot();
         if let Some(map) = snapshot.as_object_mut() {
-            map.insert("webBuild".to_owned(), self.web_build.clone().into());
+            map.insert("webBuild".to_owned(), self.web_build.to_string().into());
             map.insert("xsecappid".to_owned(), self.release.app_id.clone().into());
         }
         snapshot
@@ -369,7 +372,7 @@ mod tests {
         assert_eq!(profile.session.dsllt, 111, "localStorage dsllt");
         assert_eq!(profile.session.ets, 333);
         assert!(profile.session.fingerprint_ready, "gid");
-        assert_eq!(profile.web_build, "6.32.2");
+        assert_eq!(profile.web_build.as_ref(), "6.32.2");
         assert_eq!(profile.release.sign_version, "4.3.7", "版本组联动");
         assert_eq!(
             profile

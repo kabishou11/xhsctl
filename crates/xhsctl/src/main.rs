@@ -2380,7 +2380,7 @@ async fn save_pc_session(client: &PcLoginClient, login_source: &str) -> Result<S
         session_storage: profile.session_storage.clone(),
         dsl: profile.dsl.clone(),
         fixed_b1: String::new(),
-        web_build: profile.web_build.clone(),
+        web_build: profile.web_build.to_string(),
     };
     let auth = PcAuth::new(&input).map_err(|err| auth_err(&err))?;
     let mut api = PcApi::new(auth).map_err(|err| api_err(&err))?;

@@ -166,7 +166,10 @@ pub fn generate_request_params<'a>(
         ("referer".to_owned(), PC_REFERER.to_owned()),
         ("x-t".to_owned(), xt),
         ("x-s-common".to_owned(), xs_common),
-        ("user-agent".to_owned(), input.context.user_agent.clone()),
+        (
+            "user-agent".to_owned(),
+            input.context.release.user_agent.clone(),
+        ),
         ("accept".to_owned(), ACCEPT_XHR.to_owned()),
         ("x-s".to_owned(), xs),
         (
@@ -188,7 +191,10 @@ pub fn generate_request_params<'a>(
             "sec-ch-ua-platform".to_owned(),
             SEC_CH_UA_PLATFORM.to_owned(),
         ));
-        headers.push(("sec-ch-ua".to_owned(), input.context.sec_ch_ua.clone()));
+        headers.push((
+            "sec-ch-ua".to_owned(),
+            input.context.release.sec_ch_ua.clone(),
+        ));
         headers.push(("sec-ch-ua-mobile".to_owned(), SEC_CH_UA_MOBILE.to_owned()));
     }
     // 有请求体才带 content-type（`{}` 也算）
@@ -243,10 +249,10 @@ fn signed_headers(
         web_ssk: input.web_ssk,
         ssk_random,
         profile: SignProfile {
-            sign_version: &context.sign_version,
-            app_id: &context.app_id,
-            platform: &context.platform,
-            web_build: &context.web_build,
+            sign_version: &context.release.sign_version,
+            app_id: &context.release.app_id,
+            platform: &context.release.platform,
+            web_build: context.web_build.as_ref(),
         },
     })?;
     let xs_common = output.xs_common.ok_or(ParamsError::MissingXsCommon)?;
@@ -268,6 +274,8 @@ fn signed_headers(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::profile::PcReleaseProfile;
     use crate::session::{PcMnsStages, PcSessionState, pc_next_sign_context};
@@ -275,7 +283,7 @@ mod tests {
     fn context() -> PcSignContext {
         let mut session = PcSessionState::cold_start(1_760_000_000_000);
         let stages = PcMnsStages::reference();
-        let release = PcReleaseProfile::v6_57_6();
+        let release = Arc::new(PcReleaseProfile::v6_57_6());
         pc_next_sign_context(
             "/api/sns/web/v1/login/qrcode/create",
             None,

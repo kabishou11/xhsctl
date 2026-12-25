@@ -3,6 +3,8 @@
 //! 每次调用都重新生成（无缓存），副作用是会话的 `mns_seq` 加 1。
 //! `X-t` 不由上下文提供：签名器在算完 MNS 后再次采样当前毫秒。
 
+use std::sync::Arc;
+
 use crate::profile::{CreatorReleaseProfile, PcReleaseProfile};
 use crate::sign::mns::Tier;
 
@@ -38,18 +40,10 @@ pub struct PcSignContext {
     pub env_const: u32,
     /// 材料的 14 字节环境指纹尾部。
     pub env_fp_tail: [u8; ENV_FP_TAIL_LEN],
-    /// Web 前端构建号（`X-S-Common.x4`）。
-    pub web_build: String,
-    /// 签名算法版本（`X-S-Common.x1`、`X-s` 的 `x0`）。
-    pub sign_version: String,
-    /// 应用标识（`X-S-Common.x3`、`X-s` 的 `x1`）。
-    pub app_id: String,
-    /// 平台名（`X-S-Common.x2`、`X-s` 的 `x2`）。
-    pub platform: String,
-    /// 请求头 `user-agent`（不进签名器）。
-    pub user_agent: String,
-    /// 请求头 `sec-ch-ua`（不进签名器）。
-    pub sec_ch_ua: String,
+    /// Web 前端构建号（`X-S-Common.x4`，跨请求共享）。
+    pub web_build: Arc<str>,
+    /// 版本组（签名版本 / 应用标识 / 平台 / UA / sec-ch-ua，跨请求共享只读）。
+    pub release: Arc<PcReleaseProfile>,
     /// `local_storage['webSsk']` 非空时存在；存在时 `X-s` 追加 `x6`/`x7`。
     pub web_ssk: Option<String>,
 }
@@ -69,8 +63,8 @@ pub fn pc_next_sign_context(
     version: Option<u32>,
     session: &mut PcSessionState,
     stages: &PcMnsStages,
-    release: &PcReleaseProfile,
-    web_build: &str,
+    release: &Arc<PcReleaseProfile>,
+    web_build: impl Into<Arc<str>>,
     web_ssk: Option<&str>,
 ) -> Result<PcSignContext, SessionError> {
     let resolved = pc_resolve_mns_tier(api, explicit_tier, session.fingerprint_ready)?;
@@ -101,12 +95,8 @@ pub fn pc_next_sign_context(
         seq: session.next_seq(),
         env_const: material.env_const,
         env_fp_tail: material.env_fp_tail,
-        web_build: web_build.to_owned(),
-        sign_version: release.sign_version.clone(),
-        app_id: release.app_id.clone(),
-        platform: release.platform.clone(),
-        user_agent: release.user_agent.clone(),
-        sec_ch_ua: release.sec_ch_ua.clone(),
+        web_build: web_build.into(),
+        release: Arc::clone(release),
         web_ssk: web_ssk.filter(|ssk| !ssk.is_empty()).map(ToOwned::to_owned),
     })
 }
@@ -286,7 +276,7 @@ mod tests {
     fn pc_context_assembles_and_increments_seq() {
         let mut session = PcSessionState::cold_start(1_000_000);
         let stages = PcMnsStages::reference();
-        let release = PcReleaseProfile::v6_57_6();
+        let release = Arc::new(PcReleaseProfile::v6_57_6());
         let context = pc_next_sign_context(
             "/api/sns/web/v1/feed",
             None,
@@ -306,11 +296,11 @@ mod tests {
         assert_eq!(context.loadts, 1_000_000);
         assert_eq!(context.seq, 1, "首个序号是 1");
         assert_eq!(context.env_const, 1327, "coldContent");
-        assert_eq!(context.web_build, "6.57.6");
-        assert_eq!(context.sign_version, "4.4.3");
-        assert_eq!(context.app_id, "xhs-pc-web");
-        assert_eq!(context.platform, "Windows");
-        assert!(context.user_agent.contains("Chrome/155"));
+        assert_eq!(context.web_build.as_ref(), "6.57.6");
+        assert_eq!(context.release.sign_version, "4.4.3");
+        assert_eq!(context.release.app_id, "xhs-pc-web");
+        assert_eq!(context.release.platform, "Windows");
+        assert!(context.release.user_agent.contains("Chrome/155"));
         assert_eq!(context.web_ssk, None);
 
         // 再来一次：seq 递增；版本缺省随机；空串 webSsk 不进上下文
@@ -355,7 +345,7 @@ mod tests {
     fn pc_context_login_profile_selection() {
         let mut session = PcSessionState::cold_start(1_000);
         let stages = PcMnsStages::reference();
-        let release = PcReleaseProfile::v6_57_6();
+        let release = Arc::new(PcReleaseProfile::v6_57_6());
         // 安全域 + security_initial 档案
         let context = pc_next_sign_context(
             "/api/sec/v1/activate",

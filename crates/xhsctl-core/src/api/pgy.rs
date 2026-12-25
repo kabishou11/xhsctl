@@ -273,10 +273,10 @@ impl PgyClient {
             web_ssk: None,
             ssk_random: random32(),
             profile: SignProfile {
-                sign_version: &context.sign_version,
-                app_id: &context.app_id,
-                platform: &context.platform,
-                web_build: &context.web_build,
+                sign_version: &context.release.sign_version,
+                app_id: &context.release.app_id,
+                platform: &context.release.platform,
+                web_build: context.web_build.as_ref(),
             },
         })
         .map_err(|err| ApiError::Api(format!("JS X-s 生成失败: {err}")))?;

@@ -158,7 +158,7 @@ impl PcAuth {
             web_build: input.web_build.clone(),
             dsl: input.dsl.clone(),
         })?;
-        let web_build = profile.web_build.clone();
+        let web_build = profile.web_build.to_string();
         let dsl = profile.dsl.clone();
         let auth = Self {
             login_source,

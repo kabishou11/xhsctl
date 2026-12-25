@@ -28,7 +28,7 @@ fn steady_context() -> PcSignContext {
     let mut session = PcSessionState::cold_start(1_760_000_000_000);
     session.mark_fingerprint_ready(true);
     let stages = PcMnsStages::reference();
-    let release = PcReleaseProfile::v6_57_6();
+    let release = std::sync::Arc::new(PcReleaseProfile::v6_57_6());
     pc_next_sign_context(
         API,
         None,

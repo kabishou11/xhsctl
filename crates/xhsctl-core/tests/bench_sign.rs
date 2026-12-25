@@ -19,7 +19,7 @@ fn sign_cost_per_request() {
     // 稳态档（指纹就绪）——最常见路径
     session.mark_fingerprint_ready(true);
     let stages = PcMnsStages::reference();
-    let release = PcReleaseProfile::v6_57_6();
+    let release = std::sync::Arc::new(PcReleaseProfile::v6_57_6());
     let context = pc_next_sign_context(
         "/api/sns/web/v1/search/notes",
         None,

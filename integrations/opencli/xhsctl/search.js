@@ -1,6 +1,6 @@
 import { cli, Strategy } from '@jackwener/opencli/registry';
 import { ArgumentError } from '@jackwener/opencli/errors';
-import { nonEmptyRows, runXhsctl } from './shared.js';
+import { nonEmptyRows, positional, runXhsctl } from './shared.js';
 
 cli({
   site: 'xhsctl',
@@ -19,8 +19,7 @@ cli({
   ],
   columns: ['rank', 'id', 'title', 'author', 'likes', 'collects', 'comments', 'published_at', 'url'],
   func: async (args) => {
-    const query = String(args.query ?? '').trim();
-    if (!query) throw new ArgumentError('query is required');
+    const query = positional(args.query, 'query');
     const limit = Math.max(1, Math.min(Number(args.limit ?? 20) || 20, 500));
     const command = [
       'search', query, '--limit', String(limit),

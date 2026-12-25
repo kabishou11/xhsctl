@@ -4,6 +4,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import {
+  ArgumentError,
   CliError,
   CommandExecutionError,
   EmptyResultError,
@@ -11,6 +12,7 @@ import {
 } from '@jackwener/opencli/errors';
 
 const run = promisify(execFile);
+const SUBPROCESS_TIMEOUT_MS = 120_000;
 
 function mapEnvelopeError(error) {
   const kind = String(error?.kind ?? 'failure').toUpperCase().replace(/-/g, '_');
@@ -25,12 +27,27 @@ function mapEnvelopeError(error) {
   return new CliError(code, error?.message ?? 'xhsctl command failed', error?.hint, exitCode);
 }
 
+// Positional values must not look like flags: clap would parse a leading "-"
+// as an option (e.g. a crafted "--md=<path>" would trigger an unrelated
+// file-writing flag on `comments`), so reject them before assembling argv.
+export function positional(value, label) {
+  const text = String(value ?? '').trim();
+  if (!text) throw new ArgumentError(`${label} is required`);
+  if (text.startsWith('-')) {
+    throw new ArgumentError(
+      `${label} must not start with '-' (got: ${text.slice(0, 32)})`,
+    );
+  }
+  return text;
+}
+
 export async function runXhsctl(args) {
   const bin = process.env.XHSCTL_BIN || 'xhsctl';
   let stdout;
   try {
     ({ stdout } = await run(bin, ['--format', 'json', ...args], {
       maxBuffer: 32 * 1024 * 1024,
+      timeout: SUBPROCESS_TIMEOUT_MS,
     }));
   } catch (error) {
     if (error?.code === 'ENOENT') {
@@ -38,18 +55,35 @@ export async function runXhsctl(args) {
         'XHSCTL_NOT_FOUND',
         `xhsctl executable not found: ${bin}`,
         'Install xhsctl and ensure it is on PATH, or set XHSCTL_BIN to its absolute path.',
+        EXIT_CODES.SERVICE_UNAVAIL,
       );
     }
+    // Parse the envelope before throwing the mapped error so error identity
+    // never depends on `instanceof` across possibly duplicated opencli copies.
     const text = String(error?.stdout ?? '').trim();
+    let envelope = null;
     if (text) {
       try {
-        const envelope = JSON.parse(text);
-        if (envelope?.ok === false && envelope?.error) {
-          throw mapEnvelopeError(envelope.error);
-        }
-      } catch (inner) {
-        if (inner instanceof CliError) throw inner;
+        envelope = JSON.parse(text);
+      } catch {
+        envelope = null;
       }
+    }
+    if (envelope?.ok === false && envelope?.error) {
+      throw mapEnvelopeError(envelope.error);
+    }
+    if (error?.status === 2) {
+      // clap-level argument error: usage text goes to stderr, no JSON envelope.
+      const firstLine = String(error?.stderr ?? '').trim().split('\n')[0] ?? '';
+      throw new ArgumentError(`xhsctl rejected the arguments: ${firstLine}`);
+    }
+    if (error?.killed || error?.signal) {
+      throw new CliError(
+        'TIMEOUT',
+        `xhsctl ${args[0]} timed out after ${SUBPROCESS_TIMEOUT_MS / 1000}s`,
+        'Retry with a smaller --limit, or run xhsctl directly to inspect progress.',
+        EXIT_CODES.TEMPFAIL,
+      );
     }
     throw new CommandExecutionError(
       `xhsctl ${args.join(' ')} failed: ${String(error?.stderr ?? error?.message ?? 'unknown error').trim()}`,

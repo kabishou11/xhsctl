@@ -22,6 +22,7 @@ opencli xhsctl search "咖啡" --limit 5
 
 要求：
 
+- `opencli >= 2.2.0`（symlink 站点目录与 `@jackwener/opencli/registry` 子路径导出需要较新版本）；
 - `xhsctl` 在 `PATH` 上，或设置 `XHSCTL_BIN` 指向绝对路径；
 - xhsctl 已 `login`（涉及个人数据的命令）。
 
@@ -47,10 +48,10 @@ opencli xhsctl search "咖啡" --limit 5
 | `usage` | `ARGUMENT` | 2 |
 | `rate-limited` | `RATE_LIMITED` | 75（可稍后重试） |
 | `not-found` | `EMPTY_RESULT` | 66 |
-| `risk-verify` | `SECURITY_BLOCK` | 75 |
+| `risk-verify` | `SECURITY_BLOCK` | 75（需先人工完成 `xhsctl risk verify` 才能恢复，重试本身无害但不会成功） |
 | 其他 | 原样 | 1 |
 
-xhsctl 未安装时抛 `XHSCTL_NOT_FOUND`（69）并提示 PATH / `XHSCTL_BIN`。
+xhsctl 未安装时抛 `XHSCTL_NOT_FOUND`（69）并提示 PATH / `XHSCTL_BIN`；clap 层参数解析错误映射为 `ARGUMENT`（2）；子进程超过 120 秒抛 `TIMEOUT`（75）。适配器会拒绝以 `-` 开头的位置参数值，防止被 clap 解析成无关 flag。
 
 ## 合规与边界
 

@@ -1,6 +1,5 @@
 import { cli, Strategy } from '@jackwener/opencli/registry';
-import { ArgumentError } from '@jackwener/opencli/errors';
-import { runXhsctl, stringifyValue } from './shared.js';
+import { runXhsctl, positional, stringifyValue } from './shared.js';
 
 cli({
   site: 'xhsctl',
@@ -15,8 +14,7 @@ cli({
   ],
   columns: ['section', 'metric', 'value'],
   func: async (args) => {
-    const noteId = String(args['note-id'] ?? '').trim();
-    if (!noteId) throw new ArgumentError('note-id is required');
+    const noteId = positional(args['note-id'], 'note-id');
     const data = await runXhsctl(['creator', 'note-detail', noteId]);
     const rows = [];
     for (const [key, value] of Object.entries(data?.note ?? {})) {

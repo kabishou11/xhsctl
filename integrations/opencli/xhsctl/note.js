@@ -1,6 +1,6 @@
 import { cli, Strategy } from '@jackwener/opencli/registry';
-import { ArgumentError, CommandExecutionError } from '@jackwener/opencli/errors';
-import { runXhsctl } from './shared.js';
+import { CommandExecutionError } from '@jackwener/opencli/errors';
+import { positional, runXhsctl } from './shared.js';
 
 cli({
   site: 'xhsctl',
@@ -17,11 +17,11 @@ cli({
   ],
   columns: ['id', 'title', 'author', 'likes', 'collects', 'comments', 'type', 'has_video', 'published_at', 'url'],
   func: async (args) => {
-    const url = String(args.url ?? '').trim();
-    if (!url) throw new ArgumentError('url is required');
+    const url = positional(args.url, 'url');
     const command = ['note', url];
-    if (args['xsec-token']) command.push('--xsec-token', String(args['xsec-token']));
-    if (args['xsec-source']) command.push('--xsec-source', String(args['xsec-source']));
+    // `=` forms accept values that happen to start with '-'.
+    if (args['xsec-token']) command.push(`--xsec-token=${String(args['xsec-token'])}`);
+    if (args['xsec-source']) command.push(`--xsec-source=${String(args['xsec-source'])}`);
     const data = await runXhsctl(command);
     const summary = data?.summary;
     if (!summary || typeof summary !== 'object') {

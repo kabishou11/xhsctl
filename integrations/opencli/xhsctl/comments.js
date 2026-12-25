@@ -1,6 +1,5 @@
 import { cli, Strategy } from '@jackwener/opencli/registry';
-import { ArgumentError } from '@jackwener/opencli/errors';
-import { nonEmptyRows, runXhsctl } from './shared.js';
+import { nonEmptyRows, positional, runXhsctl } from './shared.js';
 
 cli({
   site: 'xhsctl',
@@ -17,11 +16,11 @@ cli({
   ],
   columns: ['rank', 'author', 'text', 'likes', 'time', 'is_reply', 'reply_to'],
   func: async (args) => {
-    const url = String(args.url ?? '').trim();
-    if (!url) throw new ArgumentError('url is required');
+    const url = positional(args.url, 'url');
     const limit = Math.max(1, Math.min(Number(args.limit ?? 100) || 100, 500));
     const command = ['comments', url, '--limit', String(limit)];
-    if (args['xsec-token']) command.push('--xsec-token', String(args['xsec-token']));
+    // `=` form accepts values that happen to start with '-'.
+    if (args['xsec-token']) command.push(`--xsec-token=${String(args['xsec-token'])}`);
     const data = await runXhsctl(command);
     return nonEmptyRows(data?.rows, 'xhsctl comments');
   },

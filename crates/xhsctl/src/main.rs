@@ -2923,25 +2923,70 @@ fn metrics_json(ts: i64, summary: &xhsctl_core::model::NoteSummary) -> Value {
     })
 }
 
-/// 本地已追踪笔记或最近列表索引保存的 `xsec_token`（URL 未携带时兜底）。
-pub(crate) fn cached_xsec_token(note_id: &str) -> Option<String> {
-    if let Ok(db) = Db::open_default()
-        && let Ok(Some(token)) = db.xsec_token_for(note_id)
-        && !token.is_empty()
-    {
-        return Some(token);
-    }
-    index_lookup_note(note_id)
-        .map(|entry| entry.xsec_token)
-        .filter(|token| !token.is_empty())
+/// 本地 `xsec_token` 兜底查询：数据库与最近列表索引各只加载一次，批量循环可复用。
+#[derive(Default)]
+struct XsecTokenCache {
+    db: Option<Db>,
+    db_loaded: bool,
+    index: Option<Vec<IndexEntry>>,
+    index_loaded: bool,
 }
 
-fn index_lookup_note(note_id: &str) -> Option<IndexEntry> {
-    IndexStore::default_location()
-        .load()
-        .ok()?
-        .into_iter()
-        .find(|entry| entry.note_id == note_id)
+impl XsecTokenCache {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    /// 数据库里保存的 `xsec_token`（懒打开一次库）。
+    fn db_token(&mut self, note_id: &str) -> Option<String> {
+        if !self.db_loaded {
+            self.db_loaded = true;
+            self.db = Db::open_default().ok();
+        }
+        self.db
+            .as_ref()?
+            .xsec_token_for(note_id)
+            .ok()
+            .flatten()
+            .filter(|token| !token.is_empty())
+    }
+
+    /// 最近列表索引条目（懒加载一次索引文件）。
+    fn index_entry(&mut self, note_id: &str) -> Option<&IndexEntry> {
+        if !self.index_loaded {
+            self.index_loaded = true;
+            self.index = IndexStore::default_location().load().ok();
+        }
+        self.index
+            .as_ref()?
+            .iter()
+            .find(|entry| entry.note_id == note_id)
+    }
+
+    /// 已追踪笔记或最近列表索引保存的 `xsec_token`（空串视为未命中）。
+    fn token(&mut self, note_id: &str) -> Option<String> {
+        if let Some(token) = self.db_token(note_id) {
+            return Some(token);
+        }
+        self.index_entry(note_id)
+            .map(|entry| entry.xsec_token.clone())
+            .filter(|token| !token.is_empty())
+    }
+
+    /// 同 [`Self::token`]，并返回索引条目的 `xsec_source`（可能为空串）。
+    fn token_with_source(&mut self, note_id: &str) -> Option<(String, String)> {
+        let token = self.token(note_id)?;
+        let source = self
+            .index_entry(note_id)
+            .map(|entry| entry.xsec_source.clone())
+            .unwrap_or_default();
+        Some((token, source))
+    }
+}
+
+/// 本地已追踪笔记或最近列表索引保存的 `xsec_token`（URL 未携带时兜底）。
+pub(crate) fn cached_xsec_token(note_id: &str) -> Option<String> {
+    XsecTokenCache::new().token(note_id)
 }
 
 /// 把最近一次列表结果写入短序号索引（`~/.xhsctl/index.json`）；空列表清空旧索引。
@@ -3074,7 +3119,10 @@ pub(crate) async fn resolve_note_ref(
             .filter(|token| !token.is_empty())
             .map_or_else(|| entry.xsec_token.clone(), ToOwned::to_owned);
         let token = if token.is_empty() {
-            cached_xsec_token(&entry.note_id).unwrap_or_default()
+            // 索引条目的 token 已为空，只需回退到数据库中的已追踪 token
+            XsecTokenCache::new()
+                .db_token(&entry.note_id)
+                .unwrap_or_default()
         } else {
             token
         };
@@ -3114,11 +3162,9 @@ pub(crate) async fn resolve_note_ref(
         token
     } else if !url_token.is_empty() {
         url_token
-    } else if let Some(token) = cached_xsec_token(&note_id) {
-        if let Some(entry) = index_lookup_note(&note_id)
-            && !entry.xsec_source.is_empty()
-        {
-            source.clone_from(&entry.xsec_source);
+    } else if let Some((token, entry_source)) = XsecTokenCache::new().token_with_source(&note_id) {
+        if !entry_source.is_empty() {
+            source.clone_from(&entry_source);
         }
         token
     } else {
@@ -5569,6 +5615,8 @@ async fn collect_items(
     let mut rows = Vec::new();
     let mut limiter = api.rate_limiter.clone();
     let budget = api.budget_store.clone();
+    // 循环内每条笔记都可能回退查本地 token：数据库与索引只加载一次
+    let mut token_cache = XsecTokenCache::new();
     for item in items {
         let note_id = note_item_id(item);
         let mut title = note_item_title(item);
@@ -5584,7 +5632,7 @@ async fn collect_items(
         let token = {
             let token = note_item_xsec_token(item);
             if token.is_empty() {
-                cached_xsec_token(&note_id).unwrap_or_default()
+                token_cache.token(&note_id).unwrap_or_default()
             } else {
                 token
             }
@@ -7872,6 +7920,64 @@ mod tests {
             json: serde_json::json!({"success": true}),
         };
         assert!(ensure_success(&ok).is_ok());
+    }
+
+    #[test]
+    fn token_cache_prefers_db_then_index_and_reports_source() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_nanos());
+        let dir =
+            std::env::temp_dir().join(format!("xhsctl-token-cache-{}-{stamp}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("创建目录");
+        let db = Db::open(&dir.join("xhsctl.db")).expect("打开测试库");
+        db.upsert_note(&TrackedNote {
+            note_id: "n1".to_owned(),
+            xsec_token: "db-token".to_owned(),
+            title: "已追踪".to_owned(),
+            user_id: "u1".to_owned(),
+            user_name: "作者".to_owned(),
+            updated_at: 1,
+        })
+        .expect("写入已追踪笔记");
+        let mut cache = XsecTokenCache {
+            db: Some(db),
+            db_loaded: true,
+            index: Some(vec![
+                IndexEntry {
+                    note_id: "n1".to_owned(),
+                    xsec_token: "index-token-should-lose".to_owned(),
+                    xsec_source: "pc_search".to_owned(),
+                    ..IndexEntry::default()
+                },
+                IndexEntry {
+                    note_id: "n2".to_owned(),
+                    xsec_token: "index-token".to_owned(),
+                    xsec_source: "pc_feed".to_owned(),
+                    ..IndexEntry::default()
+                },
+                IndexEntry {
+                    note_id: "n3".to_owned(),
+                    xsec_token: String::new(),
+                    ..IndexEntry::default()
+                },
+            ]),
+            index_loaded: true,
+        };
+        assert_eq!(cache.token("n1").as_deref(), Some("db-token"));
+        assert_eq!(cache.token("n2").as_deref(), Some("index-token"));
+        assert_eq!(cache.token("n3"), None, "空 token 视为未命中");
+        assert_eq!(cache.token("missing"), None);
+        assert_eq!(
+            cache.token_with_source("n1"),
+            Some(("db-token".to_owned(), "pc_search".to_owned())),
+            "数据库命中时仍从索引补 xsec_source"
+        );
+        assert_eq!(
+            cache.token_with_source("n2"),
+            Some(("index-token".to_owned(), "pc_feed".to_owned()))
+        );
+        assert_eq!(cache.token_with_source("missing"), None);
     }
 
     #[test]

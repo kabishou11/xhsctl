@@ -1,7 +1,5 @@
 //! `x-s` 信封、webSsk 扩展字段，以及把各部分拼起来的完整签名入口 [`sign_full`]。
 
-use std::fmt::Write as _;
-
 use base64::Engine as _;
 use serde_json::{Map, Value};
 
@@ -60,7 +58,7 @@ pub struct XsOptions<'a> {
 /// 生成 `XYS_` 开头的 `x-s`。
 #[must_use]
 pub fn encode_xs(x3: &str, x4: &str, options: &XsOptions<'_>) -> String {
-    let mut object = Map::new();
+    let mut object = Map::with_capacity(8);
     object.insert("x0".into(), options.sign_version.into());
     object.insert("x1".into(), options.app_id.into());
     object.insert("x2".into(), options.platform.into());
@@ -76,7 +74,11 @@ pub fn encode_xs(x3: &str, x4: &str, options: &XsOptions<'_>) -> String {
         object.insert("x7".into(), x7.clone());
     }
     let json = Value::Object(object).to_string();
-    format!("XYS_{}", custom_b64(json.as_bytes(), ALPHABET_XS))
+    let encoded = custom_b64(json.as_bytes(), ALPHABET_XS);
+    let mut out = String::with_capacity("XYS_".len() + encoded.len());
+    out.push_str("XYS_");
+    out.push_str(&encoded);
+    out
 }
 
 /// webSsk：登录后经 X25519 协商得到的会话密钥，按应用标识存放。
@@ -251,19 +253,20 @@ pub fn sign_full(input: &SignFullInput<'_>) -> Result<SignFullOutput, MnsError> 
 
     let is_pc = input.profile.app_id == "xhs-pc-web";
     let (x5, x6, x7) = if is_pc {
+        const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
         let mut x5 = String::with_capacity(32);
         for byte in &md5_full {
-            // 写入 String 的格式化不会失败
-            let _ = write!(x5, "{byte:02x}");
+            x5.push(char::from(HEX_LOWER[usize::from(byte >> 4)]));
+            x5.push(char::from(HEX_LOWER[usize::from(byte & 0x0f)]));
         }
         match input.web_ssk {
             Some(web_ssk) => {
                 let enc =
                     build_enc_ssk_sign(&md5_full, web_ssk, input.ssk_random, input.now as u32);
                 let key = input.profile.app_id.to_owned();
-                let mut x6 = Map::new();
+                let mut x6 = Map::with_capacity(1);
                 x6.insert(key.clone(), Value::String(enc.enc_ssk_sign));
-                let mut x7 = Map::new();
+                let mut x7 = Map::with_capacity(1);
                 x7.insert(key, Value::String(enc.enc_ssk));
                 (Some(x5), Some(Value::Object(x6)), Some(Value::Object(x7)))
             }

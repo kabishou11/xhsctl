@@ -31,7 +31,7 @@ pub struct XsCommonOptions<'a> {
 #[must_use]
 pub fn xs_common(a1: &str, dsl_pair: &str, b1: &str, options: &XsCommonOptions<'_>) -> String {
     let cold = b1.is_empty();
-    let mut object = Map::new();
+    let mut object = Map::with_capacity(15);
     object.insert("s0".into(), 5.into());
     object.insert("s1".into(), "".into());
     object.insert("x0".into(), options.b1b1.unwrap_or("1").into());

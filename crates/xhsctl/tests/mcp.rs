@@ -654,3 +654,120 @@ fn creator_analytics_tools_return_normalized_data() {
     assert_eq!(payload["note"]["title"], "示例笔记");
     assert_eq!(payload["audience"]["sources"][0]["title"], "首页推荐");
 }
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "端到端覆盖 prompts/resources 全部接口"
+)]
+fn prompts_and_resources_are_exposed() {
+    let home = temp_home();
+    let mut client = McpClient::start(&home);
+    client.send(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "prompt-test", "version": "0.1"}
+        }
+    }));
+    let init = client.read();
+    assert!(init["result"]["capabilities"]["prompts"].is_object());
+    assert!(init["result"]["capabilities"]["resources"].is_object());
+    client.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+
+    client.send(&json!({"jsonrpc": "2.0", "id": 2, "method": "prompts/list"}));
+    let prompts = client.read();
+    let list = prompts["result"]["prompts"].as_array().expect("prompts");
+    assert_eq!(list.len(), 4);
+    let names: Vec<&str> = list
+        .iter()
+        .filter_map(|prompt| prompt["name"].as_str())
+        .collect();
+    for expected in [
+        "xhs-research-brief",
+        "xhs-weekly-review",
+        "xhs-publish-check",
+        "xhs-account-audit",
+    ] {
+        assert!(names.contains(&expected), "缺 prompt {expected}");
+    }
+    let research = list
+        .iter()
+        .find(|prompt| prompt["name"] == "xhs-research-brief")
+        .expect("research prompt");
+    assert_eq!(research["arguments"][0]["name"], "keyword");
+    assert_eq!(research["arguments"][0]["required"], true);
+
+    client.send(&json!({
+        "jsonrpc": "2.0", "id": 3, "method": "prompts/get",
+        "params": {"name": "xhs-research-brief", "arguments": {"keyword": "咖啡", "limit": 5}}
+    }));
+    let prompt = client.read();
+    let messages = prompt["result"]["messages"].as_array().expect("messages");
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["role"], "user");
+    let text = messages[0]["content"]["text"].as_str().expect("text");
+    assert!(text.contains("xhs_search_notes"));
+    assert!(text.contains("咖啡"));
+    assert!(text.contains("limit=5"));
+
+    client.send(&json!({
+        "jsonrpc": "2.0", "id": 4, "method": "prompts/get",
+        "params": {"name": "nope"}
+    }));
+    let missing = client.read();
+    assert!(missing["error"].is_object(), "{missing}");
+
+    client.send(&json!({"jsonrpc": "2.0", "id": 5, "method": "resources/list"}));
+    let resources = client.read();
+    let list = resources["result"]["resources"]
+        .as_array()
+        .expect("resources");
+    assert_eq!(list.len(), 4);
+    let uris: Vec<&str> = list
+        .iter()
+        .filter_map(|resource| resource["uri"].as_str())
+        .collect();
+    for expected in [
+        "xhsctl://guide",
+        "xhsctl://operations",
+        "xhsctl://status",
+        "xhsctl://doctor",
+    ] {
+        assert!(uris.contains(&expected), "缺 resource {expected}");
+    }
+
+    client.send(&json!({
+        "jsonrpc": "2.0", "id": 6, "method": "resources/read",
+        "params": {"uri": "xhsctl://guide"}
+    }));
+    let guide = client.read();
+    let contents = guide["result"]["contents"].as_array().expect("contents");
+    assert_eq!(contents[0]["uri"], "xhsctl://guide");
+    assert_eq!(contents[0]["mimeType"], "text/markdown");
+    let text = contents[0]["text"].as_str().expect("text");
+    assert!(text.contains("xhsctl"));
+    assert!(text.contains("xhs_search_notes"));
+
+    client.send(&json!({
+        "jsonrpc": "2.0", "id": 7, "method": "resources/read",
+        "params": {"uri": "xhsctl://status"}
+    }));
+    let status = client.read();
+    let contents = status["result"]["contents"].as_array().expect("contents");
+    assert_eq!(contents[0]["mimeType"], "application/json");
+    let payload: Value =
+        serde_json::from_str(contents[0]["text"].as_str().expect("text")).expect("JSON");
+    assert_eq!(payload["status"]["logged_in"], false);
+    assert_eq!(payload["risk"]["active"], false);
+
+    client.send(&json!({
+        "jsonrpc": "2.0", "id": 8, "method": "resources/read",
+        "params": {"uri": "xhsctl://nope"}
+    }));
+    let missing = client.read();
+    assert!(missing["error"].is_object(), "{missing}");
+}

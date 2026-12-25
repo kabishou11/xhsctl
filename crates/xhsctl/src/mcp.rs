@@ -12,8 +12,11 @@ use std::sync::{Arc, OnceLock};
 use rmcp::ErrorData as McpError;
 use rmcp::ServerHandler;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, JsonObject,
-    ListToolsResult, ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, GetPromptRequestParams,
+    GetPromptResponse, GetPromptResult, JsonObject, ListPromptsResult, ListResourcesResult,
+    ListToolsResult, PaginatedRequestParams, Prompt, PromptArgument, PromptMessage,
+    ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource,
+    ResourceContents, Role, ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
 };
 use rmcp::service::{RequestContext, RoleServer};
 use serde_json::{Map, Value, json};
@@ -36,21 +39,29 @@ impl XhsMcp {
     /// 新建服务器。
     #[must_use]
     pub fn new() -> Self {
-        let info = ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(rmcp::model::Implementation::new(
-                "xhsctl",
-                env!("CARGO_PKG_VERSION"),
-            ))
-            .with_instructions(
-                "xhsctl：小红书的控制面（仅学习/非商用）。这里只暴露只读工具：状态与自检、\
+        let info = ServerConfig::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_prompts()
+                .enable_resources()
+                .build(),
+        )
+        .with_server_info(rmcp::model::Implementation::new(
+            "xhsctl",
+            env!("CARGO_PKG_VERSION"),
+        ))
+        .with_instructions(
+            "xhsctl：小红书的控制面（仅学习/非商用）。这里只暴露只读工具：状态与自检、\
                  搜索（6 维筛选）/联想/onebox/filter/热搜/频道、笔记/评论聚合、用户信息与\
                  笔记/点赞/收藏、首页推荐、通知明细与待处理清单、选题调研与本地选题库/对标/\
                  追踪报表/审计/发布历史、Creator 只读（作品/话题）、直播信息、私信只读、\
                  蒲公英/千帆只读，以及 xhs_publish_preview（纯本地发布前检查，不发送请求）。\
                  写操作（点赞/收藏/评论/关注/私信发送/发布提交/蒲公英邀请）刻意不暴露：\
                  发布于 CLI 单次 --yes 执行并记审计；遇 HTTP 461/471 请停止并交人工处理。\
-                 列表工具建议传 limit，必要时用 fields（支持点路径）或 summary=true 控制返回体积。",
-            );
+                 列表工具建议传 limit，必要时用 fields（支持点路径）或 summary=true 控制返回体积。\
+                 另提供 prompts（调研简报/周复盘/发布前检查/账号审计）与 resources\
+                 （xhsctl://guide、xhsctl://operations、xhsctl://status、xhsctl://doctor）。",
+        );
         Self { info }
     }
 }
@@ -606,6 +617,171 @@ fn build_tools() -> Vec<Tool> {
     list
 }
 
+static PROMPTS_CACHE: OnceLock<Vec<Prompt>> = OnceLock::new();
+
+fn prompt_argument(name: &str, description: &str, required: bool) -> PromptArgument {
+    PromptArgument::new(name)
+        .with_description(description)
+        .with_required(required)
+}
+
+fn prompts() -> Vec<Prompt> {
+    PROMPTS_CACHE
+        .get_or_init(|| {
+            vec![
+                Prompt::new(
+                    "xhs-research-brief",
+                    Some("按关键词做只读调研并输出结构化简报（互动分布 / 词频 / 选题建议）"),
+                    Some(vec![
+                        prompt_argument("keyword", "调研关键词", true),
+                        prompt_argument("limit", "样本条数，默认 20", false),
+                    ]),
+                )
+                .with_title("调研简报"),
+                Prompt::new(
+                    "xhs-weekly-review",
+                    Some("用本地追踪/选题/发布/审计数据生成近 N 天周复盘（纯本地只读）"),
+                    Some(vec![prompt_argument("days", "统计天数，默认 7", false)]),
+                )
+                .with_title("周复盘"),
+                Prompt::new(
+                    "xhs-publish-check",
+                    Some("发布前检查工作流（纯本地 dry-run，不发送任何请求）"),
+                    Some(vec![
+                        prompt_argument("title", "笔记标题", true),
+                        prompt_argument("desc", "正文（可选）", false),
+                        prompt_argument("topics", "话题（逗号分隔，可选）", false),
+                    ]),
+                )
+                .with_title("发布前检查"),
+                Prompt::new(
+                    "xhs-account-audit",
+                    Some("账号内容与 Creator 数据审计（公开资料 + 数据总览 + 逐篇指标）"),
+                    Some(vec![prompt_argument(
+                        "account",
+                        "user_id / 主页链接；留空表示当前登录账号",
+                        false,
+                    )]),
+                )
+                .with_title("账号审计"),
+            ]
+        })
+        .clone()
+}
+
+fn prompt_arg(args: &JsonObject, key: &str) -> Option<String> {
+    match args.get(key) {
+        Some(Value::String(text)) => {
+            let trimmed = text.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        }
+        Some(Value::Number(number)) => Some(number.to_string()),
+        _ => None,
+    }
+}
+
+fn build_prompt(name: &str, args: &JsonObject) -> Result<String, McpError> {
+    match name {
+        "xhs-research-brief" => {
+            let keyword = prompt_arg(args, "keyword").ok_or_else(|| {
+                McpError::invalid_params("missing required argument: keyword", None)
+            })?;
+            let limit = prompt_arg(args, "limit").unwrap_or_else(|| "20".to_owned());
+            Ok(format!(
+                "你是小红书调研助手。请只使用 xhsctl MCP 的只读工具完成「{keyword}」调研：\n1. xhs_search_notes(query=\"{keyword}\", limit={limit}) 获取样本（必要时 summary=true 或 fields 投影）；\n2. xhs_research 汇总互动分布与标题高频词；\n3. 选 3–5 篇代表笔记，调用 xhs_get_note 与 xhs_get_note_comments，提炼受众痛点、爆款标题结构、内容缺口；\n4. 输出：3 条结论、支撑数据、5 个选题建议、风险/合规提醒。\n约束：只读；不自动互动或发布；遇 461/471 停止并提示人工验证。"
+            ))
+        }
+        "xhs-weekly-review" => {
+            let days = prompt_arg(args, "days").unwrap_or_else(|| "7".to_owned());
+            Ok(format!(
+                "请用 xhsctl MCP 的本地只读工具生成近 {days} 天复盘：\n1. xhs_list_tracked / xhs_report 获取追踪表现与增长拐点；\n2. xhs_list_topics / xhs_topic_calendar 获取选题库与待发日程；\n3. xhs_list_publish_history / xhs_audit_list 检查发布记录与写操作审计；\n4. xhs_doctor / xhs_risk_status 检查运维状态（登录、风控、预算、数据库）；\n输出：本周表现 Top、异常/待办、下周选题建议、风险提示。所有工具均为本地只读，不联网。"
+            ))
+        }
+        "xhs-publish-check" => {
+            let title = prompt_arg(args, "title").ok_or_else(|| {
+                McpError::invalid_params("missing required argument: title", None)
+            })?;
+            let desc =
+                prompt_arg(args, "desc").unwrap_or_else(|| "（未提供，请向用户确认）".to_owned());
+            let topics = prompt_arg(args, "topics").unwrap_or_else(|| "（未提供）".to_owned());
+            Ok(format!(
+                "请对准备发布的笔记做发布前检查（纯本地、不发送任何请求）：\n标题：{title}\n正文：{desc}\n话题：{topics}\n1. 先确认图片/视频本地路径（缺少时向用户询问）；\n2. 调用 xhs_publish_preview 获取 7 项检查与 checklist_ok；\n3. 若未通过，逐项给出修改建议；\n4. 明确告知：MCP 不执行发布，发布只能在 CLI 单次 --yes 确认并写审计。"
+            ))
+        }
+        "xhs-account-audit" => {
+            let account = prompt_arg(args, "account").unwrap_or_else(|| "me".to_owned());
+            Ok(format!(
+                "请审计小红书账号 `{account}` 的内容与数据表现：\n1. 公开资料：xhs_get_me（me）或 xhs_get_user / xhs_get_user_notes 获取账号资料与近期笔记；\n2. 若 Creator 已登录：调用 xhs_get_creator_profile、xhs_get_creator_stats（period=seven 或 thirty）、xhs_get_creator_notes_metrics 获取粉丝、数据总览与逐篇指标；\n3. 如 Creator 未登录或数据不可用，明确说明缺口，不要臆造数字；\n4. 输出：账号定位与受众、内容结构、爆款与短板、下阶段 3 个可执行动作。只读；不自动互动或发布。"
+            ))
+        }
+        other => Err(McpError::invalid_params(
+            format!("unknown prompt: {other}"),
+            None,
+        )),
+    }
+}
+
+fn resources() -> Vec<Resource> {
+    vec![
+        Resource::new("xhsctl://guide", "xhsctl-guide")
+            .with_title("xhsctl 使用指南")
+            .with_description("xhsctl CLI 与 49 个只读 MCP 工具的使用说明和合规边界")
+            .with_mime_type("text/markdown"),
+        Resource::new("xhsctl://operations", "xhs-operations")
+            .with_title("小红书运营 Playbook")
+            .with_description("账号定位、选题、发布、追踪复盘与合规操作手册")
+            .with_mime_type("text/markdown"),
+        Resource::new("xhsctl://status", "xhsctl-status")
+            .with_title("当前状态")
+            .with_description("登录/风控/预算/版本本地快照（不联网）")
+            .with_mime_type("application/json"),
+        Resource::new("xhsctl://doctor", "xhsctl-doctor")
+            .with_title("本地自检")
+            .with_description("xhsctl doctor 的本地自检结果（不联网）")
+            .with_mime_type("application/json"),
+    ]
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "与 Result::map_err 的函数指针用法保持一致"
+)]
+fn mcp_internal(err: CtlError) -> McpError {
+    McpError::internal_error(err.message().to_owned(), None)
+}
+
+fn read_resource_contents(uri: &str) -> Result<ResourceContents, McpError> {
+    match uri {
+        "xhsctl://guide" => Ok(ResourceContents::text(
+            include_str!("../../../skills/xhsctl/SKILL.md"),
+            uri,
+        )
+        .with_mime_type("text/markdown")),
+        "xhsctl://operations" => Ok(ResourceContents::text(
+            include_str!("../../../skills/xhs-operations/SKILL.md"),
+            uri,
+        )
+        .with_mime_type("text/markdown")),
+        "xhsctl://status" => {
+            let status = crate::cmd_status().map_err(mcp_internal)?.0;
+            let risk = crate::risk_status_data().map_err(mcp_internal)?;
+            let text = serde_json::to_string_pretty(&json!({"status": status, "risk": risk}))
+                .map_err(|err| McpError::internal_error(err.to_string(), None))?;
+            Ok(ResourceContents::text(text, uri).with_mime_type("application/json"))
+        }
+        "xhsctl://doctor" => {
+            let doctor = crate::cmd_doctor().map_err(mcp_internal)?.0;
+            let text = serde_json::to_string_pretty(&doctor)
+                .map_err(|err| McpError::internal_error(err.to_string(), None))?;
+            Ok(ResourceContents::text(text, uri).with_mime_type("application/json"))
+        }
+        other => Err(McpError::invalid_params(
+            format!("unknown resource: {other}"),
+            None,
+        )),
+    }
+}
+
 impl ServerHandler for XhsMcp {
     fn get_info(&self) -> ServerConfig {
         self.info.clone()
@@ -621,6 +797,53 @@ impl ServerHandler for XhsMcp {
             tools: tools(),
             ..Default::default()
         })
+    }
+
+    #[expect(clippy::unused_async_trait_impl, reason = "trait 方法要求返回 Future")]
+    async fn list_prompts(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListPromptsResult, McpError> {
+        Ok(ListPromptsResult {
+            prompts: prompts(),
+            ..Default::default()
+        })
+    }
+
+    #[expect(clippy::unused_async_trait_impl, reason = "trait 方法要求返回 Future")]
+    async fn get_prompt(
+        &self,
+        request: GetPromptRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<GetPromptResponse, McpError> {
+        let args = request.arguments.unwrap_or_default();
+        let text = build_prompt(&request.name, &args)?;
+        let result = GetPromptResult::new(vec![PromptMessage::new_text(Role::User, text)])
+            .with_description(format!("xhsctl prompt: {}", request.name));
+        Ok(result.into())
+    }
+
+    #[expect(clippy::unused_async_trait_impl, reason = "trait 方法要求返回 Future")]
+    async fn list_resources(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, McpError> {
+        Ok(ListResourcesResult {
+            resources: resources(),
+            ..Default::default()
+        })
+    }
+
+    #[expect(clippy::unused_async_trait_impl, reason = "trait 方法要求返回 Future")]
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, McpError> {
+        let content = read_resource_contents(&request.uri)?;
+        Ok(ReadResourceResult::new(vec![content]).into())
     }
 
     async fn call_tool(

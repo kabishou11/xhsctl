@@ -34,8 +34,8 @@ use xhsctl_core::http::HostCookieStore;
 use xhsctl_core::http::cookies::{cookie_header, normalize_cookie_input};
 use xhsctl_core::model::{
     analyze_comments, analyze_notes, dedupe_note_items, extract_note_summary, extract_xhscdn_urls,
-    normalize_note_rows, note_item_id, note_item_title, note_item_user, note_item_xsec_token,
-    sanitize_segment,
+    normalize_comment_rows, normalize_note_detail, normalize_note_rows, note_item_id,
+    note_item_title, note_item_user, note_item_xsec_token, sanitize_segment,
 };
 use xhsctl_core::publish_check::{ImageInfo, PublishCheckInput, VideoInfo, check_publish};
 use xhsctl_core::session::now_ms;
@@ -2756,10 +2756,12 @@ async fn cmd_note(
             json!({"count": count, "limit": max_items, "truncated": collected.truncated}),
         ));
     }
-    Ok((
-        ensure_data(api.get_note_info(&note_id, &xsec_token, &xsec_source).await)?,
-        json!({}),
-    ))
+    let mut data = ensure_data(api.get_note_info(&note_id, &xsec_token, &xsec_source).await)?;
+    let summary = normalize_note_detail(&data, &xsec_source);
+    if let Some(map) = data.as_object_mut() {
+        map.insert("summary".to_owned(), summary);
+    }
+    Ok((data, json!({})))
 }
 
 async fn cmd_user(
@@ -7305,6 +7307,7 @@ pub(crate) async fn comments_analysis_data(
     xsec_token: &str,
     xsec_source: &str,
     limit: Option<usize>,
+    include_items: bool,
 ) -> Result<(Value, Value), CtlError> {
     if note_id.is_empty() {
         return Err(CtlError::usage("无法从链接解析 note_id"));
@@ -7338,12 +7341,20 @@ pub(crate) async fn comments_analysis_data(
     ensure_collected(&collected)?;
     let analysis = analyze_comments(&collected.items, &author_id);
     let count = collected.items.len();
+    let rows = include_items.then(|| normalize_comment_rows(&collected.items));
+    let mut data = json!({
+        "note_id": note_id,
+        "author_id": author_id,
+        "analysis": analysis,
+    });
+    if let Some(rows) = rows
+        && let Some(map) = data.as_object_mut()
+    {
+        map.insert("rows".to_owned(), json!(rows));
+        map.insert("items".to_owned(), json!(collected.items));
+    }
     Ok((
-        json!({
-            "note_id": note_id,
-            "author_id": author_id,
-            "analysis": analysis,
-        }),
+        data,
         json!({"count": count, "limit": max_items, "truncated": collected.truncated}),
     ))
 }
@@ -7424,7 +7435,7 @@ async fn cmd_comments(
     let (note_id, xsec_token, xsec_source) =
         resolve_note_ref(url, explicit_token, explicit_source).await?;
     let (mut data, meta) =
-        comments_analysis_data(&note_id, &xsec_token, &xsec_source, limit).await?;
+        comments_analysis_data(&note_id, &xsec_token, &xsec_source, limit, true).await?;
     if let Some(path) = md_out {
         let markdown = render_comments_markdown(&data);
         write_text_file(path, markdown, "写评论简报")?;

@@ -96,7 +96,7 @@
 |---|---|
 | **协议与签名** | MNS 三档、`x-s` 信封（含 webSsk x5/x6/x7）、`x-s-common`、`b1`、`profileData`、`x-rap-param`、SSK 握手、Creator 上传签名与 `XYW_`；纯 Rust + 内嵌 QuickJS 执行 `websectiga` / Creator `_dsf`；194 项 KAT 逐字节对齐参考实现 |
 | **双接口** | 同一个二进制：CLI（`xhsctl`）+ stdio MCP（`xhsctl mcp`）+ Streamable HTTP MCP（`--http`，非回环强制 `--token`） |
-| **Agent 上下文控制** | 49 个只读 MCP 工具；列表/检索类支持 `limit`（前置到抓取阶段，超出标 `truncated`）、`fields`（点路径投影，如 `note_card.display_title`）、`summary=true` 默认摘要字段集；`search` / `feed` / `user` 另附扁平 `rows`（rank/title/author/likes/collects/comments/url…） |
+| **Agent 上下文控制** | 49 个只读 MCP 工具；列表/检索类支持 `limit`（前置到抓取阶段，超出标 `truncated`）、`fields`（点路径投影，如 `note_card.display_title`）、`summary=true` 默认摘要字段集；`search` / `feed` / `user` / `comments` 另附扁平 `rows`（rank/title/author/likes/collects/comments/url…），`note` 附 `summary` 摘要对象 |
 | **运营数据层** | SQLite 存追踪笔记/互动时间序列/审计/选题库/对标账号/素材库/发布历史；`track`、`report`（HTML/XLSX）、`export`、`overview`、`research`、`topic`、`benchmark`、`collect` |
 | **Creator 数据分析** | 账号资料（粉丝/关注/获赞/成长等级）、7/30 天数据总览（观看/曝光/封面点击率/完播/互动/涨粉 + 每日趋势）、逐篇指标（观看/点赞/收藏/评论/分享/曝光/涨粉/完播）、单篇详情（基础/互动/观看来源/观众画像/趋势）；`creator profile / stats / note-detail / notes --with-metrics` 与 4 个只读 MCP 工具，纯签名直连无浏览器 |
 | **Creator 发布链** | 12 步安全引导、图文与视频发布（MP4 解析 + OpenH264 抽帧封面 + 转码轮询）、话题/地点、素材复用、7 项发布前检查、失败后 `creator retry` 复用已上传 fileIds |

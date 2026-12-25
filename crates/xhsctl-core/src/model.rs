@@ -557,6 +557,145 @@ pub fn normalize_note_rows(items: &[Value], xsec_source: &str) -> Vec<Value> {
         .collect()
 }
 
+/// 把单条笔记详情归一化为扁平的 `summary`（title/desc/author/互动/tags/images/url…）。
+#[must_use]
+pub fn normalize_note_detail(data: &Value, xsec_source: &str) -> Value {
+    let Some(item) = data
+        .get("items")
+        .and_then(Value::as_array)
+        .and_then(|items| items.first())
+    else {
+        return Value::Null;
+    };
+    let card = item.get("note_card").unwrap_or(item);
+    let id = note_item_id(item);
+    let token = note_item_xsec_token(item);
+    let (user_id, user_name) = note_item_user(item);
+    let interact = card.get("interact_info");
+    let tags: Vec<String> = card
+        .get("tag_list")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|tag| tag.get("name").and_then(Value::as_str))
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let images: Vec<String> = card
+        .get("image_list")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|image| {
+                    image
+                        .get("url_default")
+                        .or_else(|| image.get("url"))
+                        .and_then(Value::as_str)
+                })
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let note_type = card
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let publish_time = card
+        .get("time")
+        .or_else(|| card.get("publish_time"))
+        .and_then(Value::as_i64);
+    let has_video = note_type == "video" || card.get("video").is_some();
+    let url = if id.is_empty() {
+        String::new()
+    } else if token.is_empty() {
+        format!("https://www.xiaohongshu.com/explore/{id}")
+    } else {
+        format!(
+            "https://www.xiaohongshu.com/explore/{id}?xsec_token={token}&xsec_source={xsec_source}"
+        )
+    };
+    json!({
+        "id": id,
+        "title": note_item_title(item),
+        "desc": card.get("desc").and_then(Value::as_str).unwrap_or_default(),
+        "author": user_name,
+        "user_id": user_id,
+        "likes": count_of(interact.and_then(|value| value.get("liked_count"))),
+        "collects": count_of(interact.and_then(|value| value.get("collected_count"))),
+        "comments": count_of(interact.and_then(|value| value.get("comment_count"))),
+        "shares": count_of(interact.and_then(|value| value.get("share_count"))),
+        "type": note_type,
+        "tags": tags,
+        "images": images,
+        "has_video": has_video,
+        "published_at": publish_time.map(format_note_time).unwrap_or_default(),
+        "url": url,
+    })
+}
+
+fn normalize_comment_row(comment: &Value, rank: usize, reply_to: Option<&str>) -> Value {
+    let user = comment.get("user_info").unwrap_or(comment);
+    let author = user
+        .get("nickname")
+        .or_else(|| user.get("name"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let user_id = user
+        .get("user_id")
+        .or_else(|| user.get("id"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let id = comment
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let create_time = comment
+        .get("create_time")
+        .or_else(|| comment.get("time"))
+        .and_then(Value::as_i64);
+    json!({
+        "rank": rank,
+        "id": id,
+        "author": author,
+        "user_id": user_id,
+        "text": comment.get("content").and_then(Value::as_str).unwrap_or_default(),
+        "likes": count_of(comment.get("like_count")),
+        "time": create_time.map(format_note_time).unwrap_or_default(),
+        "is_reply": reply_to.is_some(),
+        "reply_to": reply_to.unwrap_or_default(),
+        "sub_comment_count": count_of(comment.get("sub_comment_count")),
+    })
+}
+
+/// 把一级评论与内嵌二级回复（`sub_comments`）归一化为扁平行。
+#[must_use]
+pub fn normalize_comment_rows(items: &[Value]) -> Vec<Value> {
+    let mut rows = Vec::new();
+    for comment in items {
+        let parent_id = comment
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        rows.push(normalize_comment_row(comment, rows.len() + 1, None));
+        if let Some(replies) = comment.get("sub_comments").and_then(Value::as_array) {
+            for reply in replies {
+                rows.push(normalize_comment_row(
+                    reply,
+                    rows.len() + 1,
+                    Some(parent_id.as_str()),
+                ));
+            }
+        }
+    }
+    rows
+}
+
 /// 按 `note_id` 去重（保留第一次出现的条目；无 ID 的条目原样保留）。
 #[must_use]
 pub fn dedupe_note_items(items: &[Value]) -> Vec<Value> {
@@ -801,5 +940,61 @@ mod tests {
             rows[0]["author_url"],
             "https://www.xiaohongshu.com/user/profile/u1"
         );
+    }
+
+    #[test]
+    fn normalize_note_detail_and_comment_rows() {
+        let detail = normalize_note_detail(
+            &json!({
+                "items": [{
+                    "id": "note-1",
+                    "xsec_token": "tok-1",
+                    "note_card": {
+                        "display_title": "咖啡探店指南",
+                        "desc": "正文",
+                        "type": "video",
+                        "time": 1_767_225_600_000i64,
+                        "user": {"user_id": "u1", "nickname": "测试用户"},
+                        "interact_info": {"liked_count": "1.2万", "collected_count": "300", "comment_count": "45", "share_count": "10"},
+                        "tag_list": [{"name": "咖啡"}],
+                        "image_list": [{"url_default": "https://sns-img.example/a.jpg"}]
+                    }
+                }]
+            }),
+            "pc_search",
+        );
+        assert_eq!(detail["id"], "note-1");
+        assert_eq!(detail["tags"], json!(["咖啡"]));
+        assert_eq!(detail["images"], json!(["https://sns-img.example/a.jpg"]));
+        assert_eq!(detail["has_video"], true);
+        assert_eq!(detail["published_at"], "2026-01-01 08:00");
+        assert!(
+            detail["url"]
+                .as_str()
+                .unwrap_or("")
+                .contains("xsec_source=pc_search")
+        );
+
+        let rows = normalize_comment_rows(&[json!({
+            "id": "c1",
+            "content": "咖啡豆推荐",
+            "like_count": "5",
+            "sub_comment_count": 1,
+            "create_time": 1_767_225_600_000i64,
+            "user_info": {"user_id": "u2", "nickname": "读者"},
+            "sub_comments": [{
+                "id": "c1-1",
+                "content": "作者回复",
+                "like_count": 0,
+                "user_info": {"user_id": "u1", "nickname": "测试用户"}
+            }]
+        })]);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["author"], "读者");
+        assert_eq!(rows[0]["likes"], 5);
+        assert_eq!(rows[0]["is_reply"], false);
+        assert_eq!(rows[1]["is_reply"], true);
+        assert_eq!(rows[1]["reply_to"], "c1");
+        assert_eq!(rows[1]["text"], "作者回复");
     }
 }

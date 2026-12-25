@@ -1260,7 +1260,7 @@ async fn dispatch_comment_analysis(args: &JsonObject) -> Result<Value, CtlError>
     let (note_id, xsec_token) = note_ref(args).await?;
     let limit = get_usize(args, "limit");
     let (data, _) =
-        crate::comments_analysis_data(&note_id, &xsec_token, "pc_search", limit).await?;
+        crate::comments_analysis_data(&note_id, &xsec_token, "pc_search", limit, false).await?;
     Ok(data)
 }
 

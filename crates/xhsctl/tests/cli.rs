@@ -2886,3 +2886,61 @@ fn mock_search_rows_offer_flat_info_view() {
     // 原始 items 仍然保留，供深度分析
     assert_eq!(json["data"]["items"].as_array().expect("items").len(), 2);
 }
+
+#[test]
+fn mock_note_summary_and_comment_rows_are_flat() {
+    let home = temp_home();
+    let server = common::MockServer::start();
+    common::write_mock_session(&home);
+    let endpoints = server.endpoints_json();
+    let env = [("XHSCTL_TEST_ENDPOINTS", endpoints.as_str())];
+
+    let (code, json, _) = run_env(
+        &[
+            "--format",
+            "json",
+            "note",
+            "note-1",
+            "--xsec-token",
+            "tok-1",
+            "--xsec-source",
+            "pc_search",
+        ],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["summary"]["id"], "note-1");
+    assert_eq!(json["data"]["summary"]["title"], "咖啡探店指南");
+    assert_eq!(json["data"]["summary"]["author"], "测试用户");
+    assert_eq!(json["data"]["summary"]["likes"], 12000);
+    assert_eq!(json["data"]["summary"]["tags"], serde_json::json!(["咖啡"]));
+    assert_eq!(
+        json["data"]["summary"]["url"],
+        "https://www.xiaohongshu.com/explore/note-1?xsec_token=tok-1&xsec_source=pc_search"
+    );
+
+    let (code, json, _) = run_env(
+        &[
+            "--format",
+            "json",
+            "comments",
+            "note-1",
+            "--xsec-token",
+            "tok-1",
+            "--limit",
+            "10",
+        ],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["analysis"]["top_comments"], 1);
+    let rows = json["data"]["rows"].as_array().expect("rows");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["author"], "读者");
+    assert_eq!(rows[0]["text"], "咖啡豆推荐");
+    assert_eq!(rows[0]["likes"], 5);
+    assert_eq!(rows[0]["is_reply"], false);
+    assert_eq!(json["data"]["items"].as_array().expect("items").len(), 1);
+}

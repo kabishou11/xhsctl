@@ -50,7 +50,7 @@
    （非回环监听强制 `--token`），`xhsctl mcp install --client auto` 一键接入各 Agent。
 3. **为 Agent 设计的上下文控制。** 49 个只读工具中，列表/检索类工具支持 `limit`（前置到抓取阶段，
    超出标 `truncated`）、`fields`（支持 `note_card.display_title` 点路径投影）与
-   `summary=true` 默认摘要字段集（非列表工具不适用）；`search`/`feed`/`user` 另附扁平 `rows`（rank/title/author/likes/collects/comments/url…），Agent 无需自己解析原始嵌套结构。
+   `summary=true` 默认摘要字段集（非列表工具不适用）；`search`/`feed`/`user`/`comments` 另附扁平 `rows`（rank/title/author/likes/collects/comments/url…）、`note` 附 `summary` 摘要对象，Agent 无需自己解析原始嵌套结构。
 4. **内置保守限流与合规边界。** 默认每秒 1 请求、突发 3、日预算 800（跨进程 `budget.json`）；
    Creator/直播/蒲公英/千帆同样识别 461/471 并停止交人工；不做无人值守循环、自动回复、
    模拟互动、多账号矩阵、代理池、指纹轮换、验证码绕过；写操作单次 + `--yes` + 审计四态；

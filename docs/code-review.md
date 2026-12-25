@@ -86,18 +86,42 @@
 
 验证：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 全绿。
 
-## 2. 微基准（本机 macOS arm64）
+## 1.3 第四轮审查：回归护栏 + 热路径 + 样板收敛（2026-12-25）
 
-| 项 | debug | release |
+| 发现 | 处理 | 效果 |
 |---|---|---|
-| `sign_full` + 头模板（业务 POST，含 webSsk x6/x7） | ~95 µs/次 | **~10.4 µs/次** |
-| `next_sign_context`（tier 决策 + 材料选择 + seq） | ~0.9 µs/次 | **~0.6 µs/次** |
+| KAT 194 项与 b1 链路对拍只在本地手动跑，CI 完全不执行；`release.yml` 漏传 `.sha256` 导致安装脚本静默跳过校验 | CI 加 `kat` / `b1-chain` step（密钥流用仓库内 `src/sign/data`，完全离线）；release 上传 `dist/*.tar.gz*` 并加产物冒烟（`--version` / `doctor`）与打包后 `shasum -c` 自校验；CI `test` 加 `--locked` | 签名改动有字节级 CI 保护；发布包可校验 |
+| 28 张线上头序表只断言长度/部分相对位置，改表内容可静默通过 | `http/tables.rs` 新增 `table_contents_match_spec`：27 张命名表 + `pc_signed_get_mode` 逐项字面量钉死，并断言 4 张别名表与基表相等 | 头序契约不可静默漂移 |
+| PC `user/me` 直接 `request_signed` 绕过状态分类，461/471 响应被当成成功继续执行 | `PcApi::get_user_me` 补 `classify_status` + `risk_verify_error`；`governance_mock` 增加 PC / 蒲公英 / 千帆 461/471 用例（`hits == 1` 不重试 + 预算落盘） | 风控停机语义覆盖全客户端 |
+| 签名装配层（头集合/顺序/前缀/body/错误分支）无独立护栏；CLI/MCP 层 mock 只记 `METHOD path` | 新增 `tests/sign_assembly.rs`；mock 记录完整 headers/body；补 CLI 信封 5 键与请求形态、预算耗尽退出 4 且 0 请求、审计 `blocked`、MCP 45 工具 schema 黄金快照、limit/fields 边界与跨调用共享限流；会话/索引/风控/备份补齐 0600 权限断言 | 端到端与字节级回归护栏成体系 |
+| `ordered_wire_headers` 每项头比较都 `to_lowercase()`（约每请求 500+ 次小分配），并把 order/optional 物化成 `Vec<String>` | 改 `eq_ignore_ascii_case`，仅报错路径生成 `missing`/`unexpected` 文案；补大小写混合/重复头对照测试 | 头装配比较零分配，输出顺序/报错不变 |
+| `sign_full` 与 `pack_plaintext` 无条件 `format!("{api}{body}")` 后又丢弃；`x-s`/`x-s-common` Map 未预留容量、`x5` 用 `write!("{byte:02x}")` | 新增 `hash::md5_two` 两段流式哈希；`pack_plaintext` 仅在缺字段时构造 full；Map `with_capacity`、x5 十六进制查表、`XYS_` 前缀直接拼接 | 签名热路径去掉整串分配；KAT 逐字节通过 |
+| 每请求 `PcSignContext` 克隆 6 个版本串（UA ~120B、sec-ch-ua ~70B）；`document_cookie()` 每请求重建整张 IndexMap；`cookies_for_url` 每个 cookie 克隆 2 次并排序；`url_host` 每次完整解析 URL | `PcDeviceProfile.release` 与 `PcSignContext` 改用 `Arc` 共享（`web_build` 同步 Arc）；`document_cookie` 缓存并在所有 Cookie 写路径（set/remove/move/update_cookies）失效；Cookie 登记序拆共享/主机两级 HashMap、结果只克隆一次；`url_host` 加 ASCII 域名快路径 | 每请求少数十次分配；Cookie 登记序语义不变 |
+| `SignedRequest.body` 对未消费的 body 做白拷贝；`Db::open` 每次重跑整套 DDL/PRAGMA；指标查询每次 `prepare`；`overview` Top5 克隆全部行再排序 | `body` 改 `Cow<'a, str>`；`PRAGMA user_version` 门禁跳过已初始化库（旧库自动迁移并写版本）；`prepare_cached`；Top5 只排序索引后克隆 5 行（稳定排序保持同分原序） | DB/导出/信封路径更省 |
+| `print_envelope` 用 `json!({... data: &Value ...})` 触发整树深拷贝；`cached_xsec_token` 在 `collect` 每条笔记循环里都开库 + 解析索引 | 借用 `Serialize` 信封结构体逐字节等价；`XsecTokenCache` 让 collect 循环内数据库/索引只加载一次 | collect/大列表输出省深拷贝与 IO |
+| `main.rs` / `mcp.rs` 大量重复样板：`CtlError::new` 151 处、`api_err(&err)` 闭包 ~100 处、`open_db`/`ensure_*`/写文件错误映射、`WireClient::new` + 各错误包装、MCP schema 公共字段重复且每工具克隆整表、store 6 套 JSON 读写 | 给 `CtlError` 加 8 个便捷构造器；`api_err` 改按值并去掉闭包；抽 `open_db` / `ensure_collected` / `ensure_data` / `write_text_file`；`WireClient::open`；MCP `note_ref_props`/`user_ref_props` + `Arc::make_mut` 原地补公共字段；store 抽 `load_private`/`save_private`/`clear_private`；`acquire_with_budget` 统一 4 客户端 | main -243 行、mcp -76 行、store -33 行；错误文案/JSON 形状/权限语义全部保持不变 |
+| release 构建无 `[profile.release]`（23.8 MB，无 LTO）；`panic = "abort"` 看似省体积但 rquickjs / rmcp 用 `catch_unwind` 把回调 panic 转错误 | 加 `thin LTO + codegen-units=1 + opt-level=3 + strip="symbols"`；不启用 `panic="abort"`（保持依赖 unwind 语义）；实测 fat LTO 对签名基准无额外收益且构建更慢 | release 二进制 23.8 → **14.6 MB** |
+
+验证：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace --locked` 全绿；KAT 194 项 + b1 链对拍通过；`bench_sign` 14 项均在基线 4.0x 内（详见 `docs/benchmark.md`）。
+
+## 2. 微基准（本机 macOS arm64 / Apple M5，release，2026-12-25）
+
+| 项 | 平均耗时 | 堆分配 |
+|---|---|---|
+| `sign_full` + 头模板（业务 POST） | **9.90 µs/次** | 89 次 / 8914 B |
+| `next_sign_context`（tier + 材料 + seq） | **0.42 µs/次** | 2 次 / 68 B |
+| `mns 0301` / `0201` / `0101` | 1.23 / 2.18 / 53.17 µs/次 | — |
+| `x-s-common` | 2.15 µs/次 | 30 次 / 3089 B |
+| `b1` / `current_b1` | 18.81 / 18.61 µs/次 | — |
+| `profileData`（仅登录链构建） | 1224.37 µs/次 | 3630 次 / 862564 B |
+| `x-rap-param`（含 gzip） | 25.24 µs/次 | 30 次 / 306310 B |
+| `ordered_wire_headers` / `cookies_for_url` / `url_host` | 4.87 / 1.59 / 0.09 µs/次 | — |
 
 对照：上游每个签名 spawn 一个 Node 子进程（约 200ms 量级）。纯 Rust 签名是它的
 约 2 万分之一开销；**吞吐被内置限流（默认 1 rps）有意封顶**，不是瓶颈。
 
-复现：`cargo test -q -p xhsctl-core --test bench_sign -- --ignored --nocapture`
-（加 `--release` 看稳态）。
+复现：`cargo test -q -p xhsctl-core --release --test bench_sign -- --ignored --nocapture`
+（基线：`crates/xhsctl-core/tests/bench_baseline.json`，超过 4 倍即失败）。
 
 ## 3. 已守住的约定（审查确认）
 
@@ -112,9 +136,9 @@
 
 | 项 | 说明 |
 |---|---|
-| `api/pc.rs`、`src/main.rs`、`src/mcp.rs` 偏长 | 40+ 方法/大量只读命令/40 个工具集中定义；如需拆分可按域分文件，纯重排不影响行为 |
-| `main.rs` 与 `mcp.rs` 的「加载 API → 调方法 → ensure_success」仍有少量重复 | 可抽公共 helper/宏收敛 |
-| `PcSignContext` 每次签名克隆 6 个版本串 | 微基准里占比极小（~10µs 总耗时），暂不优化 |
+| `api/pc.rs`、`src/main.rs`、`src/mcp.rs` 偏长 | 40+ 方法/大量只读命令/45 个工具集中定义；如需拆分可按域分文件，纯重排不影响行为 |
+| `mns 0101`（Base58 编码）53µs/次、`profileData`（build+encode）~1.2ms/次 | 两者都不在每请求主路径上（0101 仅未就绪内容域；profileData 仅登录链），后续可单独做 Base58 查表与 profile 模板深拷贝收敛 |
+| `ordered_wire_headers` 仍有 ~138 次分配/次 | 主要来自输入头克隆、cookie 解析与结果字符串；「cookie 已规范化」快路径需要额外等价性测试后再做 |
 | `live listen` 依赖会话里的 `RWP_LOGIN_TOKEN` | 无令牌时给出重新扫码登录提示；真实直播间事件尚未实测（等待账号风控恢复） |
 | 账号粉丝变化 / Creator 后台统计 | 尚未验证接口可得性，未纳入 `overview`（避免臆造数据） |
 | release.yml 的 musl 交叉构建 | 尚未在真实 tag 上验证（需 `musl-gcc` + BoringSSL cmake） |

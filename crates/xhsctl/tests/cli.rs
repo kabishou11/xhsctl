@@ -2944,3 +2944,115 @@ fn mock_note_summary_and_comment_rows_are_flat() {
     assert_eq!(rows[0]["is_reply"], false);
     assert_eq!(json["data"]["items"].as_array().expect("items").len(), 1);
 }
+
+#[cfg(unix)]
+#[test]
+fn opencli_bridge_whitelists_read_commands_and_wraps_envelope() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let home = temp_home();
+    let log = format!("{home}/opencli.log");
+    let bin = format!("{home}/fake-opencli");
+    let script = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{log}'\nif [ \"$1\" = \"--version\" ]; then echo '1.2.3'; exit 0; fi\nif [ \"$3\" = \"boom\" ]; then printf '%s' '{{\"ok\":false,\"error\":{{\"code\":\"AUTH_REQUIRED\",\"message\":\"需要登录\",\"hint\":\"登录网页版\"}}}}'; exit 1; fi\nprintf '%s' '{{\"ok\":true,\"data\":{{\"answer\":\"bridge answer\",\"sources\":[{{\"title\":\"来源\"}}]}}}}'\n"
+    );
+    std::fs::write(&bin, script).expect("写 fake opencli");
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let env = [("XHSCTL_OPENCLI_BIN", bin.as_str())];
+
+    let (code, json, _) = run_env(&["--format", "json", "ext", "status"], &home, &env);
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["opencli_installed"], true);
+    assert_eq!(json["data"]["version"], "1.2.3");
+    assert!(
+        json["data"]["bridge_commands"]
+            .as_array()
+            .expect("commands")
+            .iter()
+            .any(|value| value == "ask")
+    );
+
+    let (code, json, _) = run_env(
+        &["--format", "json", "ask", "什么是小红书", "--timeout", "30"],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["answer"], "bridge answer");
+    assert_eq!(json["meta"]["provider"], "opencli");
+    let logged = std::fs::read_to_string(&log).expect("log");
+    let ask_line = logged
+        .lines()
+        .find(|line| line.starts_with("xiaohongshu ask"))
+        .expect("ask 应被记录");
+    assert!(ask_line.contains("什么是小红书"));
+    assert!(ask_line.contains("--timeout 30"));
+    assert!(ask_line.contains("-f json"), "{ask_line}");
+
+    // 写入/互动命令被白名单拒绝，且不会执行 OpenCLI
+    let count_before = logged.lines().count();
+    let (code, json, _) = run_env(
+        &[
+            "--format",
+            "json",
+            "ext",
+            "opencli",
+            "xiaohongshu",
+            "comment",
+            "note-1",
+            "hi",
+            "--execute",
+        ],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 2, "{json}");
+    assert_eq!(json["error"]["kind"], "usage");
+    let logged_after = std::fs::read_to_string(&log).expect("log");
+    assert_eq!(logged_after.lines().count(), count_before);
+
+    // OpenCLI 的 AUTH_REQUIRED 映射为未登录退出码 3，并保留 hint
+    let (code, json, _) = run_env(
+        &[
+            "--format",
+            "json",
+            "ext",
+            "opencli",
+            "xiaohongshu",
+            "ask",
+            "boom",
+        ],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 3, "{json}");
+    assert_eq!(json["error"]["kind"], "not-logged-in");
+    assert!(
+        json["error"]["hint"]
+            .as_str()
+            .unwrap_or("")
+            .contains("登录网页版")
+    );
+
+    // 本地风控暂停时拒绝调用外部小红书桥
+    std::fs::write(
+        format!("{home}/risk.json"),
+        serde_json::json!({"triggered_at": 1, "status": 461}).to_string(),
+    )
+    .expect("写 risk");
+    let (code, json, _) = run_env(&["--format", "json", "ask", "测试"], &home, &env);
+    assert_eq!(code, 6, "{json}");
+    assert_eq!(json["error"]["kind"], "risk-verify");
+
+    // 未安装 OpenCLI 时给出可选安装提示（先移除风控状态，确保走到可执行文件探测）
+    std::fs::remove_file(format!("{home}/risk.json")).expect("清理 risk");
+    let env_missing = [("XHSCTL_OPENCLI_BIN", "/nonexistent/xhsctl-opencli")];
+    let (code, json, _) = run_env(&["--format", "json", "ask", "测试"], &home, &env_missing);
+    assert_eq!(code, 1, "{json}");
+    assert!(
+        json["error"]["hint"]
+            .as_str()
+            .unwrap_or("")
+            .contains("npm install -g @jackwener/opencli")
+    );
+}

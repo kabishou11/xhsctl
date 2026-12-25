@@ -33,7 +33,8 @@
 | 扁平化信息行（rank/title/author/likes/collects/comments/url） | ✅（`rows` + 原始 `items`） | ✅ | — | — | ◐ |
 | 本地运营数据层（追踪/选题/对标/素材/发布历史/审计） | ✅ | — | — | — | — |
 | 限流 / 日预算 / 风控暂停 / 审计 | ✅ | ◐ | — | — | ◐（限流、退避、冷却） |
-| 浏览器自动化 / 任意站点 | — | ✅ | — | — | — |
+| 浏览器自动化 / 任意站点 | —（可选只读桥接，见下） | ✅ | — | — | — |
+| 信息查询（搜索/笔记/评论/用户/Creator 分析） | ✅（原生 API + MCP + 本地分析） | ✅（浏览器 DOM/抓包） | ✅ | ◐ | ✅ |
 | 互动/操作类写能力（评论/关注/删除/草稿） | —（合规边界限制） | ✅ | ✅ | ◐ | ✅ |
 | Creator 图文发布 | ✅（单次 + `--yes` + 审计） | ✅ | ✅ | ✅ | ✅ |
 | Creator 视频发布 | ✅（MP4 解析 + OpenH264 封面 + 转码轮询） | ✅ | ✅ | ✅ | — |
@@ -74,6 +75,12 @@
 - **需要多平台只读信息源（不只是小红书）**：看 [Agent-Reach](https://github.com/Panniantong/Agent-Reach)。
 - **需要通用网页/任意站点浏览器自动化（170+ 站点、写入交浏览器）**：看 [OpenCLI](https://github.com/jackwener/OpenCLI)。
 - **需要纯 Rust 单二进制、无浏览器直连、Creator 数据分析、CLI + MCP 一体化、本地运营数据层与风控/审计护栏**：用 **xhsctl**。
+
+## 4.1 与 OpenCLI 的组合方式
+
+- **不强依赖，做只读桥**：`xhsctl ask` 与 `xhsctl ext opencli xiaohongshu <read-command>` 在检测到本机安装 OpenCLI 时，可把文档中浏览器专属的只读能力（如点点 `ask`、页面级 `suggest`、`live-comments`）接入 xhsctl 的统一 JSON 信封；不安装则不影响核心功能。
+- **写入边界不放宽**：桥接只允许白名单内的小红书只读/问答命令；评论、关注、发布、删除等写入命令被拒绝；本地风控暂停时同样拒绝调用。
+- **Agent 侧互补**：xhsctl 提供 49 个只读 MCP 工具与本地运营数据层；OpenCLI 提供 170+ 站点浏览器自动化 skill。同一个 Claude Code / Codex / Cursor 可以同时接入两者，按“确定性查询走 xhsctl、浏览器专属/其他站点走 OpenCLI”分工。
 
 ## 5. 两个诚实的提醒
 

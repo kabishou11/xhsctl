@@ -388,6 +388,19 @@ enum ImAction {
     },
 }
 
+/// 可选外部扩展桥子命令。
+#[derive(Subcommand)]
+enum ExtAction {
+    /// 检测 OpenCLI 是否安装及可桥接的只读命令
+    Status,
+    /// 通过 OpenCLI 执行小红书只读命令（白名单；写入/互动命令不桥接）
+    Opencli {
+        /// 例如：xiaohongshu ask "问题" --timeout 90
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
+        args: Vec<String>,
+    },
+}
+
 /// 风控状态子命令（461/471 后的人工验证交接）。
 #[derive(Subcommand)]
 enum RiskAction {
@@ -1111,6 +1124,22 @@ enum Command {
         #[arg(long)]
         xsec_source: Option<String>,
     },
+    /// 点点 AI 问答（可选 OpenCLI 浏览器桥；需本机安装 opencli 与 Chrome 扩展）
+    Ask {
+        /// 问题
+        query: String,
+        /// 最长等待秒数（默认 90，1–180）
+        #[arg(long)]
+        timeout: Option<u32>,
+        /// 最多引用来源数（默认 10，1–50）
+        #[arg(long)]
+        source_limit: Option<u32>,
+    },
+    /// 可选外部扩展桥（OpenCLI 只读能力）
+    Ext {
+        #[command(subcommand)]
+        action: ExtAction,
+    },
 }
 
 fn generate_completions(shell_name: &str) -> Result<String, CtlError> {
@@ -1775,6 +1804,12 @@ async fn run(cli: Cli) -> Result<(Value, Value), CtlError> {
         Command::Risk { action } => cmd_risk(&action).await,
         Command::Audit { action } => cmd_audit(&action),
         Command::Im { action } => cmd_im(action).await,
+        Command::Ask {
+            query,
+            timeout,
+            source_limit,
+        } => cmd_ask(&query, timeout, source_limit),
+        Command::Ext { action } => cmd_ext(action),
     }
 }
 
@@ -6118,6 +6153,221 @@ fn resolve_publish_topic(
         ));
     };
     Ok((title_value, desc_value, effective_topic))
+}
+
+/// 经 OpenCLI 桥接的只读/问答命令白名单（写入/互动命令刻意不桥接）。
+const OPENCLI_READ_COMMANDS: &[&str] = &[
+    "ask",
+    "suggest",
+    "search",
+    "note",
+    "comments",
+    "user",
+    "user-info",
+    "feed",
+    "notifications",
+    "saved",
+    "liked",
+    "live-comments",
+    "user-following",
+    "creator-notes",
+    "creator-note-detail",
+    "creator-notes-summary",
+    "creator-profile",
+    "creator-stats",
+];
+
+fn opencli_bin() -> String {
+    std::env::var("XHSCTL_OPENCLI_BIN")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| "opencli".to_owned())
+}
+
+fn opencli_error(value: &Value) -> CtlError {
+    let error = value.get("error").unwrap_or(&Value::Null);
+    let code = error
+        .get("code")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let message = error
+        .get("message")
+        .and_then(Value::as_str)
+        .or_else(|| error.as_str())
+        .filter(|text| !text.is_empty())
+        .unwrap_or("OpenCLI 执行失败")
+        .to_owned();
+    let kind = match code.to_ascii_uppercase().as_str() {
+        "AUTH_REQUIRED" | "AUTH" => ErrorKind::NotLoggedIn,
+        "SECURITY_BLOCK" => ErrorKind::RiskVerify,
+        "ARGUMENT" | "ARGUMENT_ERROR" => ErrorKind::Usage,
+        "NOT_FOUND" | "EMPTY_RESULT" => ErrorKind::NotFound,
+        _ => ErrorKind::Failure,
+    };
+    let mut ctl = CtlError::new(kind, message);
+    if let Some(hint) = error
+        .get("hint")
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())
+    {
+        ctl = ctl.with_hint(hint);
+    }
+    ctl
+}
+
+fn validate_opencli_args(args: &[String]) -> Result<(), CtlError> {
+    if args.is_empty() {
+        return Err(CtlError::usage(
+            "缺少 OpenCLI 子命令，例如: xhsctl ext opencli xiaohongshu ask \"问题\"",
+        ));
+    }
+    if args.first().map(String::as_str) != Some("xiaohongshu") {
+        return Err(CtlError::usage(format!(
+            "ext opencli 仅桥接小红书只读命令（xiaohongshu <command>）；站点 `{}` 请直接运行 opencli",
+            args.first().map(String::as_str).unwrap_or_default()
+        ))
+        .with_hint("xhsctl 的定位是小红书控制面；其他站点请继续使用 OpenCLI 原生 CLI"));
+    }
+    let Some(command) = args.get(1) else {
+        return Err(CtlError::usage(
+            "缺少 OpenCLI 命令，例如: xhsctl ext opencli xiaohongshu ask \"问题\"",
+        ));
+    };
+    if !OPENCLI_READ_COMMANDS.contains(&command.as_str()) {
+        return Err(CtlError::usage(format!(
+            "OpenCLI 命令 `xiaohongshu {command}` 不在只读白名单中（写入/互动命令不桥接）"
+        ))
+        .with_hint("只桥接小红书只读/问答命令；互动、发布、删除等请遵循 xhsctl 的合规边界"));
+    }
+    Ok(())
+}
+
+fn run_opencli_bridge(args: Vec<String>) -> Result<(Value, Value), CtlError> {
+    validate_opencli_args(&args)?;
+    check_risk_guard()?;
+    let bin = opencli_bin();
+    let mut final_args = args;
+    let has_format = final_args.iter().skip(2).any(|arg| {
+        matches!(arg.as_str(), "-f" | "--format")
+            || arg.starts_with("--format=")
+            || arg.starts_with("-f=")
+    });
+    if !has_format {
+        final_args.push("-f".to_owned());
+        final_args.push("json".to_owned());
+    }
+    let output = match std::process::Command::new(&bin).args(&final_args).output() {
+        Ok(output) => output,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Err(CtlError::failure(format!(
+                "未找到 OpenCLI 可执行文件 `{bin}`"
+            ))
+            .with_hint(
+                "可选安装 OpenCLI 浏览器桥：npm install -g @jackwener/opencli，并在 Chrome 安装 OpenCLI Browser Bridge 扩展（详见 README「与 OpenCLI 共存」）",
+            ));
+        }
+        Err(err) => return Err(CtlError::failure(format!("启动 OpenCLI 失败: {err}"))),
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    let parsed = serde_json::from_str::<Value>(&stdout).ok();
+    if let Some(value) = &parsed
+        && value.get("ok") == Some(&Value::Bool(false))
+    {
+        return Err(opencli_error(value));
+    }
+    if !output.status.success() {
+        let detail = if stderr.is_empty() { stdout } else { stderr };
+        return Err(CtlError::failure(format!(
+            "OpenCLI 执行失败（退出码 {:?}）: {detail}",
+            output.status.code()
+        )));
+    }
+    let Some(value) = parsed else {
+        if stdout.is_empty() {
+            return Err(CtlError::failure("OpenCLI 没有返回 JSON 输出"));
+        }
+        return Ok((
+            json!({"raw": stdout, "provider": "opencli"}),
+            json!({"provider": "opencli"}),
+        ));
+    };
+    let data = if value.get("ok") == Some(&Value::Bool(true)) {
+        value.get("data").cloned().unwrap_or(Value::Null)
+    } else {
+        value
+    };
+    Ok((data, json!({"provider": "opencli"})))
+}
+
+fn cmd_ask(
+    query: &str,
+    timeout: Option<u32>,
+    source_limit: Option<u32>,
+) -> Result<(Value, Value), CtlError> {
+    if query.trim().is_empty() {
+        return Err(CtlError::usage("问题不能为空"));
+    }
+    let mut args = vec!["xiaohongshu".to_owned(), "ask".to_owned(), query.to_owned()];
+    if let Some(timeout) = timeout {
+        if !(1..=180).contains(&timeout) {
+            return Err(CtlError::usage("--timeout 必须在 1–180 秒之间"));
+        }
+        args.push("--timeout".to_owned());
+        args.push(timeout.to_string());
+    }
+    if let Some(limit) = source_limit {
+        if !(1..=50).contains(&limit) {
+            return Err(CtlError::usage("--source-limit 必须在 1–50 之间"));
+        }
+        args.push("--source-limit".to_owned());
+        args.push(limit.to_string());
+    }
+    run_opencli_bridge(args)
+}
+
+fn cmd_ext(action: ExtAction) -> Result<(Value, Value), CtlError> {
+    match action {
+        ExtAction::Status => {
+            let bin = opencli_bin();
+            match std::process::Command::new(&bin).arg("--version").output() {
+                Ok(output) if output.status.success() => {
+                    let version = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+                    Ok((
+                        json!({
+                            "opencli_installed": true,
+                            "opencli_bin": bin,
+                            "version": version,
+                            "bridge_commands": OPENCLI_READ_COMMANDS,
+                            "note": "浏览器命令需要 OpenCLI Browser Bridge 扩展并登录小红书网页版；写入/互动命令不在桥接白名单中"
+                        }),
+                        json!({}),
+                    ))
+                }
+                Ok(output) => {
+                    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+                    Ok((
+                        json!({
+                            "opencli_installed": false,
+                            "opencli_bin": bin,
+                            "error": stderr,
+                        }),
+                        json!({}),
+                    ))
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok((
+                    json!({
+                        "opencli_installed": false,
+                        "opencli_bin": bin,
+                        "hint": "可选安装：npm install -g @jackwener/opencli，并在 Chrome 安装 OpenCLI Browser Bridge 扩展"
+                    }),
+                    json!({}),
+                )),
+                Err(err) => Err(CtlError::failure(format!("检测 OpenCLI 失败: {err}"))),
+            }
+        }
+        ExtAction::Opencli { args } => run_opencli_bridge(args),
+    }
 }
 
 /// Creator 账号资料（CLI 与 MCP 共用）。

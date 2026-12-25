@@ -167,6 +167,31 @@ spikes/            # 签名向量与基准
 
 **选型建议：** 研究协议/签名 → Spider_XHS + xhshow；只要 Agent MCP → xiaohongshu-mcp；习惯 Python CLI → xiaohongshu-cli；要通用网页/任意站点浏览器自动化 → OpenCLI；多平台只读 → Agent-Reach；要纯 Rust 单二进制 + 无浏览器直连 + Creator 数据分析 + CLI/MCP + 本地运营与合规护栏 → **xhsctl**。
 
+<a id="opencli-bridge"></a>
+## 与 OpenCLI 共存（可选浏览器桥）
+
+[OpenCLI](https://github.com/jackwener/OpenCLI)（Node + Chrome 扩展，170+ 站点）与 xhsctl 不是替代关系，而是可以组合的“双引擎”：
+
+- **xhsctl 原生（默认，纯 Rust / 无浏览器）**：签名直连 API、49 个只读 MCP 工具、Creator 数据分析、本地运营数据层、限流/预算/风控/审计。
+- **OpenCLI（可选，仅在需要浏览器能力时）**：点点 `ask`、页面级 `suggest` / `live-comments` / 草稿，以及其他非小红书站点。
+
+xhsctl 提供**只读桥**，不会把 Node/Chrome 变成核心依赖：
+
+```bash
+npm install -g @jackwener/opencli   # 可选；另需安装 OpenCLI Browser Bridge 扩展
+xhsctl ext status                   # 检测 opencli 是否可用及白名单命令
+xhsctl ask "上海露营需要注意什么？" --timeout 90 --source-limit 10
+xhsctl ext opencli xiaohongshu suggest "露营"
+xhsctl ext opencli xiaohongshu live-comments <room-url>
+```
+
+边界：
+
+- 只桥接白名单内的小红书只读/问答命令；评论、关注、发布、删除等写入/互动命令**拒绝桥接**。
+- 本地处于 461/471 暂停状态时拒绝调用外部小红书桥；OpenCLI 请求不计入 xhsctl 的 `budget.json`，也不产生 xhsctl 审计。
+- 不安装 OpenCLI 不影响 xhsctl 任何核心功能；OpenCLI 使用你自己的 Chrome 登录态，隐私与合规由你自行判断。
+- Agent 侧可以在同一客户端同时启用 **xhsctl MCP** 与 **OpenCLI 浏览器 skill**：确定性信息查询/数据分析走 xhsctl，浏览器专属能力走 OpenCLI。
+
 ---
 
 <a id="upstream"></a>
@@ -311,7 +336,7 @@ xhsctl skill install                           # 安装 SKILL.md 到 ~/.agents/s
 | 运营/复盘 | `track` · `report` · `export` · `overview` · `topic` · `db` · `audit` |
 | 发布/素材 | `creator`（login/status/me/profile/stats/note-detail/notes --with-metrics/topics/publish/history/retry）· `asset` |
 | 私域/竞品 | `notify` · `im` · `live` · `pgy` · `qf` |
-| 风控/集成 | `risk`（status/verify/clear）· `mcp` · `skill` |
+| 风控/集成 | `risk`（status/verify/clear）· `mcp` · `skill` · `ask`（可选 OpenCLI 浏览器桥）· `ext` |
 
 所有命令支持 `--format auto|json|table`：终端渲染可读表格，管道输出 JSON 信封 `{ok, schema_version, data, error, meta}`。
 

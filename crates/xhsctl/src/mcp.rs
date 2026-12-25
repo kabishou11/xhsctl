@@ -1444,7 +1444,8 @@ async fn dispatch_publish_preview(args: &JsonObject) -> Result<Value, CtlError> 
         .unwrap_or_default();
     let video = get_str(args, "video");
     let location = get_str(args, "location");
-    let privacy = get_i64(args, "privacy").unwrap_or(1);
+    // 与 CLI `creator publish --privacy` 的默认值保持一致：0 公开
+    let privacy = get_i64(args, "privacy").unwrap_or(0);
     let post_time = get_str(args, "post_time");
     let (data, _) = crate::cmd_creator_publish(
         &title,

@@ -2899,13 +2899,16 @@ mod tests {
 
     #[test]
     fn note_page_failure_message_explains_redirect_to_token_required() {
-        let message = note_page_failure_message(
-            302,
-            "https://www.xiaohongshu.com/404/sec_x?error_code=300031&error_msg=x",
-        );
-        assert!(message.contains("HTTP 302"), "{message}");
-        assert!(message.contains("xsec_token"), "{message}");
-        assert!(message.contains("user me --notes"), "{message}");
+        for location in [
+            "https://www.xiaohongshu.com/404/sec_x?redirectPath=%2Fexplore%2Fabc",
+            "https://www.xiaohongshu.com/somewhere?error_code=300031",
+        ] {
+            let message = note_page_failure_message(302, location);
+            assert!(message.contains("HTTP 302"), "{message}");
+            assert!(message.contains("xsec_token"), "{message}");
+            assert!(message.contains("user me --notes"), "{message}");
+            assert!(message.contains("暂时无法浏览"), "{message}");
+        }
 
         let generic = note_page_failure_message(302, "https://example.com/other");
         assert!(generic.contains("重定向"), "{generic}");
@@ -2927,6 +2930,18 @@ mod tests {
         );
 
         let mut params = SearchNoteParams::new("咖啡");
+        params.sort_type_choice = 1;
+        assert_ne!(base_key, search_session_key(&params), "排序不同必须换会话");
+        params.sort_type_choice = 0;
+
+        params.note_type = 1;
+        assert_ne!(
+            base_key,
+            search_session_key(&params),
+            "笔记类型不同必须换会话"
+        );
+        params.note_type = 0;
+
         params.note_time = 1;
         assert_ne!(
             base_key,

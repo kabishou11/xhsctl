@@ -239,7 +239,7 @@ fn stdio_handshake_and_tools() {
     std::fs::write(&png_path, png).expect("写入测试图片");
     client.send(&json!({
         "jsonrpc": "2.0", "id": 8, "method": "tools/call",
-        "params": {"name": "xhs_publish_preview", "arguments": {"title": "合规标题", "images": [png_path]}}
+        "params": {"name": "xhs_publish_preview", "arguments": {"title": "合规标题", "images": [png_path.clone()]}}
     }));
     let preview = client.read();
     assert_eq!(preview["result"]["isError"], false, "{preview}");
@@ -250,6 +250,31 @@ fn stdio_handshake_and_tools() {
     assert_eq!(payload["dry_run"], true);
     assert_eq!(payload["checklist_ok"], true, "{payload}");
     assert_eq!(payload["checks"].as_array().expect("checks").len(), 7);
+    assert_eq!(payload["privacy_type"], 0, "默认公开（与 CLI 一致）");
+    assert!(payload["privacy_warning"].is_null());
+
+    // 显式 privacy=1：预览输出“仅自己可见”提醒
+    client.send(&json!({
+        "jsonrpc": "2.0", "id": 9, "method": "tools/call",
+        "params": {"name": "xhs_publish_preview", "arguments": {"title": "合规标题", "images": [png_path], "privacy": 1}}
+    }));
+    let preview_private = client.read();
+    assert_eq!(
+        preview_private["result"]["isError"], false,
+        "{preview_private}"
+    );
+    let text = preview_private["result"]["content"][0]["text"]
+        .as_str()
+        .expect("text");
+    let payload: Value = serde_json::from_str(text).expect("JSON");
+    assert_eq!(payload["privacy_type"], 1);
+    assert!(
+        payload["privacy_warning"]
+            .as_str()
+            .unwrap_or("")
+            .contains("仅自己可见"),
+        "{payload}"
+    );
 }
 
 #[test]

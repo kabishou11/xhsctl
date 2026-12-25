@@ -651,7 +651,7 @@ async fn search_flow_request_sequence_is_stable() {
         "显式 search_id 不应触发预热与尾部联想"
     );
 
-    // ④ 显式 search_id 必须原样进入请求体（预热与正式搜索共用同一 search_id）
+    // ④ 显式 search_id 必须原样进入请求体（不预热、不联想）
     {
         let requests = log.lock().expect("日志锁");
         let body = String::from_utf8_lossy(&requests[0].body).into_owned();

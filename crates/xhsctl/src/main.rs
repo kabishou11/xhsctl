@@ -2681,7 +2681,8 @@ async fn cmd_search(req: SearchRequest) -> Result<(Value, Value), CtlError> {
     ))
 }
 
-/// 本地无 token 时抓取笔记页 HTML 解析 `xsec_token`（遇到风控仍直接返回错误）。
+/// 补全 `xsec_token`：本地已追踪 / 最近列表索引有记录时直接复用，否则抓笔记页 HTML 解析
+/// （遇到风控仍直接返回错误）。返回 `(token, source)`。
 async fn ensure_note_token(
     api: &mut PcApi,
     note_id: &str,
@@ -6784,7 +6785,12 @@ async fn cmd_creator_retry(history_id: i64, yes: bool) -> Result<(Value, Value),
     let topics: Vec<String> = serde_json::from_str(&record.topics).unwrap_or_default();
     let media_paths: Vec<String> = serde_json::from_str(&record.media_paths).unwrap_or_default();
     let options: Value = serde_json::from_str(&record.options).unwrap_or_else(|_| json!({}));
-    let privacy_type = options["privacy_type"].as_i64().unwrap_or(1);
+    let privacy_type = options["privacy_type"].as_i64().unwrap_or(0);
+    if !(0..=2).contains(&privacy_type) {
+        return Err(CtlError::failure(format!(
+            "发布历史 #{history_id} 的 privacy_type 非法: {privacy_type}（只能是 0 公开 / 1 仅自己 / 2 互关）"
+        )));
+    }
     let location = options["location"].as_str().map(ToOwned::to_owned);
     let post_time = options["post_time"].as_str().map(ToOwned::to_owned);
     let topic_id = options["topic_id"].as_i64();
@@ -6807,6 +6813,7 @@ async fn cmd_creator_retry(history_id: i64, yes: bool) -> Result<(Value, Value),
         "retry": true,
         "media_kind": record.media_kind,
         "uploads": uploads.len(),
+        "privacy_type": privacy_type,
         "topic_id": topic_id,
     })
     .to_string();
@@ -6901,6 +6908,7 @@ async fn cmd_creator_retry(history_id: i64, yes: bool) -> Result<(Value, Value),
             "msg": result.msg,
             "note_id": note_id,
             "topic_id": topic_id,
+            "privacy_warning": privacy_warning(privacy_type),
             "data": result.data().clone(),
         }),
         json!({}),

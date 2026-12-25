@@ -23,6 +23,10 @@ use xhsctl_core::api::{
     parse_note_url, resolve_short_link,
 };
 use xhsctl_core::calendar::{add_days, datetime_from_ms, days_from_date, today_from_ms};
+use xhsctl_core::creator_analytics::{
+    normalize_creator_note_analytics, normalize_creator_note_detail, normalize_creator_profile,
+    normalize_creator_stats, parse_creator_note_id,
+};
 use xhsctl_core::db::{Db, MetricPoint, NewPublish, TrackedNote};
 use xhsctl_core::download::{DownloadLimits, download_media_to_dir_with};
 use xhsctl_core::error::{CtlError, ErrorKind};
@@ -30,7 +34,8 @@ use xhsctl_core::http::HostCookieStore;
 use xhsctl_core::http::cookies::{cookie_header, normalize_cookie_input};
 use xhsctl_core::model::{
     analyze_comments, analyze_notes, dedupe_note_items, extract_note_summary, extract_xhscdn_urls,
-    note_item_id, note_item_title, note_item_user, note_item_xsec_token, sanitize_segment,
+    normalize_note_rows, note_item_id, note_item_title, note_item_user, note_item_xsec_token,
+    sanitize_segment,
 };
 use xhsctl_core::publish_check::{ImageInfo, PublishCheckInput, VideoInfo, check_publish};
 use xhsctl_core::session::now_ms;
@@ -134,6 +139,19 @@ enum CreatorAction {
     Logout,
     /// 创作者账号信息（user/info）
     Me,
+    /// 创作者账号资料（粉丝/关注/获赞/成长等级）
+    Profile,
+    /// 创作者数据总览（观看/曝光/完播/互动/涨粉，含每日趋势）
+    Stats {
+        /// 统计周期：seven（7 天）| thirty（30 天）
+        #[arg(long, default_value = "seven", value_parser = ["seven", "thirty"])]
+        period: String,
+    },
+    /// 单篇笔记数据详情（基础/互动/观看来源/观众画像/趋势）
+    NoteDetail {
+        /// 笔记 ID 或 Creator 笔记详情 URL
+        note: String,
+    },
     /// 已发布作品列表
     Notes {
         /// 标签页
@@ -142,6 +160,9 @@ enum CreatorAction {
         /// 最多返回条数
         #[arg(long)]
         limit: Option<usize>,
+        /// 拉取 Creator 数据中心逐篇指标（观看/点赞/收藏/粉丝增长/完播等）
+        #[arg(long)]
+        with_metrics: bool,
     },
     /// 搜索话题
     Topics {
@@ -2653,9 +2674,10 @@ async fn cmd_search(req: SearchRequest) -> Result<(Value, Value), CtlError> {
         ensure_collected(&collected)?;
         let items = collected.items;
         save_recent_index(&items, "pc_search");
+        let rows = normalize_note_rows(&items, "pc_search");
         let count = items.len();
         return Ok((
-            json!({"items": items}),
+            json!({"items": items, "rows": rows}),
             json!({"count": count, "limit": limit, "truncated": collected.truncated}),
         ));
     }
@@ -2671,12 +2693,16 @@ async fn cmd_search(req: SearchRequest) -> Result<(Value, Value), CtlError> {
         .get("has_more")
         .cloned()
         .unwrap_or(json!(false));
+    let rows = items
+        .as_array()
+        .map(|array| normalize_note_rows(array, "pc_search"))
+        .unwrap_or_default();
     if let Some(array) = items.as_array() {
         save_recent_index(array, "pc_search");
     }
     let count = items.as_array().map_or(0, Vec::len);
     Ok((
-        json!({"items": items}),
+        json!({"items": items, "rows": rows}),
         json!({"count": count, "has_more": has_more, "page": page}),
     ))
 }
@@ -2812,9 +2838,10 @@ async fn cmd_user(
     };
     ensure_collected(&collected)?;
     save_recent_index(&collected.items, index_source);
+    let rows = normalize_note_rows(&collected.items, index_source);
     let count = collected.items.len();
     Ok((
-        json!({"kind": kind, "info": info.data(), "items": collected.items}),
+        json!({"kind": kind, "info": info.data(), "items": collected.items, "rows": rows}),
         json!({"count": count, "limit": max_items, "truncated": collected.truncated}),
     ))
 }
@@ -2847,9 +2874,10 @@ async fn cmd_feed(category: &str, limit: usize) -> Result<(Value, Value), CtlErr
         .map_err(api_err)?;
     ensure_collected(&collected)?;
     save_recent_index(&collected.items, "pc_feed");
+    let rows = normalize_note_rows(&collected.items, "pc_feed");
     let count = collected.items.len();
     Ok((
-        json!({"items": collected.items}),
+        json!({"items": collected.items, "rows": rows}),
         json!({"count": count, "limit": limit, "truncated": collected.truncated}),
     ))
 }
@@ -6090,6 +6118,83 @@ fn resolve_publish_topic(
     Ok((title_value, desc_value, effective_topic))
 }
 
+/// Creator 账号资料（CLI 与 MCP 共用）。
+pub(crate) async fn creator_profile_data() -> Result<Value, CtlError> {
+    let mut api = load_creator_api()?;
+    let result = api.get_personal_info().await.map_err(api_err)?;
+    ensure_success(&result)?;
+    Ok(normalize_creator_profile(result.data()))
+}
+
+/// Creator 数据总览（CLI 与 MCP 共用）。
+pub(crate) async fn creator_stats_data(period: &str) -> Result<Value, CtlError> {
+    let normalized_period = match period {
+        "7" => "seven",
+        "30" => "thirty",
+        other => other,
+    };
+    let mut api = load_creator_api()?;
+    let result = api.get_account_stats().await.map_err(api_err)?;
+    ensure_success(&result)?;
+    normalize_creator_stats(result.data(), normalized_period).map_err(CtlError::failure)
+}
+
+/// Creator 单篇笔记数据详情（CLI 与 MCP 共用）。
+pub(crate) async fn creator_note_detail_data(note: &str) -> Result<Value, CtlError> {
+    let note_id = parse_creator_note_id(note).ok_or_else(|| {
+        CtlError::usage("无法解析 Creator 笔记 ID（传 note_id 或 Creator 笔记详情链接）")
+    })?;
+    let mut api = load_creator_api()?;
+    let result = api
+        .get_note_analytics_detail(&note_id)
+        .await
+        .map_err(api_err)?;
+    ensure_success(&result)?;
+    let data = result.data();
+    Ok(normalize_creator_note_detail(
+        &note_id,
+        data.get("note_base").unwrap_or(&Value::Null),
+        data.get("audience_trend").unwrap_or(&Value::Null),
+        data.get("audience_source").unwrap_or(&Value::Null),
+        data.get("audience_source_detail").unwrap_or(&Value::Null),
+    ))
+}
+
+/// Creator 逐篇笔记指标列表（CLI 与 MCP 共用）。
+pub(crate) async fn creator_notes_metrics_data(
+    limit: Option<usize>,
+) -> Result<(Value, Value), CtlError> {
+    let max_items = limit.unwrap_or(20).clamp(1, MAX_ITEMS_LIMIT);
+    let mut api = load_creator_api()?;
+    let result = api
+        .get_all_note_analytics(max_items)
+        .await
+        .map_err(api_err)?;
+    ensure_success(&result)?;
+    let infos = result
+        .data()
+        .get("note_infos")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let rows = normalize_creator_note_analytics(&infos);
+    let total = result.data().get("total").cloned().unwrap_or(Value::Null);
+    let truncated = result
+        .data()
+        .get("truncated")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let count = rows.len();
+    Ok((
+        json!({"items": rows, "platform": "creator", "total": total}),
+        json!({"count": count, "limit": max_items, "truncated": truncated}),
+    ))
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "Creator 子命令集中分派（资料/统计/详情/发布/历史/重试）"
+)]
 async fn cmd_creator(action: CreatorAction) -> Result<(Value, Value), CtlError> {
     match action {
         CreatorAction::Login { phone, code, zone } => match phone.as_deref() {
@@ -6114,7 +6219,26 @@ async fn cmd_creator(action: CreatorAction) -> Result<(Value, Value), CtlError> 
             let mut api = load_creator_api()?;
             Ok((ensure_data(api.get_user_info().await)?, json!({})))
         }
-        CreatorAction::Notes { tab, limit } => {
+        CreatorAction::Profile => Ok((creator_profile_data().await?, json!({}))),
+        CreatorAction::Stats { period } => {
+            let data = creator_stats_data(&period).await?;
+            let count = data["metric_count"].as_u64().unwrap_or(0);
+            Ok((data, json!({"count": count, "period": period})))
+        }
+        CreatorAction::NoteDetail { note } => {
+            Ok((creator_note_detail_data(&note).await?, json!({})))
+        }
+        CreatorAction::Notes {
+            tab,
+            limit,
+            with_metrics,
+        } => {
+            if with_metrics {
+                if tab != 0 {
+                    return Err(CtlError::usage("--with-metrics 仅支持 --tab 0（全部笔记）"));
+                }
+                return creator_notes_metrics_data(limit).await;
+            }
             let mut api = load_creator_api()?;
             let result = api.get_all_posted_notes(tab).await.map_err(api_err)?;
             ensure_success(&result)?;

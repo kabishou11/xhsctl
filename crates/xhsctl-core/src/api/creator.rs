@@ -39,6 +39,10 @@ pub const CREATOR_PUBLISH_REFERER: &str =
     "https://creator.xiaohongshu.com/publish/publish?source=official&from=tab_switch";
 /// Creator 业务默认 referer。
 pub const CREATOR_HOME_REFERER: &str = "https://creator.xiaohongshu.com/";
+/// Creator 新版首页 referer（账号资料 / 数据总览入口）。
+pub const CREATOR_HOME_PAGE_REFERER: &str = "https://creator.xiaohongshu.com/new/home";
+/// Creator 数据中心 referer。
+pub const CREATOR_STATISTICS_REFERER: &str = "https://creator.xiaohongshu.com/statistics";
 /// Creator 短语言表。
 pub const CREATOR_ACCEPT_LANGUAGE: &str = "zh-CN,zh;q=0.9";
 /// Creator 发布链路 Cookie 顺序（`CREATOR_PUBLISH_COOKIE_ORDER`）。
@@ -960,6 +964,289 @@ impl CreatorApi {
             page = next_page;
         }
         Ok(aggregate(true, "成功".to_owned(), notes))
+    }
+
+    /// 下一条笔记管理/数据中心请求使用的 MNS 档案名（首次 `note_manager`，之后 steady）。
+    fn analytics_mns_profile(&mut self) -> &'static str {
+        if self.profile.note_manager_signed() {
+            "note_manager_steady"
+        } else {
+            self.profile.mark_note_manager_signed();
+            "note_manager"
+        }
+    }
+
+    /// 数据中心 / 账号资料的签名 GET，并兼容 `{code:0,data}` 与 `{success:true}` 两种信封。
+    async fn analytics_get(
+        &mut self,
+        api: &str,
+        referer: &'static str,
+    ) -> Result<ApiResult, ApiError> {
+        let mns_profile = self.analytics_mns_profile();
+        let opts = CreatorRequestOptions {
+            referer: Some(referer),
+            sec_fetch_site: "same-origin",
+            b1_profile: "note_manager",
+            mns_profile: Some(mns_profile),
+            include_trace_headers: true,
+        };
+        let response = self
+            .request(
+                api,
+                "",
+                "GET",
+                &opts,
+                tables::CREATOR_NOTE_MANAGER,
+                &[],
+                None,
+            )
+            .await?;
+        let url = format!("{}{api}", self.endpoints.creator_api);
+        self.absorb_response(&url, &response);
+        Self::parse_analytics_result(&response)
+    }
+
+    fn parse_analytics_result(response: &WireResponse) -> Result<ApiResult, ApiError> {
+        let json: Value = serde_json::from_slice(&response.body)
+            .map_err(|err| ApiError::BadResponse(err.to_string()))?;
+        let code = json.get("code").and_then(Value::as_i64);
+        let success = match json.get("success").and_then(Value::as_bool) {
+            Some(flag) => flag,
+            None => code.map_or_else(
+                || json.get("data").is_some_and(|value| !value.is_null()),
+                |value| value == 0,
+            ),
+        };
+        let mut msg = json
+            .get("msg")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        if msg.is_empty() {
+            msg = if success {
+                "成功".to_owned()
+            } else {
+                "Creator 接口返回失败".to_owned()
+            };
+        }
+        Ok(ApiResult { success, msg, json })
+    }
+
+    /// Creator 账号资料：GET `/api/galaxy/creator/home/personal_info`。
+    ///
+    /// 返回粉丝/关注/获赞与成长等级等字段（原始 `data` 由归一化层转成稳定形状）。
+    ///
+    /// # Errors
+    /// 见 [`ApiError`]。
+    pub async fn get_personal_info(&mut self) -> Result<ApiResult, ApiError> {
+        self.analytics_get(
+            "/api/galaxy/creator/home/personal_info",
+            CREATOR_HOME_PAGE_REFERER,
+        )
+        .await
+    }
+
+    /// Creator 数据总览：GET `/api/galaxy/v2/creator/datacenter/account/base`。
+    ///
+    /// 响应 `data` 同时包含 `set_seven` / `set_thirty` 两个周期桶。
+    ///
+    /// # Errors
+    /// 见 [`ApiError`]。
+    pub async fn get_account_stats(&mut self) -> Result<ApiResult, ApiError> {
+        self.analytics_get(
+            "/api/galaxy/v2/creator/datacenter/account/base",
+            CREATOR_HOME_PAGE_REFERER,
+        )
+        .await
+    }
+
+    /// 逐篇笔记指标单页：GET `/api/galaxy/creator/datacenter/note/analyze/list`。
+    ///
+    /// # Errors
+    /// 见 [`ApiError`]。
+    pub async fn get_note_analyze_page(
+        &mut self,
+        page_num: i64,
+        page_size: i64,
+    ) -> Result<ApiResult, ApiError> {
+        let api = format!(
+            "/api/galaxy/creator/datacenter/note/analyze/list?{}",
+            url_encode(&[
+                ("type", "0".to_owned()),
+                ("page_size", page_size.to_string()),
+                ("page_num", page_num.to_string()),
+            ])
+        );
+        self.analytics_get(&api, CREATOR_STATISTICS_REFERER).await
+    }
+
+    /// 逐篇笔记指标聚合：最多取 `limit` 条（每页 10 条，最多 50 页）。
+    ///
+    /// # Errors
+    /// 传输 / 解析错误。
+    pub async fn get_all_note_analytics(&mut self, limit: usize) -> Result<ApiResult, ApiError> {
+        const PAGE_SIZE: i64 = 10;
+        const MAX_PAGES: i64 = 50;
+        let limit = limit.max(1);
+        let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
+        let mut notes: Vec<Value> = Vec::new();
+        let mut total: Option<i64> = None;
+        let mut truncated = false;
+        let mut page = 1i64;
+        loop {
+            let fetched = i64::try_from(notes.len()).unwrap_or(i64::MAX);
+            if total.is_some_and(|total| fetched >= total) {
+                break;
+            }
+            if fetched >= limit_i64 || page > MAX_PAGES {
+                truncated = true;
+                break;
+            }
+            let result = self.get_note_analyze_page(page, PAGE_SIZE).await?;
+            if !result.success {
+                return Ok(analytics_aggregate(
+                    false, result.msg, notes, total, truncated,
+                ));
+            }
+            let data = &result.json["data"];
+            if let Some(value) = data.get("total").and_then(Value::as_i64) {
+                total = Some(value);
+            }
+            let Some(infos) = data.get("note_infos").and_then(Value::as_array) else {
+                return Ok(analytics_aggregate(
+                    false,
+                    "笔记分析列表 data.note_infos 不是数组".to_owned(),
+                    notes,
+                    total,
+                    truncated,
+                ));
+            };
+            if infos.is_empty() {
+                break;
+            }
+            notes.extend(infos.iter().cloned());
+            if infos.len() < usize::try_from(PAGE_SIZE).unwrap_or(10) {
+                break;
+            }
+            page += 1;
+        }
+        if notes.len() > limit {
+            notes.truncate(limit);
+            truncated = true;
+        }
+        Ok(analytics_aggregate(
+            true,
+            "成功".to_owned(),
+            notes,
+            total,
+            truncated,
+        ))
+    }
+
+    /// 单篇笔记数据详情：聚合 `note/base`、观众趋势、观看来源与观众画像四个接口。
+    ///
+    /// # Errors
+    /// 传输 / 解析错误；笔记录音不匹配或缺失时返回 `success=false` 的 [`ApiResult`]。
+    pub async fn get_note_analytics_detail(
+        &mut self,
+        note_id: &str,
+    ) -> Result<ApiResult, ApiError> {
+        let query = url_encode(&[("note_id", note_id.to_owned())]);
+        let base = self
+            .analytics_get(
+                &format!("/api/galaxy/creator/datacenter/note/base?{query}"),
+                CREATOR_STATISTICS_REFERER,
+            )
+            .await?;
+        if !base.success {
+            return Ok(base);
+        }
+        let response_id = match base.data().pointer("/note_info/id") {
+            Some(Value::String(text)) if !text.is_empty() => Some(text.clone()),
+            Some(Value::Number(number)) => Some(number.to_string()),
+            _ => None,
+        };
+        if let Some(response_id) = response_id {
+            if response_id != note_id {
+                return Ok(ApiResult {
+                    success: false,
+                    msg: format!(
+                        "Creator 笔记详情返回的 note_id 不匹配: {response_id} != {note_id}"
+                    ),
+                    json: json!({"data": {}}),
+                });
+            }
+        } else if base.data().get("note_info").is_some() {
+            return Ok(ApiResult {
+                success: false,
+                msg: "Creator 笔记详情缺少 note_info.id".to_owned(),
+                json: json!({"data": {}}),
+            });
+        }
+        let trend = self
+            .analytics_get(
+                &format!("/api/galaxy/creator/datacenter/note/analyze/audience/trend?{query}"),
+                CREATOR_STATISTICS_REFERER,
+            )
+            .await?;
+        if !trend.success {
+            return Ok(trend);
+        }
+        let source_detail = self
+            .analytics_get(
+                &format!("/api/galaxy/creator/datacenter/note/audience/source/detail?{query}"),
+                CREATOR_STATISTICS_REFERER,
+            )
+            .await?;
+        if !source_detail.success {
+            return Ok(source_detail);
+        }
+        let source = self
+            .analytics_get(
+                &format!("/api/galaxy/creator/datacenter/note/audience/source?{query}"),
+                CREATOR_STATISTICS_REFERER,
+            )
+            .await?;
+        if !source.success {
+            return Ok(source);
+        }
+        Ok(ApiResult {
+            success: true,
+            msg: "成功".to_owned(),
+            json: json!({
+                "data": {
+                    "note_base": base.data(),
+                    "audience_trend": trend.data(),
+                    "audience_source": source.data(),
+                    "audience_source_detail": source_detail.data(),
+                }
+            }),
+        })
+    }
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "调用点直接传入已聚合好的 notes"
+)]
+fn analytics_aggregate(
+    success: bool,
+    msg: String,
+    notes: Vec<Value>,
+    total: Option<i64>,
+    truncated: bool,
+) -> ApiResult {
+    ApiResult {
+        success,
+        msg,
+        json: json!({
+            "data": {
+                "note_infos": notes,
+                "total": total,
+                "truncated": truncated,
+            }
+        }),
     }
 }
 

@@ -9,7 +9,7 @@
   [![CI](https://github.com/kabishou11/xhsctl/actions/workflows/ci.yml/badge.svg)](https://github.com/kabishou11/xhsctl/actions/workflows/ci.yml)
   ![Rust](https://img.shields.io/badge/Rust-stable-orange?logo=rust)
   ![MCP](https://img.shields.io/badge/MCP-stdio%20%2B%20HTTP-blue)
-  ![Tools](https://img.shields.io/badge/MCP%20tools-45%20read--only-blueviolet)
+  ![Tools](https://img.shields.io/badge/MCP%20tools-49%20read--only-blueviolet)
   ![License](https://img.shields.io/badge/license-Non--Commercial-red)
   ![Version](https://img.shields.io/badge/version-0.1.0-blue)
 
@@ -36,7 +36,7 @@
 | 常见痛点 | xhsctl 的做法 |
 |---|---|
 | 签名、Cookie、安全上下文难维护 | 纯 Rust 重写签名与会话状态机，内嵌 QuickJS 执行 JSVMP；无需 Python / Node |
-| 脚本、表格、AI 工具各自为战 | 单二进制同时提供 CLI + MCP（45 个只读工具），共享同一套本地数据 |
+| 脚本、表格、AI 工具各自为战 | 单二进制同时提供 CLI + MCP（49 个只读工具），共享同一套本地数据 |
 | 调研完就丢，复盘没有数据 | SQLite 存追踪笔记/时间序列/选题/对标/素材/发布历史；支持 HTML/XLSX 报告 |
 | Agent 返回内容太长、烧上下文 | `limit` 前置截断、`fields` 点路径投影、`summary` 摘要字段集 |
 | 担心误操作和风控 | 默认限流/日预算；461/471 立即停止交人工；写操作单次 + `--yes` + 审计 |
@@ -54,7 +54,7 @@
 ### 三种典型用法
 
 - **开发者**：终端完成搜索、用户/评论分析、批量采集与 Creator 发布；`--format json` 接入自己的脚本。
-- **AI Agent**：通过 MCP 使用 45 个只读工具做调研、竞品分析、选题与复盘；写操作仍交人工在 CLI 确认。
+- **AI Agent**：通过 MCP 使用 49 个只读工具做调研、竞品分析、选题与复盘；写操作仍交人工在 CLI 确认。
 - **运营者**：用 `track` / `report` / `overview` 做周报、月报和选题库，用 `asset` + `creator publish` 管理素材与发布。
 
 ### 适合谁
@@ -71,7 +71,7 @@
 
 <img src="./docs/assets/demo.svg" alt="xhsctl terminal demo" width="100%">
 
-**状态 / Status（2026-12-24）**：M0–M10 已完成；PC 扫码登录、官方 redcaptcha 二维码风控恢复、`me` / `user me --notes` / `search`、Creator 扫码登录与单次图文发布已通过真实账号验证。详见 [docs/live-test.md](docs/live-test.md)。
+**状态 / Status（2026-12-25）**：M0–M10 已完成；PC 扫码登录、官方 redcaptcha 二维码风控恢复、`me` / `user me --notes` / `search`、Creator 扫码登录与单次图文发布、Creator 账号资料/数据总览/逐篇指标/单篇详情已通过真实账号验证。详见 [docs/live-test.md](docs/live-test.md)。
 
 ---
 
@@ -96,8 +96,9 @@
 |---|---|
 | **协议与签名** | MNS 三档、`x-s` 信封（含 webSsk x5/x6/x7）、`x-s-common`、`b1`、`profileData`、`x-rap-param`、SSK 握手、Creator 上传签名与 `XYW_`；纯 Rust + 内嵌 QuickJS 执行 `websectiga` / Creator `_dsf`；194 项 KAT 逐字节对齐参考实现 |
 | **双接口** | 同一个二进制：CLI（`xhsctl`）+ stdio MCP（`xhsctl mcp`）+ Streamable HTTP MCP（`--http`，非回环强制 `--token`） |
-| **Agent 上下文控制** | 45 个只读 MCP 工具；列表/检索类支持 `limit`（前置到抓取阶段，超出标 `truncated`）、`fields`（点路径投影，如 `note_card.display_title`）、`summary=true` 默认摘要字段集 |
+| **Agent 上下文控制** | 49 个只读 MCP 工具；列表/检索类支持 `limit`（前置到抓取阶段，超出标 `truncated`）、`fields`（点路径投影，如 `note_card.display_title`）、`summary=true` 默认摘要字段集；`search` / `feed` / `user` 另附扁平 `rows`（rank/title/author/likes/collects/comments/url…） |
 | **运营数据层** | SQLite 存追踪笔记/互动时间序列/审计/选题库/对标账号/素材库/发布历史；`track`、`report`（HTML/XLSX）、`export`、`overview`、`research`、`topic`、`benchmark`、`collect` |
+| **Creator 数据分析** | 账号资料（粉丝/关注/获赞/成长等级）、7/30 天数据总览（观看/曝光/封面点击率/完播/互动/涨粉 + 每日趋势）、逐篇指标（观看/点赞/收藏/评论/分享/曝光/涨粉/完播）、单篇详情（基础/互动/观看来源/观众画像/趋势）；`creator profile / stats / note-detail / notes --with-metrics` 与 4 个只读 MCP 工具，纯签名直连无浏览器 |
 | **Creator 发布链** | 12 步安全引导、图文与视频发布（MP4 解析 + OpenH264 抽帧封面 + 转码轮询）、话题/地点、素材复用、7 项发布前检查、失败后 `creator retry` 复用已上传 fileIds |
 | **风控与合规** | 默认 1 rps / 突发 3 / 日预算 800（跨进程 `budget.json`）；461/471 自动停机并写 `risk.json`；`risk verify --qr` 走官方 redcaptcha 人工扫码；写操作仅 `creator publish` / `im send`，单次 + `--yes` + 审计四态 |
 
@@ -106,7 +107,7 @@
 ```text
 crates/
 ├── xhsctl-core/   # 签名/会话/HTTP 传输/API 客户端/SQLite/分析/发布检查/XLSX/视频
-└── xhsctl/        # CLI 命令编排 + MCP 服务（45 个只读工具）
+└── xhsctl/        # CLI 命令编排 + MCP 服务（49 个只读工具）
 docs/              # 架构、行为规格、上游对照、竞品分析、真实账号实测、合规
 skills/            # Agent Skill（xhsctl 工具用法 + xhs-operations 运营 playbook）
 packaging/         # Dockerfile
@@ -124,6 +125,7 @@ spikes/            # 签名向量与基准
 | 项目 | 语言 / 形态 | Stars | 核心能力 | 定位与短板 |
 |---|---|---|---|---|
 | **xhsctl（本项目）** | **Rust 单二进制** | 新项目 | **CLI + stdio/HTTP MCP + 本地运营数据层 + 合规护栏** | 仅学习/非商用许可；按合规边界不提供 PC 写接口、自动互动与验证码绕过 |
+| [jackwener/OpenCLI](https://github.com/jackwener/OpenCLI) | Node + Chrome 扩展（浏览器桥） | 33.8k | 170+ 站点通用浏览器自动化适配器（含小红书搜索/笔记/评论/用户/Creator 数据分析/发布/评论等） | 依赖 Node 20 + 登录 Chrome + 扩展；小红书为页面抓取/页面内 store（DOM 选中器随改版易碎）；无本地运营数据层与跨进程限流/审计；写操作不受本项目的合规约束 |
 | [cv-cat/Spider_XHS](https://github.com/cv-cat/Spider_XHS) | Python + Node | 8.9k | 协议逆向与 API 库：PC/Creator/蒲公英/千帆/直播 IM/下载 | 每请求起多个 Node 进程；无限流、CLI、MCP、审计；无许可证正文 |
 | [xpzouying/xiaohongshu-mcp](https://github.com/xpzouying/xiaohongshu-mcp) | Go（Docker / 浏览器插件） | 17.9k | MCP：搜索、帖子详情/评论、图文与视频发布、评论 | 偏 MCP/浏览器方案，无 CLI 与本地运营数据层；部署依赖 Docker/浏览器 |
 | [jackwener/xiaohongshu-cli](https://github.com/jackwener/xiaohongshu-cli) | Python | 2.8k | CLI：搜索/阅读/评论/用户/Feed/热榜/互动/Creator 发布/通知 | 需要 Python/uv 环境；无 MCP；无本地运营数据层 |
@@ -137,19 +139,23 @@ spikes/            # 签名向量与基准
 
 图例：✅ 原生支持；◐ 部分支持；— 不提供或不属于定位。
 
-| 能力 | xhsctl | Spider_XHS | xiaohongshu-mcp | xiaohongshu-cli |
-|---|---|---|---|---|
-| 纯 Rust / 无需 Python、Node、Docker、浏览器 | ✅（QuickJS 内嵌） | — | — | — |
-| CLI | ✅ | 脚本 | — | ✅ |
-| stdio MCP | ✅ | — | —（HTTP MCP） | — |
-| Streamable HTTP MCP | ✅（非回环强制 `--token`） | — | ✅ | — |
-| PC 只读接口（搜索/笔记/评论/用户/发现/通知） | ✅ | ✅ | ◐ | ✅ |
-| 本地运营数据层（追踪/选题/对标/素材/发布历史/审计） | ✅ | — | — | — |
-| 限流 / 日预算 / 风控暂停 / 审计 | ✅ | — | — | ◐ |
-| Creator 图文发布 | ✅（单次 + `--yes` + 审计） | ✅ | ✅ | ✅ |
-| Creator 视频发布 | ✅（MP4 解析 + OpenH264 封面 + 转码轮询） | ✅ | ✅ | — |
-| 蒲公英 / 千帆只读 | ✅ | ✅ | — | — |
-| 本地发布前检查与预览 | ✅（7 项检查，未过阻止发布） | — | — | — |
+| 能力 | xhsctl | OpenCLI | Spider_XHS | xiaohongshu-mcp | xiaohongshu-cli |
+|---|---|---|---|---|---|
+| 纯 Rust / 无需 Python、Node、Docker、浏览器 | ✅（QuickJS 内嵌） | —（Node + Chrome 扩展） | — | — | — |
+| CLI | ✅ | ✅（170+ 站点适配器） | 脚本 | — | ✅ |
+| stdio MCP | ✅ | ◐（Agent 技能 + 浏览器桥） | — | —（HTTP MCP） | — |
+| Streamable HTTP MCP | ✅（非回环强制 `--token`） | — | — | ✅ | — |
+| PC 只读接口（搜索/笔记/评论/用户/发现/通知） | ✅ | ✅（浏览器 DOM/抓包） | ✅ | ◐ | ✅ |
+| Creator 数据分析（账号资料/数据总览/逐篇指标/单篇详情） | ✅（纯 API，CLI + MCP） | ✅（浏览器抓包 + DOM） | ◐ | — | ◐ |
+| 扁平化信息行（rank/title/author/likes/collects/comments/url） | ✅（`rows`，同时保留原始 `items`） | ✅ | — | — | ◐ |
+| 本地运营数据层（追踪/选题/对标/素材/发布历史/审计） | ✅ | — | — | — | — |
+| 限流 / 日预算 / 风控暂停 / 审计 | ✅ | ◐ | — | — | ◐ |
+| 浏览器自动化 / 任意站点 | — | ✅ | — | — | — |
+| 互动/操作类写能力（评论/关注/删除/草稿） | —（合规边界限制） | ✅ | ✅ | ◐ | ✅ |
+| Creator 图文发布 | ✅（单次 + `--yes` + 审计） | ✅ | ✅ | ✅ | ✅ |
+| Creator 视频发布 | ✅（MP4 解析 + OpenH264 封面 + 转码轮询） | ✅ | ✅ | ✅ | — |
+| 蒲公英 / 千帆只读 | ✅ | — | ✅ | — | — |
+| 本地发布前检查与预览 | ✅（7 项检查，未过阻止发布） | — | — | — | — |
 
 **我们相信的 5 件事：**
 
@@ -159,7 +165,7 @@ spikes/            # 签名向量与基准
 4. **本地优先的运营闭环**：选题、对标、素材、发布、追踪、复盘都在本机 SQLite 里留下可复用资产。
 5. **合规是产品设计的一部分**：保守限流、预算、风控暂停、写操作人工确认与审计；不做自动互动与多账号矩阵。
 
-**选型建议：** 研究协议/签名 → Spider_XHS + xhshow；只要 Agent MCP → xiaohongshu-mcp；习惯 Python CLI → xiaohongshu-cli；多平台只读 → Agent-Reach；要纯 Rust 单二进制 + CLI/MCP + 本地运营与合规护栏 → **xhsctl**。
+**选型建议：** 研究协议/签名 → Spider_XHS + xhshow；只要 Agent MCP → xiaohongshu-mcp；习惯 Python CLI → xiaohongshu-cli；要通用网页/任意站点浏览器自动化 → OpenCLI；多平台只读 → Agent-Reach；要纯 Rust 单二进制 + 无浏览器直连 + Creator 数据分析 + CLI/MCP + 本地运营与合规护栏 → **xhsctl**。
 
 ---
 
@@ -171,11 +177,12 @@ spikes/            # 签名向量与基准
 | [cv-cat/Spider_XHS](https://github.com/cv-cat/Spider_XHS) `7b5a8f3` | 协议规格（28 张头序表、PC 登录 9 步、Creator 登录 12 步）、PC 读接口、Creator 发布链、蒲公英/千帆、直播/IM、下载 | 纯 Rust 重写；mock 契约 + KAT + 真实账号记录见 [docs/live-test.md](docs/live-test.md) |
 | [Cloxl/xhshow](https://github.com/Cloxl/xhshow) `b242a84` | `a1`/`webId`、MNS 三档、`x-s`、`x-s-common`、`b1`、`x-rap-param`、`XYW_` | `crates/xhsctl-core/src/sign/`；KAT 194 项 + b1 链路对拍 |
 | [jackwener/xiaohongshu-cli](https://github.com/jackwener/xiaohongshu-cli) `ff27766` | CLI 形态（短序号、输出信封、限流/退避、SKILL）、新版线上协议（搜索 v1 edith + 会话缓存/预热、`user_posted` `image_scenes`、`web_session_sec`、去旧 RAP/xy）、官方 redcaptcha 二维码风控恢复 | 已对齐并扩展；见 `docs/parity.md`、`docs/live-test.md` 与 `33d1d01` |
+| [jackwener/OpenCLI](https://github.com/jackwener/OpenCLI)（2026-12-25 观察，Apache-2.0） | Creator Center 数据接口族（`account/base`、`note/analyze/list`、`note/base`、`audience/source*`、`personal_info`）与字段/分页语义 | 纯 Rust 签名直连（无浏览器/Node）实现 `creator profile/stats/note-detail/notes --with-metrics` + 4 个 MCP 工具；mock + 真实账号验证 |
 
 **边界与缺口（诚实说明）：**
 
 - 核心协议、PC/Creator 只读接口、Creator 登录与发布链、蒲公英/千帆、直播/IM、下载均已在 `xhsctl-core` 实现，并有 mock/KAT/真实账号验证记录（逐项见 [docs/parity.md](docs/parity.md)）。
-- 真实账号已验证 PC 扫码登录、官方 redcaptcha 风控恢复、`me` / `user me --notes` / `search`、Creator 扫码登录与单次 `--privacy 1` 图文发布；`live listen`、PC `--sign-format xyw`、蒲公英/千帆只读、Creator 后台统计/粉丝变化尚未在真实账号验证。
+- 真实账号已验证 PC 扫码登录、官方 redcaptcha 风控恢复、`me` / `user me --notes` / `search`、Creator 扫码登录与单次 `--privacy 1` 图文发布、Creator 账号资料/数据总览/逐篇指标/单篇详情（`creator profile/stats/notes --with-metrics/note-detail`）；`live listen`、PC `--sign-format xyw`、蒲公英/千帆只读、Creator 视频发布尚未在真实账号验证。
 - 按合规边界刻意不做：PC 写接口、蒲公英 `send_invite`、直播弹幕发送、私信批量发送/已读、无人值守循环、代理池、指纹轮换、验证码自动绕过、多账号矩阵。
 - 少数低频辅助接口（`share_code`、`get_widgets`、`worldcup_*`、`*_config`、`celestial_lt`）在 core 中保留/已测试，但未做成日常 CLI/MCP 入口；登录支持官方扫码、手机号与 Cookie 导入，不做浏览器 Cookie 自动提取。
 
@@ -302,7 +309,7 @@ xhsctl skill install                           # 安装 SKILL.md 到 ~/.agents/s
 | 登录/状态 | `login` · `logout` · `status` · `doctor` · `config show` · `completions` |
 | 调研 | `search` · `note` · `comments` · `sub-comments` · `user` · `feed` · `research` · `discover` · `benchmark` · `collect` · `download` |
 | 运营/复盘 | `track` · `report` · `export` · `overview` · `topic` · `db` · `audit` |
-| 发布/素材 | `creator`（login/status/me/notes/topics/publish/history/retry）· `asset` |
+| 发布/素材 | `creator`（login/status/me/profile/stats/note-detail/notes --with-metrics/topics/publish/history/retry）· `asset` |
 | 私域/竞品 | `notify` · `im` · `live` · `pgy` · `qf` |
 | 风控/集成 | `risk`（status/verify/clear）· `mcp` · `skill` |
 
@@ -319,18 +326,18 @@ xhsctl skill install                           # 安装 SKILL.md 到 ~/.agents/s
 ---
 
 <a id="mcp"></a>
-## MCP 工具（45 个只读）
+## MCP 工具（49 个只读）
 
 覆盖 6 类：状态/自检、搜索与发现、笔记与用户、调研与运营、通知与创作、私域与竞品。列表/检索类工具按需支持 `limit` / `fields` / `summary`；写操作（点赞、评论、关注、私信发送、发布提交、蒲公英邀请）**刻意不在 MCP 暴露**。
 
 <details>
-<summary><b>查看全部 45 个只读工具</b></summary>
+<summary><b>查看全部 49 个只读工具</b></summary>
 
 - 基础：`xhs_status` · `xhs_doctor` · `xhs_risk_status` · `xhs_get_me` · `xhs_download_note`
 - 搜索与发现：`xhs_search_notes` · `xhs_search_users` · `xhs_search_suggest` · `xhs_search_filter` · `xhs_get_trending` · `xhs_search_onebox` · `xhs_get_feed_channels` · `xhs_get_user_board`
 - 笔记与用户：`xhs_get_note` · `xhs_get_note_comments` · `xhs_comment_analysis` · `xhs_get_user` · `xhs_get_user_notes` · `xhs_get_user_likes` · `xhs_get_user_collects` · `xhs_get_feed`
 - 调研与运营：`xhs_research` · `xhs_list_tracked` · `xhs_report` · `xhs_audit_list` · `xhs_list_topics` · `xhs_topic_calendar` · `xhs_list_benchmarks` · `xhs_list_assets` · `xhs_list_publish_history` · `xhs_analyze_user` · `xhs_publish_preview`
-- 通知与创作：`xhs_get_notifications` · `xhs_get_notifications_detail` · `xhs_get_inbox` · `xhs_get_creator_me` · `xhs_get_creator_notes` · `xhs_get_creator_topics`
+- 通知与创作：`xhs_get_notifications` · `xhs_get_notifications_detail` · `xhs_get_inbox` · `xhs_get_creator_me` · `xhs_get_creator_profile` · `xhs_get_creator_stats` · `xhs_get_creator_note_detail` · `xhs_get_creator_notes_metrics` · `xhs_get_creator_notes` · `xhs_get_creator_topics`
 - 私域与竞品：`xhs_live_categories` · `xhs_live_room` · `xhs_im_chats` · `xhs_im_history` · `xhs_pgy_users` · `xhs_pgy_user_detail` · `xhs_qf_users`
 
 </details>
@@ -397,7 +404,7 @@ XHSCTL_HOME=~/.xhsctl-new xhsctl creator login
 
 **已完成（2026-12-24）**
 
-- M0–M10：签名/会话/协议、PC 只读、Creator 登录与图文/视频发布、IM/直播、蒲公英/千帆只读、MCP 45 个只读工具、运营化数据层、限流/预算/审计/风控护栏。
+- M0–M10：签名/会话/协议、PC 只读、Creator 登录与图文/视频发布、IM/直播、蒲公英/千帆只读、MCP 49 个只读工具、运营化数据层、限流/预算/审计/风控护栏。
 - 真实账号验证：PC 扫码登录、官方 redcaptcha 二维码恢复、`me` / `user notes` / `search`、Creator 扫码登录与单次图文发布。
 
 **下一步计划**

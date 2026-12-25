@@ -107,7 +107,7 @@ fn stdio_handshake_and_tools() {
     client.send(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
     let list = client.read();
     let tools = list["result"]["tools"].as_array().expect("tools 数组");
-    assert_eq!(tools.len(), 45, "45 个只读工具");
+    assert_eq!(tools.len(), 49, "49 个只读工具");
     let names: Vec<&str> = tools
         .iter()
         .filter_map(|tool| tool["name"].as_str())
@@ -136,6 +136,10 @@ fn stdio_handshake_and_tools() {
         "xhs_get_inbox",
         "xhs_get_creator_notes",
         "xhs_get_creator_me",
+        "xhs_get_creator_profile",
+        "xhs_get_creator_stats",
+        "xhs_get_creator_note_detail",
+        "xhs_get_creator_notes_metrics",
         "xhs_comment_analysis",
         "xhs_get_creator_topics",
         "xhs_list_tracked",
@@ -555,4 +559,98 @@ fn shared_rate_limiter_and_budget_across_tool_calls() {
         .filter(|line| line.contains("/api/sns/web/v2/user/me"))
         .count();
     assert_eq!(hits, 1, "预算耗尽后不应再发出请求");
+}
+
+#[test]
+fn creator_analytics_tools_return_normalized_data() {
+    let home = temp_home();
+    common::write_mock_creator_session(&home);
+    let server = common::MockServer::start();
+    let endpoints = server.endpoints_json();
+    let mut client = McpClient::start_with_env(&home, &[("XHSCTL_TEST_ENDPOINTS", &endpoints)]);
+    client.send(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "creator-test", "version": "0.1"}
+        }
+    }));
+    let _ = client.read();
+    client.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+
+    client.send(&json!({
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": {"name": "xhs_get_creator_profile", "arguments": {}}
+    }));
+    let profile = client.read();
+    assert_eq!(profile["result"]["isError"], false, "{profile}");
+    let payload: Value = serde_json::from_str(
+        profile["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text"),
+    )
+    .expect("JSON");
+    assert_eq!(payload["name"], "测试创作者");
+    assert_eq!(payload["followers"], 1200);
+    assert_eq!(payload["bio"], "简介一 | 简介二");
+
+    client.send(&json!({
+        "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+        "params": {"name": "xhs_get_creator_stats", "arguments": {"period": "thirty"}}
+    }));
+    let stats = client.read();
+    assert_eq!(stats["result"]["isError"], false, "{stats}");
+    let payload: Value = serde_json::from_str(
+        stats["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text"),
+    )
+    .expect("JSON");
+    assert_eq!(payload["period"], "thirty");
+    assert_eq!(payload["metrics"][0]["total"], 300);
+
+    client.send(&json!({
+        "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+        "params": {
+            "name": "xhs_get_creator_notes_metrics",
+            "arguments": {"limit": 1, "fields": ["id", "views"]}
+        }
+    }));
+    let notes = client.read();
+    assert_eq!(notes["result"]["isError"], false, "{notes}");
+    let payload: Value = serde_json::from_str(
+        notes["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text"),
+    )
+    .expect("JSON");
+    let items = payload["items"].as_array().expect("items");
+    assert_eq!(items.len(), 1);
+    assert_eq!(
+        items[0],
+        json!({"id": "aaaaaaaaaaaaaaaaaaaaaaaa", "views": 1200})
+    );
+    assert_eq!(payload["count"], 1);
+
+    client.send(&json!({
+        "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+        "params": {
+            "name": "xhs_get_creator_note_detail",
+            "arguments": {"note_id": "aaaaaaaaaaaaaaaaaaaaaaaa"}
+        }
+    }));
+    let detail = client.read();
+    assert_eq!(detail["result"]["isError"], false, "{detail}");
+    let payload: Value = serde_json::from_str(
+        detail["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text"),
+    )
+    .expect("JSON");
+    assert_eq!(payload["note_id"], "aaaaaaaaaaaaaaaaaaaaaaaa");
+    assert_eq!(payload["note"]["title"], "示例笔记");
+    assert_eq!(payload["audience"]["sources"][0]["title"], "首页推荐");
 }

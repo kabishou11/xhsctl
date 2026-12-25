@@ -2750,3 +2750,139 @@ fn budget_exhausted_exits_4_without_network_requests() {
             .expect("JSON");
     assert_eq!(budget["used"], 800, "预算耗尽不应改写已用次数");
 }
+
+#[test]
+fn mock_creator_analytics_commands_end_to_end() {
+    let home = temp_home();
+    common::write_mock_creator_session(&home);
+    let server = common::MockServer::start();
+    let endpoints = server.endpoints_json();
+    let env = [("XHSCTL_TEST_ENDPOINTS", endpoints.as_str())];
+
+    let (code, json, _) = run_env(&["--format", "json", "creator", "profile"], &home, &env);
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["name"], "测试创作者");
+    assert_eq!(json["data"]["followers"], 1200);
+    assert_eq!(json["data"]["level"], 4);
+    assert_eq!(json["data"]["bio"], "简介一 | 简介二");
+
+    let (code, json, _) = run_env(
+        &["--format", "json", "creator", "stats", "--period", "seven"],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["period"], "seven");
+    assert_eq!(json["data"]["metric_count"], 15);
+    assert_eq!(json["data"]["metrics"][0]["key"], "views");
+    assert_eq!(json["data"]["metrics"][0]["total"], 70);
+    assert_eq!(
+        json["data"]["metrics"][0]["series"],
+        serde_json::json!([1, 2])
+    );
+    assert_eq!(json["meta"]["count"], 15);
+
+    let (code, json, _) = run_env(
+        &["--format", "json", "creator", "stats", "--period", "thirty"],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["metrics"][0]["total"], 300);
+
+    let (code, json, _) = run_env(
+        &[
+            "--format",
+            "json",
+            "creator",
+            "notes",
+            "--with-metrics",
+            "--limit",
+            "2",
+        ],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 0, "{json}");
+    let items = json["data"]["items"].as_array().expect("items");
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["id"], "aaaaaaaaaaaaaaaaaaaaaaaa");
+    assert_eq!(items[0]["date"], "2026-01-01 08:00");
+    assert_eq!(items[0]["views"], 1200);
+    assert_eq!(items[0]["cover_ctr"], 18.2);
+    assert_eq!(json["data"]["total"], 2);
+    assert_eq!(json["meta"]["truncated"], false);
+
+    let (code, json, _) = run_env(
+        &[
+            "--format",
+            "json",
+            "creator",
+            "note-detail",
+            "https://creator.xiaohongshu.com/statistics/note-detail?noteId=aaaaaaaaaaaaaaaaaaaaaaaa",
+        ],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["note_id"], "aaaaaaaaaaaaaaaaaaaaaaaa");
+    assert_eq!(json["data"]["note"]["title"], "示例笔记");
+    assert_eq!(json["data"]["stats"]["full_view_rate"], 8.2);
+    assert_eq!(json["data"]["audience"]["sources"][0]["title"], "首页推荐");
+    assert_eq!(json["data"]["audience"]["gender"][0]["title"], "男性");
+    assert_eq!(json["data"]["trends"]["hour"]["views"][0]["value"], 54);
+
+    let (code, json, _) = run_env(
+        &["--format", "json", "creator", "note-detail", "bad id"],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 2, "非法笔记 ID 用法错误: {json}");
+    assert_eq!(json["error"]["kind"], "usage");
+
+    let requests = server.requests();
+    for endpoint in [
+        "/api/galaxy/creator/home/personal_info",
+        "/api/galaxy/v2/creator/datacenter/account/base",
+        "/api/galaxy/creator/datacenter/note/analyze/list",
+        "/api/galaxy/creator/datacenter/note/base",
+        "/api/galaxy/creator/datacenter/note/audience/source",
+    ] {
+        assert!(
+            requests.iter().any(|request| request.contains(endpoint)),
+            "未命中 mock 端点 {endpoint}: {requests:?}"
+        );
+    }
+}
+
+#[test]
+fn mock_search_rows_offer_flat_info_view() {
+    let home = temp_home();
+    let server = common::MockServer::start();
+    common::write_mock_session(&home);
+    let endpoints = server.endpoints_json();
+    let env = [("XHSCTL_TEST_ENDPOINTS", endpoints.as_str())];
+    let (code, json, _) = run_env(
+        &["--format", "json", "search", "咖啡", "--limit", "2"],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 0, "{json}");
+    let rows = json["data"]["rows"].as_array().expect("rows");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["rank"], 1);
+    assert_eq!(rows[0]["id"], "note-1");
+    assert_eq!(rows[0]["title"], "咖啡探店指南");
+    assert_eq!(rows[0]["author"], "测试用户");
+    assert_eq!(rows[0]["likes"], 12000);
+    assert_eq!(rows[0]["collects"], 300);
+    assert_eq!(rows[0]["comments"], 45);
+    assert!(
+        rows[0]["url"]
+            .as_str()
+            .unwrap_or("")
+            .contains("xsec_token=tok-1")
+    );
+    // 原始 items 仍然保留，供深度分析
+    assert_eq!(json["data"]["items"].as_array().expect("items").len(), 2);
+}

@@ -1,4 +1,4 @@
-//! MCP 服务：把核心只读能力暴露为 45 个 `xhs_*` 工具（stdio / Streamable HTTP）。
+//! MCP 服务：把核心只读能力暴露为 49 个 `xhs_*` 工具（stdio / Streamable HTTP）。
 //!
 //! 每个返回列表的工具支持 `limit` / `fields` / `summary` 以控制上下文体积：
 //! `limit` 前置到抓取阶段（并在超出时给出 `truncated`），`fields` 支持点路径投影
@@ -128,6 +128,9 @@ fn skips_common_fields(name: &str) -> bool {
             | "xhs_live_room"
             | "xhs_publish_preview"
             | "xhs_get_creator_me"
+            | "xhs_get_creator_profile"
+            | "xhs_get_creator_stats"
+            | "xhs_get_creator_note_detail"
             | "xhs_comment_analysis"
             | "xhs_get_inbox"
             | "xhs_search_onebox"
@@ -355,6 +358,37 @@ fn build_tools() -> Vec<Tool> {
         read_only_tool(
             "xhs_get_creator_me",
             "Creator 账号信息（user/info，需要 creator 登录）",
+            schema(json!({}), &[]),
+        ),
+        read_only_tool(
+            "xhs_get_creator_profile",
+            "Creator 账号资料（粉丝/关注/获赞/成长等级，需要 creator 登录）",
+            schema(json!({}), &[]),
+        ),
+        read_only_tool(
+            "xhs_get_creator_stats",
+            "Creator 数据总览（观看/曝光/完播/互动/涨粉与每日趋势，需要 creator 登录）",
+            schema(
+                json!({
+                    "period": {"type": "string", "enum": ["seven", "thirty"], "description": "统计周期：seven 近 7 天（默认）| thirty 近 30 天"}
+                }),
+                &[],
+            ),
+        ),
+        read_only_tool(
+            "xhs_get_creator_note_detail",
+            "Creator 单篇笔记数据详情（基础/互动/观看来源/观众画像/趋势，需要 creator 登录）",
+            schema(
+                json!({
+                    "note_id": {"type": "string", "description": "笔记 ID"},
+                    "url": {"type": "string", "description": "Creator 笔记详情链接（可替代 note_id）"}
+                }),
+                &[],
+            ),
+        ),
+        read_only_tool(
+            "xhs_get_creator_notes_metrics",
+            "Creator 逐篇笔记数据指标（观看/点赞/收藏/评论/分享/曝光/涨粉/完播率，需要 creator 登录）",
             schema(json!({}), &[]),
         ),
         read_only_tool(
@@ -793,6 +827,10 @@ async fn dispatch(name: &str, args: &JsonObject) -> Result<Value, CtlError> {
         "xhs_get_inbox" => dispatch_get_inbox(args).await,
         "xhs_get_creator_notes" => dispatch_creator_notes(args).await,
         "xhs_get_creator_me" => dispatch_creator_me().await,
+        "xhs_get_creator_profile" => crate::creator_profile_data().await,
+        "xhs_get_creator_stats" => dispatch_creator_stats(args).await,
+        "xhs_get_creator_note_detail" => dispatch_creator_note_detail(args).await,
+        "xhs_get_creator_notes_metrics" => dispatch_creator_notes_metrics(args).await,
         "xhs_comment_analysis" => dispatch_comment_analysis(args).await,
         "xhs_get_creator_topics" => dispatch_creator_topics(args).await,
         "xhs_list_tracked" => dispatch_list_tracked(args),
@@ -1199,6 +1237,23 @@ async fn dispatch_creator_me() -> Result<Value, CtlError> {
     let result = api.get_user_info().await.map_err(api_err)?;
     ensure_success(&result)?;
     Ok(result.data().clone())
+}
+
+async fn dispatch_creator_stats(args: &JsonObject) -> Result<Value, CtlError> {
+    let period = get_str(args, "period").unwrap_or_else(|| "seven".to_owned());
+    crate::creator_stats_data(&period).await
+}
+
+async fn dispatch_creator_note_detail(args: &JsonObject) -> Result<Value, CtlError> {
+    let note = get_str(args, "note_id")
+        .or_else(|| get_str(args, "url"))
+        .ok_or_else(|| CtlError::usage("需要 note_id 或 url"))?;
+    crate::creator_note_detail_data(&note).await
+}
+
+async fn dispatch_creator_notes_metrics(args: &JsonObject) -> Result<Value, CtlError> {
+    let (data, _) = crate::creator_notes_metrics_data(get_usize(args, "limit")).await?;
+    Ok(apply_controls(data, args))
 }
 
 async fn dispatch_comment_analysis(args: &JsonObject) -> Result<Value, CtlError> {

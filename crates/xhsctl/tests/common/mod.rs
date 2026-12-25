@@ -213,6 +213,10 @@ fn handle(
     let _ = stream.write_all(response.as_bytes());
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "mock 服务端按路径返回脚本化响应的集中表"
+)]
 fn scripted(path: &str, body: &str, fail_note_submit: bool) -> String {
     let path_only = path.split('?').next().unwrap_or(path);
     match path_only {
@@ -296,6 +300,27 @@ fn scripted(path: &str, body: &str, fail_note_submit: bool) -> String {
         }
         "/api/draco/distributor-square/distribuitor/detail/fans" => {
             r#"{"success":true,"data":{"fans":500,"maleRate":0.3}}"#.to_owned()
+        }
+        "/api/galaxy/creator/home/personal_info" => {
+            r#"{"code":0,"data":{"name":"测试创作者","red_num":"123456","fans_count":1200,"follow_count":88,"faved_count":9000,"personal_desc":"简介一\n简介二","grow_info":{"level":4,"fans_count":1200,"max_fans_count":5000}}}"#.to_owned()
+        }
+        "/api/galaxy/v2/creator/datacenter/account/base" => {
+            r#"{"code":0,"data":{"set_seven":{"view_count":70,"view_list":[{"count":1},{"count":2}],"impl_count":900,"impl_count_list":[{"count":40},{"count":50}],"cover_click_rate":17.0,"cover_click_rate_list":[{"count":16,"count_with_double":17.2}],"avg_view_time":39.8,"avg_view_time_list":[{"count":38,"count_with_double":39.8}],"video_full_view_rate":8.2,"video_full_view_rate_list":[{"count":8,"count_with_double":8.2}],"home_view_count":3,"home_view_list":[{"count":3}],"like_count":5,"like_list":[{"count":5}],"collect_count":6,"collect_list":[{"count":6}],"comment_count":7,"comment_list":[{"count":7}],"share_count":8,"share_list":[{"count":8}],"rise_fans_count":2,"rise_fans_list":[{"count":2}],"net_rise_fans_count":1,"net_rise_fans_count_list":[{"count":1}],"loss_fans_count":1,"loss_fans_count_list":[{"count":1}],"publish_note_num":4,"publish_note_num_list":[{"count":4}]},"set_thirty":{"view_count":300,"view_list":[{"count":10}]}}}"#.to_owned()
+        }
+        "/api/galaxy/creator/datacenter/note/analyze/list" => {
+            r#"{"code":0,"data":{"total":2,"note_infos":[{"id":"aaaaaaaaaaaaaaaaaaaaaaaa","title":"第一篇","post_time":1767225600000,"read_count":1200,"like_count":30,"fav_count":20,"comment_count":5,"share_count":4,"imp_count":9000,"increase_fans_count":7,"view_time_avg":12.5,"coverClickRate":18.2,"cover_url":"https://sns-img.example/a.jpg"},{"id":"bbbbbbbbbbbbbbbbbbbbbbbb","title":"第二篇","post_time":1767225600000,"read_count":300,"like_count":3,"fav_count":2,"comment_count":1,"share_count":0,"imp_count":900,"increase_fans_count":1,"view_time_avg":8.0,"coverClickRate":12.0,"cover_url":"https://sns-img.example/b.jpg"}]}}"#.to_owned()
+        }
+        "/api/galaxy/creator/datacenter/note/base" => {
+            r#"{"code":0,"data":{"full_view_rate":8.2,"full_view_rate_with_fans":9.5,"exit_view2s_rate":27.1,"play60s_count":41163,"interaction_rate":3.1,"note_info":{"id":"aaaaaaaaaaaaaaaaaaaaaaaa","title":"示例笔记","type":"video","cover_url":"https://sns-img.example/a.jpg","post_time":1767225600000},"hour":{"view_list":[{"date":1700000000000,"count":54}]},"day":{"view_list":[{"date":1700000000000,"count":307}]}}}"#.to_owned()
+        }
+        "/api/galaxy/creator/datacenter/note/analyze/audience/trend" => {
+            r#"{"code":0,"data":{"no_data":false}}"#.to_owned()
+        }
+        "/api/galaxy/creator/datacenter/note/audience/source/detail" => {
+            r#"{"code":0,"data":{"gender":[{"title":"男性","value":82}],"age":[{"title":"25-34","value":55}],"city":[{"title":"上海","value":8}],"interest":[{"title":"二次元","value":13}]}}"#.to_owned()
+        }
+        "/api/galaxy/creator/datacenter/note/audience/source" => {
+            r#"{"code":0,"data":{"source":[{"title":"首页推荐","value_with_double":89.9,"info":{"imp_count":1469,"view_count":276,"interaction_count":15}}]}}"#.to_owned()
         }
         "/web_api/sns/v2/note" => {
             if fail_note_submit {

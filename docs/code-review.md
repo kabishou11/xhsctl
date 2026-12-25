@@ -148,7 +148,7 @@
 
 | 项 | 说明 |
 |---|---|
-| `api/pc.rs`、`src/main.rs`、`src/mcp.rs` 偏长 | 40+ 方法/大量只读命令/45 个工具集中定义；如需拆分可按域分文件，纯重排不影响行为 |
+| `api/pc.rs`、`src/main.rs`、`src/mcp.rs` 偏长 | 40+ 方法/大量只读命令/49 个工具集中定义；如需拆分可按域分文件，纯重排不影响行为 |
 | `mns 0101`（Base58 编码）53µs/次、`profileData`（build+encode）~1.2ms/次 | 两者都不在每请求主路径上（0101 仅未就绪内容域；profileData 仅登录链），后续可单独做 Base58 查表与 profile 模板深拷贝收敛 |
 | `ordered_wire_headers` 仍有 ~138 次分配/次 | 主要来自输入头克隆、cookie 解析与结果字符串；「cookie 已规范化」快路径需要额外等价性测试后再做 |
 | `live listen` 依赖会话里的 `RWP_LOGIN_TOKEN` | 无令牌时给出重新扫码登录提示；真实直播间事件尚未实测（等待账号风控恢复） |

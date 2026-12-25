@@ -59,6 +59,10 @@ fn png(width: u32, height: u32) -> Vec<u8> {
     bytes
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "脚本化 mock 响应包含发布与 Creator 数据中心接口"
+)]
 fn scripted(path: &str, body: &[u8]) -> (&'static str, Vec<String>, Vec<u8>) {
     if path.starts_with("/api/media/v1/upload/creator/permit?") {
         if path.contains("scene=video") {
@@ -129,6 +133,69 @@ fn scripted(path: &str, body: &[u8]) -> (&'static str, Vec<String>, Vec<u8>) {
             r#"{"success":true,"msg":"成功","data":{"notes":[{"id":"n2","display_title":"第二篇","likes":5}],"page":-1}}"#
         };
         return ("200 OK", vec![], payload.as_bytes().to_vec());
+    }
+    if path == "/api/galaxy/creator/home/personal_info" {
+        return (
+            "200 OK",
+            vec![],
+            r#"{"code":0,"data":{"name":"测试创作者","red_num":"123456","fans_count":1200,"follow_count":88,"faved_count":9000,"personal_desc":"简介一\n简介二","grow_info":{"level":4,"fans_count":1200,"max_fans_count":5000}}}"#.as_bytes().to_vec(),
+        );
+    }
+    if path == "/api/galaxy/v2/creator/datacenter/account/base" {
+        return (
+            "200 OK",
+            vec![],
+            r#"{"code":0,"data":{"set_seven":{"view_count":70,"view_list":[{"count":1},{"count":2}],"impl_count":900,"impl_count_list":[{"count":40},{"count":50}],"cover_click_rate":17.0,"cover_click_rate_list":[{"count":16,"count_with_double":17.2}],"avg_view_time":39.8,"avg_view_time_list":[{"count":38,"count_with_double":39.8}],"video_full_view_rate":8.2,"video_full_view_rate_list":[{"count":8,"count_with_double":8.2}],"home_view_count":3,"home_view_list":[{"count":3}],"like_count":5,"like_list":[{"count":5}],"collect_count":6,"collect_list":[{"count":6}],"comment_count":7,"comment_list":[{"count":7}],"share_count":8,"share_list":[{"count":8}],"rise_fans_count":2,"rise_fans_list":[{"count":2}],"net_rise_fans_count":1,"net_rise_fans_count_list":[{"count":1}],"loss_fans_count":1,"loss_fans_count_list":[{"count":1}],"publish_note_num":4,"publish_note_num_list":[{"count":4}]},"set_thirty":{"view_count":300,"view_list":[{"count":10}]}}}"#.as_bytes().to_vec(),
+        );
+    }
+    if path.starts_with("/api/galaxy/creator/datacenter/note/analyze/list?") {
+        assert!(
+            path.contains("type=0&page_size=10&page_num=1"),
+            "analyze list query: {path}"
+        );
+        return (
+            "200 OK",
+            vec![],
+            r#"{"code":0,"data":{"total":2,"note_infos":[{"id":"aaaaaaaaaaaaaaaaaaaaaaaa","title":"第一篇","post_time":1767225600000,"read_count":1200,"like_count":30,"fav_count":20,"comment_count":5,"share_count":4,"imp_count":9000,"increase_fans_count":7,"view_time_avg":12.5,"coverClickRate":18.2,"cover_url":"https://sns-img.example/a.jpg"},{"id":"bbbbbbbbbbbbbbbbbbbbbbbb","title":"第二篇","post_time":1767225600000,"read_count":300,"like_count":3,"fav_count":2,"comment_count":1,"share_count":0,"imp_count":900,"increase_fans_count":1,"view_time_avg":8.0,"coverClickRate":12.0,"cover_url":"https://sns-img.example/b.jpg"}]}}"#.as_bytes().to_vec(),
+        );
+    }
+    if path.starts_with("/api/galaxy/creator/datacenter/note/base?note_id=") {
+        let id = if path.contains("cccccccccccccccccccccccc") {
+            "aaaaaaaaaaaaaaaaaaaaaaaa".to_owned()
+        } else {
+            path.split("note_id=")
+                .nth(1)
+                .unwrap_or_default()
+                .split('&')
+                .next()
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let payload = format!(
+            r#"{{"code":0,"data":{{"full_view_rate":8.2,"full_view_rate_with_fans":9.5,"exit_view2s_rate":27.1,"play60s_count":41163,"interaction_rate":3.1,"note_info":{{"id":"{id}","title":"示例笔记","type":"video","cover_url":"https://sns-img.example/a.jpg","post_time":1767225600000}},"hour":{{"view_list":[{{"date":1700000000000,"count":54}}]}},"day":{{"view_list":[{{"date":1700000000000,"count":307}}]}}}}}}"#
+        );
+        return ("200 OK", vec![], payload.into_bytes());
+    }
+    if path.starts_with("/api/galaxy/creator/datacenter/note/analyze/audience/trend?note_id=") {
+        return (
+            "200 OK",
+            vec![],
+            r#"{"code":0,"data":{"no_data":false}}"#.as_bytes().to_vec(),
+        );
+    }
+    if path.starts_with("/api/galaxy/creator/datacenter/note/audience/source/detail?note_id=") {
+        return (
+            "200 OK",
+            vec![],
+            r#"{"code":0,"data":{"gender":[{"title":"男性","value":82}],"age":[{"title":"25-34","value":55}],"city":[{"title":"上海","value":8}],"interest":[{"title":"二次元","value":13}]}}"#.as_bytes().to_vec(),
+        );
+    }
+    if path.starts_with("/api/galaxy/creator/datacenter/note/audience/source?note_id=") {
+        return (
+            "200 OK",
+            vec![],
+            r#"{"code":0,"data":{"source":[{"title":"首页推荐","value_with_double":89.9,"info":{"imp_count":1469,"view_count":276,"interaction_count":15}}]}}"#.as_bytes().to_vec(),
+        );
     }
     ("404 Not Found", vec![], b"{}".to_vec())
 }
@@ -701,4 +768,85 @@ async fn creator_posted_notes_paginate_and_expose_data_notes() {
     assert_eq!(paths.len(), 2, "{paths:?}");
     assert!(paths[0].ends_with("tab=0&page=0"), "{paths:?}");
     assert!(paths[1].ends_with("tab=0&page=1"), "{paths:?}");
+}
+
+#[tokio::test]
+async fn creator_analytics_endpoints_parse_and_paginate() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("绑定端口");
+    let address = listener.local_addr().expect("地址");
+    let api_base = format!("http://{address}");
+    let log = Arc::new(Mutex::new(Vec::new()));
+    tokio::spawn(serve(listener, Arc::clone(&log)));
+
+    let mut api = CreatorApi::new(ready_profile())
+        .expect("客户端")
+        .with_rate_limit(fast_rate_limit());
+    api.endpoints = endpoints(&api_base);
+
+    let profile = api.get_personal_info().await.expect("账号资料");
+    assert!(profile.success, "{}", profile.msg);
+    assert_eq!(profile.data()["name"], "测试创作者");
+    assert_eq!(profile.data()["fans_count"], 1200);
+
+    let stats = api.get_account_stats().await.expect("数据总览");
+    assert!(stats.success, "{}", stats.msg);
+    assert_eq!(stats.data()["set_seven"]["view_count"], 70);
+
+    let analytics = api.get_all_note_analytics(2).await.expect("逐篇指标");
+    assert!(analytics.success, "{}", analytics.msg);
+    let infos = analytics.data()["note_infos"]
+        .as_array()
+        .expect("note_infos");
+    assert_eq!(infos.len(), 2);
+    assert_eq!(infos[0]["id"], "aaaaaaaaaaaaaaaaaaaaaaaa");
+    assert_eq!(analytics.data()["total"], 2);
+    assert_eq!(analytics.data()["truncated"], false);
+
+    let detail = api
+        .get_note_analytics_detail("aaaaaaaaaaaaaaaaaaaaaaaa")
+        .await
+        .expect("笔记详情");
+    assert!(detail.success, "{}", detail.msg);
+    assert_eq!(
+        detail.data()["note_base"]["note_info"]["id"],
+        "aaaaaaaaaaaaaaaaaaaaaaaa"
+    );
+    assert_eq!(
+        detail.data()["audience_source"]["source"][0]["title"],
+        "首页推荐"
+    );
+    assert_eq!(
+        detail.data()["audience_source_detail"]["gender"][0]["title"],
+        "男性"
+    );
+
+    let mismatch = api
+        .get_note_analytics_detail("cccccccccccccccccccccccc")
+        .await
+        .expect("不匹配响应仍返回 ApiResult");
+    assert!(!mismatch.success);
+    assert!(mismatch.msg.contains("不匹配"), "{}", mismatch.msg);
+
+    let paths: Vec<String> = log
+        .lock()
+        .expect("日志锁")
+        .iter()
+        .map(|seen| seen.path.clone())
+        .collect();
+    for needle in [
+        "/api/galaxy/creator/home/personal_info",
+        "/api/galaxy/v2/creator/datacenter/account/base",
+        "/api/galaxy/creator/datacenter/note/analyze/list?type=0&page_size=10&page_num=1",
+        "/api/galaxy/creator/datacenter/note/base?note_id=aaaaaaaaaaaaaaaaaaaaaaaa",
+        "/api/galaxy/creator/datacenter/note/analyze/audience/trend?note_id=aaaaaaaaaaaaaaaaaaaaaaaa",
+        "/api/galaxy/creator/datacenter/note/audience/source/detail?note_id=aaaaaaaaaaaaaaaaaaaaaaaa",
+        "/api/galaxy/creator/datacenter/note/audience/source?note_id=aaaaaaaaaaaaaaaaaaaaaaaa",
+    ] {
+        assert!(
+            paths
+                .iter()
+                .any(|path| path == needle || path.starts_with(&format!("{needle}&"))),
+            "缺少请求 {needle}: {paths:?}"
+        );
+    }
 }

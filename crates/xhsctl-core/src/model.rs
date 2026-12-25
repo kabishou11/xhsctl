@@ -478,6 +478,85 @@ pub fn note_item_xsec_token(item: &Value) -> String {
         .to_owned()
 }
 
+fn format_note_time(ms: i64) -> String {
+    crate::calendar::datetime_from_ms(ms.saturating_add(8 * 3_600_000))
+        .trim_end_matches(" UTC")
+        .to_owned()
+}
+
+/// 把原始笔记条目归一化成扁平行（title/author/likes/collects/comments/url…）。
+///
+/// 与 [`crate::creator_analytics::normalize_creator_note_analytics`] 一样，给 CLI 与
+/// Agent 一个稳定的字段集合；原始结构仍保留在 `items` 里供深度分析。
+#[must_use]
+pub fn normalize_note_row(item: &Value, rank: usize, xsec_source: &str) -> Value {
+    let card = item.get("note_card").unwrap_or(item);
+    let id = note_item_id(item);
+    let title = note_item_title(item);
+    let (user_id, user_name) = note_item_user(item);
+    let token = note_item_xsec_token(item);
+    let interact = card.get("interact_info");
+    let note_type = card
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let publish_time = card
+        .get("time")
+        .or_else(|| card.get("publish_time"))
+        .or_else(|| card.get("pub_time"))
+        .and_then(Value::as_i64);
+    let cover = card
+        .pointer("/cover/url_default")
+        .or_else(|| card.pointer("/cover/url"))
+        .or_else(|| card.pointer("/image_list/0/url_default"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let url = if id.is_empty() {
+        String::new()
+    } else if token.is_empty() {
+        format!("https://www.xiaohongshu.com/explore/{id}")
+    } else {
+        format!(
+            "https://www.xiaohongshu.com/explore/{id}?xsec_token={token}&xsec_source={xsec_source}"
+        )
+    };
+    let author_url = if user_id.is_empty() {
+        String::new()
+    } else {
+        format!("https://www.xiaohongshu.com/user/profile/{user_id}")
+    };
+    json!({
+        "rank": rank,
+        "id": id,
+        "title": title,
+        "author": user_name,
+        "user_id": user_id,
+        "likes": count_of(interact.and_then(|value| value.get("liked_count"))),
+        "collects": count_of(interact.and_then(|value| value.get("collected_count"))),
+        "comments": count_of(interact.and_then(|value| value.get("comment_count"))),
+        "shares": count_of(interact.and_then(|value| value.get("share_count"))),
+        "type": note_type,
+        "published_at": publish_time.map(format_note_time).unwrap_or_default(),
+        "publish_time": publish_time.map_or(Value::Null, |value| json!(value)),
+        "cover": cover,
+        "url": url,
+        "author_url": author_url,
+        "xsec_token": token,
+    })
+}
+
+/// 批量归一化笔记条目（`rank` 从 1 开始）。
+#[must_use]
+pub fn normalize_note_rows(items: &[Value], xsec_source: &str) -> Vec<Value> {
+    items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| normalize_note_row(item, index + 1, xsec_source))
+        .collect()
+}
+
 /// 按 `note_id` 去重（保留第一次出现的条目；无 ID 的条目原样保留）。
 #[must_use]
 pub fn dedupe_note_items(items: &[Value]) -> Vec<Value> {
@@ -682,5 +761,45 @@ mod tests {
         assert_eq!(sanitize_segment("", "fallback", 20), "fallback");
         assert_eq!(sanitize_segment("abcdefghij", "x", 4), "abcd");
         assert_eq!(sanitize_segment("标题?*<>", "x", 20), "标题____");
+    }
+
+    #[test]
+    fn normalize_note_row_flattens_search_items() {
+        let rows = normalize_note_rows(
+            &[json!({
+                "id": "note-1",
+                "xsec_token": "tok-1",
+                "note_card": {
+                    "display_title": "咖啡探店指南",
+                    "type": "normal",
+                    "time": 1_767_225_600_000i64,
+                    "user": {"user_id": "u1", "nickname": "测试用户"},
+                    "interact_info": {
+                        "liked_count": "1.2万",
+                        "collected_count": "300",
+                        "comment_count": "45",
+                        "share_count": "10"
+                    },
+                    "cover": {"url_default": "https://sns-img.example/cover.jpg"}
+                }
+            })],
+            "pc_search",
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["rank"], 1);
+        assert_eq!(rows[0]["id"], "note-1");
+        assert_eq!(rows[0]["title"], "咖啡探店指南");
+        assert_eq!(rows[0]["author"], "测试用户");
+        assert_eq!(rows[0]["likes"], 12_000);
+        assert_eq!(rows[0]["collects"], 300);
+        assert_eq!(rows[0]["published_at"], "2026-01-01 08:00");
+        assert_eq!(
+            rows[0]["url"],
+            "https://www.xiaohongshu.com/explore/note-1?xsec_token=tok-1&xsec_source=pc_search"
+        );
+        assert_eq!(
+            rows[0]["author_url"],
+            "https://www.xiaohongshu.com/user/profile/u1"
+        );
     }
 }

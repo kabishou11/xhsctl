@@ -109,3 +109,15 @@ M10 新增护栏（待风控恢复后再做真实账号低频验证）：
 | 发布可见范围 | `creator publish` 默认 `--privacy 1`（仅自己可见）且无任何提醒，容易把"试发"当发布 | 修复：默认改为 `0` 公开；显式 `--privacy 1` 时 dry-run 与发布结果输出 `privacy_warning`（仅自己可见不会进入推荐/搜索） |
 
 同日运维记录：`risk verify --qr` 验证单号放置过久会失效（`redcaptcha qr/init` 只回「为了您的账号安全，请退出应用重新操作」）→ 需 `risk clear` 后用一次只读请求刷新 verifyuuid 再生成二维码；二维码 180 秒过期需用户在场时生成。
+
+## 2026-12-25 · Creator 数据分析接口真实账号验证
+
+| 项 | 结果 |
+|---|---|
+| 前置检查 | `xhsctl risk status` active=false（此前已官方扫码恢复，保持 0.5 rps 降速）；`xhsctl creator status` 已登录（qrcode，含 DS 程序） |
+| 账号资料 | `creator profile` 成功：粉丝 218 / 关注 65 / 获赞与收藏 8507 / 成长等级 1（211/500）、bio 正常归一化 |
+| 数据总览 | `creator stats --period seven` 成功：15 项指标齐全（观看 39835、曝光 174356、封面点击率 25.8%、平均观看 13.8s…），日序列 7 个点 |
+| 逐篇指标 | `creator notes --with-metrics --limit 2` 成功：`total=97`、`truncated=true`，返回最近两篇的 views/likes/collects/comments/shares/cover_url/date |
+| 单篇详情 | `creator note-detail <id>` 成功：返回 note_info（type=NORMAL、desc、cover、post_time）、stats（平台 `-1` 归一化为 null）、audience（`no_data` 提示）与 raw 四段响应 |
+| 归一化修正 | 详情 `note_info` 无独立 title 字段，归一化回退 `desc` 首行作为标题；四个请求均计入限流/预算（每次 1 请求） |
+| 结论 | Creator Center 数据总览、逐篇指标、单篇详情、账号资料均已在真实账号验证；不依赖浏览器/Node/Chrome 扩展 |

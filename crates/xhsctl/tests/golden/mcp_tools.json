@@ -740,6 +740,92 @@
     }
   },
   {
+    "name": "xhs_get_creator_profile",
+    "description": "Creator 账号资料（粉丝/关注/获赞/成长等级，需要 creator 登录）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "xhs_get_creator_profile",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_get_creator_stats",
+    "description": "Creator 数据总览（观看/曝光/完播/互动/涨粉与每日趋势，需要 creator 登录）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "period": {
+          "type": "string",
+          "enum": [
+            "seven",
+            "thirty"
+          ],
+          "description": "统计周期：seven 近 7 天（默认）| thirty 近 30 天"
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "xhs_get_creator_stats",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_get_creator_note_detail",
+    "description": "Creator 单篇笔记数据详情（基础/互动/观看来源/观众画像/趋势，需要 creator 登录）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "note_id": {
+          "type": "string",
+          "description": "笔记 ID"
+        },
+        "url": {
+          "type": "string",
+          "description": "Creator 笔记详情链接（可替代 note_id）"
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "xhs_get_creator_note_detail",
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "xhs_get_creator_notes_metrics",
+    "description": "Creator 逐篇笔记数据指标（观看/点赞/收藏/评论/分享/曝光/涨粉/完播率，需要 creator 登录）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "integer",
+          "description": "最多返回条数（前置到抓取阶段，上限 500）"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "items 每条保留的字段（支持点路径，如 note_card.display_title）"
+        },
+        "summary": {
+          "type": "boolean",
+          "description": "true 时对含 note_card 的笔记条目使用默认摘要字段集（fields 优先）"
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "xhs_get_creator_notes_metrics",
+      "readOnlyHint": true
+    }
+  },
+  {
     "name": "xhs_comment_analysis",
     "description": "评论只读聚合：高频词、作者回复率、待回复清单",
     "inputSchema": {

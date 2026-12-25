@@ -12,6 +12,7 @@
 pub mod analytics;
 pub mod api;
 pub mod calendar;
+pub mod creator_analytics;
 pub mod db;
 pub mod download;
 pub mod error;

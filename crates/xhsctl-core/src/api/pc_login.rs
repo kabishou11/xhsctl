@@ -738,10 +738,7 @@ impl PcLoginClient {
                 return Err(PcLoginError::MissingFormalSession);
             }
         } else {
-            self.profile.cookie_map.shift_remove("web_session");
-            self.profile
-                .cookie_map
-                .insert("web_session".to_owned(), session.to_owned());
+            self.profile.set_cookie("web_session", session);
         }
         // 7.5) 安全会话 Cookie：部分数据接口要求 web_session_sec（登录响应 secure_session）
         let secure_session = json["data"]["secure_session"]
@@ -749,10 +746,7 @@ impl PcLoginClient {
             .or_else(|| login_info["secure_session"].as_str())
             .unwrap_or_default();
         if !secure_session.is_empty() {
-            self.profile.cookie_map.shift_remove("web_session_sec");
-            self.profile
-                .cookie_map
-                .insert("web_session_sec".to_owned(), secure_session.to_owned());
+            self.profile.set_cookie("web_session_sec", secure_session);
         }
         // 8) 正式 SSK：只写登录端 local_storage（上游不写 profile，签名态仍用访客 SSK）
         let encrypted_ssk = login_info["ssk"].as_str().unwrap_or_default();
@@ -808,10 +802,7 @@ impl PcLoginClient {
         self.initialize_security(websectiga).await?;
         self.activate().await?;
         self.ensure_webprofile().await?;
-        self.profile.cookie_map.shift_remove("xsecappid");
-        self.profile
-            .cookie_map
-            .insert("xsecappid".to_owned(), "fe-login".to_owned());
+        self.profile.set_cookie("xsecappid", "fe-login");
         Ok(())
     }
 
@@ -996,16 +987,10 @@ impl PcLoginClient {
                     .to_owned(),
             ));
         }
-        self.profile.cookie_map.shift_remove("web_session");
-        self.profile
-            .cookie_map
-            .insert("web_session".to_owned(), session.to_owned());
+        self.profile.set_cookie("web_session", session);
         let secure_session = json["data"]["secure_session"].as_str().unwrap_or_default();
         if !secure_session.is_empty() {
-            self.profile.cookie_map.shift_remove("web_session_sec");
-            self.profile
-                .cookie_map
-                .insert("web_session_sec".to_owned(), secure_session.to_owned());
+            self.profile.set_cookie("web_session_sec", secure_session);
         }
         Ok(json)
     }
@@ -1013,9 +998,7 @@ impl PcLoginClient {
     /// 把共享 Cookie 里的指定名字移到末尾（`append_shared` 语义）。
     fn move_shared_to_end(&mut self, names: &[&str]) {
         for name in names {
-            if let Some((key, value)) = self.profile.cookie_map.shift_remove_entry(*name) {
-                self.profile.cookie_map.insert(key, value);
-            }
+            self.profile.move_cookie_to_end(name);
         }
     }
 
@@ -1289,12 +1272,8 @@ impl PcLoginClient {
             let _ = self.cookie_store.update(&host, &host_raw);
         }
         // append_shared：移到共享表末尾
-        if !append_shared.is_empty() {
-            for name in append_shared {
-                if let Some((key, value)) = self.profile.cookie_map.shift_remove_entry(*name) {
-                    self.profile.cookie_map.insert(key, value);
-                }
-            }
+        for name in append_shared {
+            self.profile.move_cookie_to_end(name);
         }
     }
 

@@ -44,6 +44,8 @@ pub struct PcDeviceProfile {
     named_b1_states: std::collections::HashMap<String, PcB1RuntimeState>,
     /// 具名 b1 值缓存（永不过期、永不重算）。
     named_b1_values: std::collections::HashMap<String, String>,
+    /// `document_cookie()` 的缓存；所有 Cookie 写路径都会失效它。
+    document_cookie_cache: std::cell::RefCell<Option<String>>,
 }
 
 /// 构造输入。
@@ -113,6 +115,7 @@ impl PcDeviceProfile {
             dsl: String::new(),
             named_b1_states: std::collections::HashMap::new(),
             named_b1_values: std::collections::HashMap::new(),
+            document_cookie_cache: std::cell::RefCell::new(None),
         };
         // _set_dsl
         let (dsllt, dsl) = parse_dsl_value(&input.dsl);
@@ -148,6 +151,7 @@ impl PcDeviceProfile {
             dsl: String::new(),
             named_b1_states: std::collections::HashMap::new(),
             named_b1_values: std::collections::HashMap::new(),
+            document_cookie_cache: std::cell::RefCell::new(None),
         }
     }
 
@@ -190,10 +194,40 @@ impl PcDeviceProfile {
         cookie_header(&self.cookie_map)
     }
 
-    /// 签名用 Cookie 视图（黑名单剔除）。
+    /// 签名用 Cookie 视图（黑名单剔除）；按 Cookie 表缓存，写路径负责失效。
     #[must_use]
     pub fn document_cookie(&self) -> String {
-        pc_document_cookie(&self.cookie_map)
+        if let Some(cached) = self.document_cookie_cache.borrow().as_deref() {
+            return cached.to_owned();
+        }
+        let value = pc_document_cookie(&self.cookie_map);
+        self.document_cookie_cache.replace(Some(value.clone()));
+        value
+    }
+
+    fn invalidate_document_cookie(&mut self) {
+        self.document_cookie_cache.replace(None);
+    }
+
+    /// 写入/覆盖 Cookie 并移到末尾（等效先删后插），同时失效签名 Cookie 缓存。
+    pub fn set_cookie(&mut self, name: &str, value: impl Into<String>) {
+        self.cookie_map.shift_remove(name);
+        self.cookie_map.insert(name.to_owned(), value.into());
+        self.invalidate_document_cookie();
+    }
+
+    /// 删除 Cookie 并失效签名 Cookie 缓存。
+    pub fn remove_cookie(&mut self, name: &str) {
+        self.cookie_map.shift_remove(name);
+        self.invalidate_document_cookie();
+    }
+
+    /// 把已有 Cookie 移到末尾（等价于 `shift_remove_entry` + `insert`）。
+    pub fn move_cookie_to_end(&mut self, name: &str) {
+        if let Some((key, value)) = self.cookie_map.shift_remove_entry(name) {
+            self.cookie_map.insert(key, value);
+            self.invalidate_document_cookie();
+        }
     }
 
     /// 合并响应 Cookie（§3.6 `update_cookies`，只增改不删除）。
@@ -202,6 +236,7 @@ impl PcDeviceProfile {
         for (name, value) in parse_cookie_kv_strict(updates) {
             self.cookie_map.insert(name, value);
         }
+        self.invalidate_document_cookie();
         let value_of = |map: &IndexMap<String, String>, name: &str| {
             map.get(name).filter(|value| !value.is_empty()).cloned()
         };
@@ -471,5 +506,32 @@ mod tests {
         assert_eq!(snapshot["webBuild"], "6.57.6");
         assert_eq!(snapshot["xsecappid"], "xhs-pc-web");
         assert_eq!(snapshot["mnsSeq"], 0);
+    }
+
+    #[test]
+    fn document_cookie_is_cached_and_invalidated_on_every_write_path() {
+        let mut profile = PcDeviceProfile::new(&PcDeviceProfileInput {
+            cookies: "a1=abc; web_session=s; webId=w".to_owned(),
+            ..PcDeviceProfileInput::default()
+        })
+        .expect("建档");
+        assert_eq!(profile.document_cookie(), "a1=abc; webId=w");
+        // 命中缓存
+        assert_eq!(profile.document_cookie(), "a1=abc; webId=w");
+
+        profile.set_cookie("webId", "w2");
+        assert_eq!(profile.document_cookie(), "a1=abc; webId=w2");
+
+        profile.remove_cookie("webId");
+        assert_eq!(profile.document_cookie(), "a1=abc");
+
+        profile.set_cookie("webId", "w3");
+        profile.move_cookie_to_end("a1");
+        assert_eq!(profile.document_cookie(), "webId=w3; a1=abc");
+
+        profile.update_cookies("web_session=s2; new=1");
+        let updated = profile.document_cookie();
+        assert_eq!(updated, "webId=w3; a1=abc; new=1", "{updated}");
+        assert!(!updated.contains("web_session"), "{updated}");
     }
 }

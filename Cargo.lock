@@ -2751,6 +2751,7 @@ dependencies = [
  "clap_complete",
  "qrcode",
  "rmcp",
+ "serde",
  "serde_json",
  "tokio",
  "toml_edit",

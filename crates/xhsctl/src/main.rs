@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use clap::{CommandFactory, Parser, Subcommand};
+use serde::Serialize;
 use serde_json::{Value, json};
 
 use xhsctl_core::analytics::{assign_ranks, note_report, previous_comparison, render_report_html};
@@ -1185,14 +1186,24 @@ fn main() {
     }
 }
 
+/// 输出信封：借用 `data` / `error` / `meta` 直接序列化，避免 `json!` 对整棵 JSON 树深拷贝。
+#[derive(Serialize)]
+struct Envelope<'a> {
+    ok: bool,
+    schema_version: u32,
+    data: &'a Value,
+    error: Option<&'a Value>,
+    meta: &'a Value,
+}
+
 fn print_envelope(ok: bool, data: &Value, error: Option<&Value>, meta: &Value) {
-    let envelope = json!({
-        "ok": ok,
-        "schema_version": SCHEMA_VERSION,
-        "data": data,
-        "error": error,
-        "meta": meta,
-    });
+    let envelope = Envelope {
+        ok,
+        schema_version: SCHEMA_VERSION,
+        data,
+        error,
+        meta,
+    };
     println!(
         "{}",
         serde_json::to_string_pretty(&envelope).unwrap_or_default()
@@ -7861,6 +7872,36 @@ mod tests {
             json: serde_json::json!({"success": true}),
         };
         assert!(ensure_success(&ok).is_ok());
+    }
+
+    #[test]
+    fn envelope_struct_serializes_byte_identically_to_json_macro() {
+        let data = json!({
+            "b": 1,
+            "a": [{"x": "中文"}, {"nested": {"z": null, "y": true}}],
+            "empty": [],
+        });
+        let meta = json!({"count": 2, "limit": 10});
+        let error = json!({"kind": "usage", "message": "参数错误", "hint": "试运行 xhsctl --help"});
+        for (ok, error_ref) in [(true, None), (false, Some(&error))] {
+            let borrowed = serde_json::to_string_pretty(&Envelope {
+                ok,
+                schema_version: SCHEMA_VERSION,
+                data: &data,
+                error: error_ref,
+                meta: &meta,
+            })
+            .expect("序列化借用信封");
+            let legacy = serde_json::to_string_pretty(&json!({
+                "ok": ok,
+                "schema_version": SCHEMA_VERSION,
+                "data": &data,
+                "error": error_ref,
+                "meta": &meta,
+            }))
+            .expect("序列化旧信封");
+            assert_eq!(borrowed, legacy, "信封输出必须逐字节一致");
+        }
     }
 
     #[test]

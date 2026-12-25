@@ -64,7 +64,7 @@ fn business_post_input<'a>(context: &'a PcSignContext, body: Body<'a>) -> Signed
     }
 }
 
-fn header_names(signed: &xhsctl_core::params::SignedRequest) -> Vec<&str> {
+fn header_names<'a>(signed: &'a xhsctl_core::params::SignedRequest<'_>) -> Vec<&'a str> {
     signed
         .headers
         .iter()
@@ -72,7 +72,10 @@ fn header_names(signed: &xhsctl_core::params::SignedRequest) -> Vec<&str> {
         .collect()
 }
 
-fn header_value<'a>(signed: &'a xhsctl_core::params::SignedRequest, name: &str) -> Option<&'a str> {
+fn header_value<'a>(
+    signed: &'a xhsctl_core::params::SignedRequest<'_>,
+    name: &str,
+) -> Option<&'a str> {
     signed
         .headers
         .iter()

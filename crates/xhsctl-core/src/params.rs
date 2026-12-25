@@ -6,6 +6,8 @@
 //! [`crate::http::ordered_wire_headers`] 的顺序表决定，本模块只产出头的
 //! 集合与取值。
 
+use std::borrow::Cow;
+
 use crate::http::{
     ACCEPT_XHR, CONTENT_TYPE_PC, PC_ORIGIN, PC_REFERER, PRIORITY_XHR, SEC_CH_UA_MOBILE,
     SEC_CH_UA_PLATFORM,
@@ -106,11 +108,11 @@ impl<'a> SignedRequestInput<'a> {
 
 /// 装配产物：请求头集合（顺序由头表裁决）与线上 body。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SignedRequest {
+pub struct SignedRequest<'a> {
     /// 请求头（含签名头与追踪头）。
     pub headers: Vec<(String, String)>,
-    /// 线上请求体（与参与签名的字节一致）。
-    pub body: String,
+    /// 线上请求体（与参与签名的字节一致；借用输入，避免白拷贝）。
+    pub body: Cow<'a, str>,
 }
 
 /// 从 Cookie 串里取 `a1`（签名核心实际使用的值）。
@@ -132,9 +134,9 @@ fn random_bytes(buffer: &mut [u8]) {
 ///
 /// # Errors
 /// 校验不过或签名器未达门禁返回 [`ParamsError`]。
-pub fn generate_request_params(
-    input: &SignedRequestInput<'_>,
-) -> Result<SignedRequest, ParamsError> {
+pub fn generate_request_params<'a>(
+    input: &SignedRequestInput<'a>,
+) -> Result<SignedRequest<'a>, ParamsError> {
     // 1) 签名用 Cookie：doc_cookie 优先，须含 a1=
     let sign_cookie = if input.doc_cookie.is_empty() {
         input.cookies
@@ -200,10 +202,11 @@ pub fn generate_request_params(
         ));
     }
 
-    Ok(SignedRequest {
-        headers,
-        body: input.body.as_str().to_owned(),
-    })
+    let body = match input.body {
+        Body::None => Cow::Borrowed(""),
+        Body::Object(text) | Body::Raw(text) => Cow::Borrowed(text),
+    };
+    Ok(SignedRequest { headers, body })
 }
 
 /// 签名并生成追踪头（`generate_headers` 的 1–4 步）。

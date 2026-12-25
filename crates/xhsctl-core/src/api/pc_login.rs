@@ -1157,7 +1157,7 @@ impl PcLoginClient {
         let wire_body = if signed.body.is_empty() {
             None
         } else {
-            Some(signed.body.clone().into_bytes())
+            Some(signed.body.into_owned().into_bytes())
         };
         let response = self.execute(url, ordered, wire_body, method, kind).await?;
         if matches!(kind, HeaderKind::Sem) {

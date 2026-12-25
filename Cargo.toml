@@ -14,6 +14,15 @@ repository = "https://github.com/kabishou11/xhsctl"
 keywords = ["xiaohongshu", "xhs", "mcp", "cli", "research"]
 categories = ["command-line-utilities"]
 
+[profile.release]
+# 发布构建：单 codegen 单元 + thin LTO（实测 fat LTO 对签名基准无额外收益且构建更慢）。
+# 不启用 panic="abort"：rquickjs / rmcp 依赖 catch_unwind 把回调里的 panic 转成错误，
+# abort 会改变这条路径的语义。
+lto = "thin"
+codegen-units = 1
+opt-level = 3
+strip = "symbols"
+
 [workspace.lints.rust]
 unsafe_code = "deny"
 

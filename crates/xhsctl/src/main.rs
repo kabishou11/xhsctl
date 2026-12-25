@@ -4186,14 +4186,19 @@ async fn cmd_overview(
         .iter()
         .filter_map(|row| row["delta"]["engagement"].as_i64())
         .sum();
-    let mut top = rows.clone();
-    top.sort_by(|a, b| {
-        b["latest"]["engagement_total"]
+    // Top 5：只排序索引再克隆 5 行；稳定排序保持同分原序。
+    let mut top_indices: Vec<usize> = (0..rows.len()).collect();
+    top_indices.sort_by(|&a, &b| {
+        rows[b]["latest"]["engagement_total"]
             .as_i64()
             .unwrap_or(0)
-            .cmp(&a["latest"]["engagement_total"].as_i64().unwrap_or(0))
+            .cmp(&rows[a]["latest"]["engagement_total"].as_i64().unwrap_or(0))
     });
-    top.truncate(5);
+    top_indices.truncate(5);
+    let top: Vec<Value> = top_indices
+        .into_iter()
+        .map(|index| rows[index].clone())
+        .collect();
     let budget_store = BudgetStore::default_location();
     let today = xhsctl_core::policy::unix_day_from_ms(now);
     let budget_used = budget_store

@@ -502,7 +502,7 @@ impl Db {
     ) -> Result<Vec<MetricPoint>, String> {
         let mut statement = self
             .conn
-            .prepare(
+            .prepare_cached(
                 "SELECT ts, liked, collected, comment, share FROM note_metrics
                  WHERE note_id = ?1 AND ts >= ?2 ORDER BY ts ASC",
             )
@@ -529,7 +529,7 @@ impl Db {
     pub fn latest_metrics(&self, note_id: &str) -> Result<Option<MetricPoint>, String> {
         let mut statement = self
             .conn
-            .prepare(
+            .prepare_cached(
                 "SELECT ts, liked, collected, comment, share FROM note_metrics
                  WHERE note_id = ?1 ORDER BY ts DESC LIMIT 1",
             )
@@ -1549,6 +1549,45 @@ mod tests {
         })
         .expect("写入");
         assert_eq!(db.tracked_notes().expect("读").len(), 1);
+    }
+
+    #[test]
+    fn cached_metric_queries_are_repeatable() {
+        let db = Db::open_in_memory().expect("内存库");
+        db.record_metrics(
+            "n1",
+            &MetricPoint {
+                ts: 10,
+                liked: 1,
+                collected: 2,
+                comment: 3,
+                share: 4,
+            },
+        )
+        .expect("写入 10");
+        db.record_metrics(
+            "n1",
+            &MetricPoint {
+                ts: 20,
+                liked: 5,
+                collected: 6,
+                comment: 7,
+                share: 8,
+            },
+        )
+        .expect("写入 20");
+        for _ in 0..3 {
+            let series = db.metrics_between("n1", 0).expect("series");
+            assert_eq!(series.len(), 2);
+            assert_eq!(series[0].ts, 10);
+            assert_eq!(series[1].liked, 5);
+            assert_eq!(
+                db.latest_metrics("n1").expect("latest").expect("some").ts,
+                20
+            );
+            assert_eq!(db.metrics_between("n1", 15).expect("since").len(), 1);
+            assert!(db.latest_metrics("missing").expect("missing").is_none());
+        }
     }
 
     #[test]

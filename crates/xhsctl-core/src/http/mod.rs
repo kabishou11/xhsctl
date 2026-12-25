@@ -79,18 +79,20 @@ pub fn ordered_wire_headers(
     strict: bool,
     optional: &[&str],
 ) -> Result<Vec<(String, String)>, WireHeaderError> {
-    // 1) 收集值（忽略 authority）
+    // 1) 收集值（忽略 authority）。头名都是 ASCII，用免分配的忽略大小写比较。
     let mut values: Vec<(String, String)> = headers
         .iter()
-        .filter(|(name, _)| name.to_lowercase() != "authority")
+        .filter(|(name, _)| !name.eq_ignore_ascii_case("authority"))
         .cloned()
         .collect();
     let lookup = |values: &[(String, String)], name: &str| -> Option<String> {
         values
             .iter()
-            .find(|(key, _)| key.to_lowercase() == name)
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
             .map(|(_, value)| value.clone())
     };
+    let in_optional = |name: &str| optional.iter().any(|item| item.eq_ignore_ascii_case(name));
+    let in_order = |name: &str| order.iter().any(|item| item.eq_ignore_ascii_case(name));
 
     // 2) 缺省补 accept-encoding
     if lookup(&values, "accept-encoding").is_none() {
@@ -100,45 +102,44 @@ pub fn ordered_wire_headers(
     // 3) Cookie 覆盖或删除
     let cookie_map = parse_cookie_kv(cookies);
     let cookie_value = cookie_header(&cookie_map);
-    values.retain(|(name, _)| name.to_lowercase() != "cookie");
+    values.retain(|(name, _)| !name.eq_ignore_ascii_case("cookie"));
     if !cookie_value.is_empty() {
         values.push(("cookie".to_owned(), cookie_value));
     }
 
-    let normalized_order: Vec<String> = order.iter().map(|name| name.to_lowercase()).collect();
-    let optional_names: Vec<String> = optional.iter().map(|name| name.to_lowercase()).collect();
-
-    // 5/6) 契约检查
-    let missing: Vec<String> = normalized_order
+    // 5/6) 契约检查（仅在报错路径构造 missing / unexpected 文案）
+    let missing: Vec<String> = order
         .iter()
-        .filter(|name| lookup(&values, name).is_none() && !optional_names.contains(name))
-        .cloned()
+        .filter(|name| lookup(&values, name).is_none() && !in_optional(name))
+        .map(|name| name.to_ascii_lowercase())
         .collect();
-    let mut unexpected: Vec<String> = values
-        .iter()
-        .map(|(name, _)| name.to_lowercase())
-        .filter(|name| !normalized_order.contains(name) && !optional_names.contains(name))
-        .collect();
-    unexpected.sort();
-    unexpected.dedup();
-    if !missing.is_empty() || (strict && !unexpected.is_empty()) {
-        return Err(WireHeaderError::Drift {
-            missing,
-            unexpected,
-        });
+    if !missing.is_empty() || strict {
+        let mut unexpected: Vec<String> = values
+            .iter()
+            .map(|(name, _)| name.to_ascii_lowercase())
+            .filter(|name| !in_order(name) && !in_optional(name))
+            .collect();
+        unexpected.sort();
+        unexpected.dedup();
+        if !missing.is_empty() || !unexpected.is_empty() {
+            return Err(WireHeaderError::Drift {
+                missing,
+                unexpected,
+            });
+        }
     }
 
     // 8) 按表输出
     let mut result: Vec<(String, String)> = Vec::with_capacity(values.len());
-    for name in &normalized_order {
+    for name in order {
         if let Some(value) = lookup(&values, name) {
-            result.push((name.clone(), value));
+            result.push((name.to_ascii_lowercase(), value));
         }
     }
     // 9) 可选项若不在表里则按插入序追加
     for (name, value) in &values {
-        let lower = name.to_lowercase();
-        if optional_names.contains(&lower) && !normalized_order.contains(&lower) {
+        let lower = name.to_ascii_lowercase();
+        if in_optional(&lower) && !in_order(&lower) {
             result.push((lower, value.clone()));
         }
     }
@@ -406,6 +407,66 @@ mod tests {
     fn live_order_selection() {
         assert_eq!(select_pc_live_order("GET"), tables::PC_LIVE_GET);
         assert_eq!(select_pc_live_order("POST"), tables::PC_LIVE_POST);
+    }
+
+    #[test]
+    fn mixed_case_duplicate_and_missing_headers_match_contract() {
+        let input = headers(&[
+            ("X-S", "sig-first"),
+            ("x-s", "sig-second"),
+            ("REFERER", PC_REFERER),
+            ("Accept-Encoding", "gzip"),
+            ("X-Optional", "v1"),
+            ("x-optional", "v2"),
+        ]);
+        let result = ordered_wire_headers(
+            &input,
+            &["referer", "x-s", "accept-encoding"],
+            "",
+            ACCEPT_ENCODING,
+            true,
+            &["X-OPTIONAL"],
+        )
+        .expect("契约成立");
+        let names: Vec<&str> = result.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "referer",
+                "x-s",
+                "accept-encoding",
+                "x-optional",
+                "x-optional"
+            ],
+            "输出名统一小写，可选项重复保留"
+        );
+        assert_eq!(result[1].1, "sig-first", "同名头首值生效");
+        assert_eq!(result[2].1, "gzip", "已有 accept-encoding 保留原值");
+        assert_eq!(result[3].1, "v1");
+        assert_eq!(result[4].1, "v2");
+
+        // 缺头 + 意外头：missing / unexpected 均为小写，unexpected 排序去重
+        let input = headers(&[
+            ("X-S", "sig"),
+            ("X-Foo", "a"),
+            ("x-foo", "b"),
+            ("X-Zed", "z"),
+        ]);
+        let error = ordered_wire_headers(
+            &input,
+            &["referer", "x-s"],
+            "",
+            ACCEPT_ENCODING,
+            true,
+            &["accept-encoding"],
+        )
+        .expect_err("缺 referer");
+        let WireHeaderError::Drift {
+            missing,
+            unexpected,
+        } = error;
+        assert_eq!(missing, ["referer"]);
+        assert_eq!(unexpected, ["x-foo", "x-zed"]);
     }
 
     #[test]

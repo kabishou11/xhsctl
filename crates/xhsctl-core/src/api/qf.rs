@@ -187,8 +187,7 @@ impl QfClient {
     /// # Errors
     /// 传输层构造失败。
     pub fn new(cookies: &IndexMap<String, String>) -> Result<Self, ApiError> {
-        let http =
-            WireClient::new("chrome146").map_err(|err| ApiError::Transport(err.to_string()))?;
+        let http = WireClient::open("chrome146").map_err(ApiError::Transport)?;
         Ok(Self {
             http,
             cookies: cookie_header(cookies),

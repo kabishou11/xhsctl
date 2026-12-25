@@ -160,6 +160,14 @@ impl WireClient {
         Ok(Self { http })
     }
 
+    /// 构建客户端并把错误转成字符串，调用方可直接 `map_err(各 API 的 Transport)`。
+    ///
+    /// # Errors
+    /// 档案名不支持或底层客户端构建失败时返回错误文案。
+    pub fn open(tls_emulation: &str) -> Result<Self, String> {
+        Self::new(tls_emulation).map_err(|err| err.to_string())
+    }
+
     /// 建立 WebSocket 连接（传输层复用的 TLS 指纹；调用方给出全部头）。
     ///
     /// # Errors

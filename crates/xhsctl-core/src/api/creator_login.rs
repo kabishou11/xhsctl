@@ -241,8 +241,7 @@ impl CreatorLoginClient {
     /// 新建客户端（匿名空档案 + `chrome150` 模拟）。
     pub fn new() -> Result<Self, CreatorLoginError> {
         Ok(Self {
-            http: WireClient::new("chrome150")
-                .map_err(|err| CreatorLoginError::Transport(err.to_string()))?,
+            http: WireClient::open("chrome150").map_err(CreatorLoginError::Transport)?,
             cookie_store: HostCookieStore::new(),
             profile: CreatorProfile::new("")?,
             endpoints: Endpoints::default(),
@@ -1136,8 +1135,7 @@ impl CreatorLoginClient {
         self.security_started = false;
         self.security_bootstrapped = false;
         self.security_completed = false;
-        self.http = WireClient::new("chrome150")
-            .map_err(|err| CreatorLoginError::Transport(err.to_string()))?;
+        self.http = WireClient::open("chrome150").map_err(CreatorLoginError::Transport)?;
         Ok(())
     }
 

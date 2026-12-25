@@ -160,6 +160,54 @@ impl CtlError {
         }
     }
 
+    /// 通用错误（退出码 1）。
+    #[must_use]
+    pub fn failure(message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::Failure, message)
+    }
+
+    /// 用法错误（退出码 2）。
+    #[must_use]
+    pub fn usage(message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::Usage, message)
+    }
+
+    /// 未登录或会话失效（退出码 3）。
+    #[must_use]
+    pub fn not_logged_in(message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::NotLoggedIn, message)
+    }
+
+    /// 限流或预算耗尽（退出码 4）。
+    #[must_use]
+    pub fn rate_limited(message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::RateLimited, message)
+    }
+
+    /// 目标不存在（退出码 5）。
+    #[must_use]
+    pub fn not_found(message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::NotFound, message)
+    }
+
+    /// 风控验证（退出码 6）。
+    #[must_use]
+    pub fn risk_verify(message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::RiskVerify, message)
+    }
+
+    /// 协议漂移（退出码 7）。
+    #[must_use]
+    pub fn protocol_drift(message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::ProtocolDrift, message)
+    }
+
+    /// 写操作被拦截（退出码 8）。
+    #[must_use]
+    pub fn write_blocked(message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::WriteBlocked, message)
+    }
+
     /// 覆盖下一步提示（例如给出具体命令与参数）。
     #[must_use]
     pub fn with_hint(mut self, hint: impl Into<String>) -> Self {

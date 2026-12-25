@@ -441,8 +441,7 @@ impl PcApi {
     /// # Errors
     /// TLS 档案名不合法返回 [`ApiError::Transport`]。
     pub fn new(auth: PcAuth) -> Result<Self, ApiError> {
-        let http =
-            WireClient::new("chrome146").map_err(|err| ApiError::Transport(err.to_string()))?;
+        let http = WireClient::open("chrome146").map_err(ApiError::Transport)?;
         Ok(Self {
             auth,
             endpoints: Endpoints::default(),
@@ -1001,8 +1000,7 @@ pub fn is_short_link(url: &str) -> bool {
 /// 短链服务只返回跳转地址；调用方负责限流/风控守卫与解析目标链接。
 pub async fn resolve_short_link(url: &str) -> Result<String, ApiError> {
     let release = crate::profile::PcReleaseProfile::v6_57_6();
-    let http = WireClient::new(&release.tls_emulation)
-        .map_err(|err| ApiError::Transport(err.to_string()))?;
+    let http = WireClient::open(&release.tls_emulation).map_err(ApiError::Transport)?;
     let request = WireRequest {
         method: "GET".to_owned(),
         url: url.to_owned(),
@@ -2662,7 +2660,7 @@ pub async fn fetch_note_video_url(note_id: &str) -> Result<String, ApiError> {
         ACCEPT_LANGUAGE_LOGIN, ACCEPT_NAVIGATION, PRIORITY_NAVIGATION, SEC_CH_UA_MOBILE,
         SEC_CH_UA_PLATFORM, tables,
     };
-    let http = WireClient::new("chrome146").map_err(|err| ApiError::Transport(err.to_string()))?;
+    let http = WireClient::open("chrome146").map_err(ApiError::Transport)?;
     let release = crate::profile::PcReleaseProfile::v6_57_6();
     let headers = vec![
         ("upgrade-insecure-requests".to_owned(), "1".to_owned()),

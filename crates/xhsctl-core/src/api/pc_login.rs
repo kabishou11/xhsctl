@@ -199,8 +199,7 @@ impl PcLoginClient {
     /// TLS 档案名不合法返回 [`PcLoginError::Transport`]。
     pub fn new() -> Result<Self, PcLoginError> {
         Ok(Self {
-            http: WireClient::new("chrome146")
-                .map_err(|err| PcLoginError::Transport(err.to_string()))?,
+            http: WireClient::open("chrome146").map_err(PcLoginError::Transport)?,
             cookie_store: HostCookieStore::new(),
             profile: PcDeviceProfile::cold_start(now_ms()),
             login_b1: String::new(),

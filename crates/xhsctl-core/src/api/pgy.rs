@@ -167,8 +167,7 @@ impl PgyClient {
             cookies: cookie_header(cookies),
             ..PcDeviceProfileInput::default()
         })?;
-        let http =
-            WireClient::new("chrome146").map_err(|err| ApiError::Transport(err.to_string()))?;
+        let http = WireClient::open("chrome146").map_err(ApiError::Transport)?;
         Ok(Self {
             profile,
             http,

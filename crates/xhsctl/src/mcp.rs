@@ -22,7 +22,7 @@ use xhsctl_core::api::{
     LiveApi, PgyClient, QfClient, SearchNoteParams, TrendingQueriesParams, no_water_img_url,
     parse_note_url,
 };
-use xhsctl_core::error::{CtlError, ErrorKind};
+use xhsctl_core::error::CtlError;
 
 use crate::{api_err, cmd_status, ensure_success, load_api};
 
@@ -91,6 +91,23 @@ fn common_fields() -> Value {
         "limit": {"type": "integer", "description": "最多返回条数（前置到抓取阶段，上限 500）"},
         "fields": {"type": "array", "items": {"type": "string"}, "description": "items 每条保留的字段（支持点路径，如 note_card.display_title）"},
         "summary": {"type": "boolean", "description": "true 时对含 note_card 的笔记条目使用默认摘要字段集（fields 优先）"}
+    })
+}
+
+/// `{url, note_id, xsec_token}` 三件套（笔记类工具共用）。
+fn note_ref_props() -> Value {
+    json!({
+        "url": {"type": "string"},
+        "note_id": {"type": "string"},
+        "xsec_token": {"type": "string"}
+    })
+}
+
+/// `{url, user_id}` 两件套（用户类工具共用）。
+fn user_ref_props() -> Value {
+    json!({
+        "url": {"type": "string"},
+        "user_id": {"type": "string"}
     })
 }
 
@@ -252,58 +269,27 @@ fn build_tools() -> Vec<Tool> {
         read_only_tool(
             "xhs_get_note_comments",
             "笔记的评论（一级 + 二级；limit 前置上限）",
-            schema(
-                json!({
-                    "url": {"type": "string"},
-                    "note_id": {"type": "string"},
-                    "xsec_token": {"type": "string"}
-                }),
-                &[],
-            ),
+            schema(note_ref_props(), &[]),
         ),
         read_only_tool(
             "xhs_get_user",
             "用户信息（传 url 或 user_id）",
-            schema(
-                json!({
-                    "url": {"type": "string"},
-                    "user_id": {"type": "string"}
-                }),
-                &[],
-            ),
+            schema(user_ref_props(), &[]),
         ),
         read_only_tool(
             "xhs_get_user_notes",
             "用户主页的笔记",
-            schema(
-                json!({
-                    "url": {"type": "string"},
-                    "user_id": {"type": "string"}
-                }),
-                &[],
-            ),
+            schema(user_ref_props(), &[]),
         ),
         read_only_tool(
             "xhs_get_user_likes",
             "用户点赞过的笔记",
-            schema(
-                json!({
-                    "url": {"type": "string"},
-                    "user_id": {"type": "string"}
-                }),
-                &[],
-            ),
+            schema(user_ref_props(), &[]),
         ),
         read_only_tool(
             "xhs_get_user_collects",
             "用户收藏的笔记",
-            schema(
-                json!({
-                    "url": {"type": "string"},
-                    "user_id": {"type": "string"}
-                }),
-                &[],
-            ),
+            schema(user_ref_props(), &[]),
         ),
         read_only_tool(
             "xhs_get_feed",
@@ -342,14 +328,7 @@ fn build_tools() -> Vec<Tool> {
         read_only_tool(
             "xhs_download_note",
             "笔记图片/视频的去水印链接（图片改写为 ci.xiaohongshu.com 直链）",
-            schema(
-                json!({
-                    "url": {"type": "string"},
-                    "note_id": {"type": "string"},
-                    "xsec_token": {"type": "string"}
-                }),
-                &[],
-            ),
+            schema(note_ref_props(), &[]),
         ),
         read_only_tool(
             "xhs_research",
@@ -571,21 +550,23 @@ fn build_tools() -> Vec<Tool> {
             ),
         ),
     ];
+    let common = common_fields();
+    let common = common.as_object().cloned().unwrap_or_default();
     for tool in &mut list {
-        if !skips_common_fields(tool.name.as_ref()) {
-            let mut schema_map = (*tool.input_schema).clone();
-            if let Some(properties) = schema_map
-                .get_mut("properties")
-                .and_then(Value::as_object_mut)
-                && let Some(common) = common_fields().as_object()
-            {
-                for (key, value) in common {
-                    properties
-                        .entry(key.clone())
-                        .or_insert_with(|| value.clone());
-                }
+        if skips_common_fields(tool.name.as_ref()) {
+            continue;
+        }
+        // 每个 schema 都是新建的独占 Arc：make_mut 原地补公共字段，不克隆整张表
+        let schema_map = Arc::make_mut(&mut tool.input_schema);
+        if let Some(properties) = schema_map
+            .get_mut("properties")
+            .and_then(Value::as_object_mut)
+        {
+            for (key, value) in &common {
+                properties
+                    .entry(key.clone())
+                    .or_insert_with(|| value.clone());
             }
-            tool.input_schema = Arc::new(schema_map);
         }
     }
     list
@@ -738,8 +719,7 @@ async fn note_ref(args: &JsonObject) -> Result<(String, String), CtlError> {
             crate::resolve_note_ref(&url, explicit.as_deref(), None).await?;
         return Ok((note_id, token));
     }
-    let note_id = get_str(args, "note_id")
-        .ok_or_else(|| CtlError::new(ErrorKind::Usage, "需要 url 或 note_id"))?;
+    let note_id = get_str(args, "note_id").ok_or_else(|| CtlError::usage("需要 url 或 note_id"))?;
     let token = get_str(args, "xsec_token")
         .filter(|token| !token.is_empty())
         .or_else(|| crate::cached_xsec_token(&note_id))
@@ -758,14 +738,14 @@ fn user_ref(args: &JsonObject) -> Result<String, CtlError> {
             return Ok(user_id);
         }
     }
-    Err(CtlError::new(ErrorKind::Usage, "需要 url 或 user_id"))
+    Err(CtlError::usage("需要 url 或 user_id"))
 }
 
 fn search_params(args: &JsonObject) -> Result<SearchNoteParams<'static>, CtlError> {
     // 词与 geo 放进 Box::leak 供 &'static 借用（MCP 单进程内可接受）
     let query: &'static str = Box::leak(
         get_str(args, "query")
-            .ok_or_else(|| CtlError::new(ErrorKind::Usage, "缺少 query"))?
+            .ok_or_else(|| CtlError::usage("缺少 query"))?
             .into_boxed_str(),
     );
     let geo: Option<&'static Value> = get_str(args, "geo").map(|text| {
@@ -832,16 +812,13 @@ async fn dispatch(name: &str, args: &JsonObject) -> Result<Value, CtlError> {
         "xhs_im_chats" => dispatch_im_chats(args).await,
         "xhs_im_history" => dispatch_im_history(args).await,
         "xhs_publish_preview" => dispatch_publish_preview(args).await,
-        other => Err(CtlError::new(
-            ErrorKind::Usage,
-            format!("未知工具: {other}"),
-        )),
+        other => Err(CtlError::usage(format!("未知工具: {other}"))),
     }
 }
 
 async fn dispatch_get_me() -> Result<Value, CtlError> {
     let mut api = load_api()?;
-    let result = api.get_user_me().await.map_err(|err| api_err(&err))?;
+    let result = api.get_user_me().await.map_err(api_err)?;
     ensure_success(&result)?;
     Ok(result.data().clone())
 }
@@ -855,19 +832,16 @@ async fn dispatch_search_notes(args: &JsonObject) -> Result<Value, CtlError> {
         let collected = api
             .search_some_note(&params, limit)
             .await
-            .map_err(|err| api_err(&err))?;
+            .map_err(api_err)?;
         if !collected.success {
-            return Err(CtlError::new(ErrorKind::Failure, collected.msg));
+            return Err(CtlError::failure(collected.msg));
         }
         Ok(apply_controls(
             json!({"items": collected.items, "truncated": collected.truncated}),
             args,
         ))
     } else {
-        let result = api
-            .search_note(&params)
-            .await
-            .map_err(|err| api_err(&err))?;
+        let result = api.search_note(&params).await.map_err(api_err)?;
         ensure_success(&result)?;
         let items = result
             .data()
@@ -887,28 +861,21 @@ async fn dispatch_search_notes(args: &JsonObject) -> Result<Value, CtlError> {
 }
 
 async fn dispatch_search_users(args: &JsonObject) -> Result<Value, CtlError> {
-    let query =
-        get_str(args, "query").ok_or_else(|| CtlError::new(ErrorKind::Usage, "缺少 query"))?;
+    let query = get_str(args, "query").ok_or_else(|| CtlError::usage("缺少 query"))?;
     let page = get_i64(args, "page").unwrap_or(1);
     let mut api = load_api()?;
     if let Some(limit) = get_usize(args, "limit") {
         let limit = limit.clamp(1, 500);
-        let collected = api
-            .search_some_user(&query, limit)
-            .await
-            .map_err(|err| api_err(&err))?;
+        let collected = api.search_some_user(&query, limit).await.map_err(api_err)?;
         if !collected.success {
-            return Err(CtlError::new(ErrorKind::Failure, collected.msg));
+            return Err(CtlError::failure(collected.msg));
         }
         return Ok(apply_controls(
             json!({"items": collected.items, "truncated": collected.truncated}),
             args,
         ));
     }
-    let result = api
-        .search_user(&query, page)
-        .await
-        .map_err(|err| api_err(&err))?;
+    let result = api.search_user(&query, page).await.map_err(api_err)?;
     ensure_success(&result)?;
     let items = result
         .data()
@@ -928,13 +895,9 @@ async fn dispatch_search_users(args: &JsonObject) -> Result<Value, CtlError> {
 }
 
 async fn dispatch_search_suggest(args: &JsonObject) -> Result<Value, CtlError> {
-    let keyword =
-        get_str(args, "keyword").ok_or_else(|| CtlError::new(ErrorKind::Usage, "缺少 keyword"))?;
+    let keyword = get_str(args, "keyword").ok_or_else(|| CtlError::usage("缺少 keyword"))?;
     let mut api = load_api()?;
-    let result = api
-        .get_search_keyword(&keyword)
-        .await
-        .map_err(|err| api_err(&err))?;
+    let result = api.get_search_keyword(&keyword).await.map_err(api_err)?;
     ensure_success(&result)?;
     Ok(result.data().clone())
 }
@@ -946,13 +909,13 @@ async fn dispatch_get_note(args: &JsonObject) -> Result<Value, CtlError> {
         xsec_token = api
             .resolve_note_token_from_html(&note_id)
             .await
-            .map_err(|err| api_err(&err))?
+            .map_err(api_err)?
             .0;
     }
     let result = api
         .get_note_info(&note_id, &xsec_token, "pc_search")
         .await
-        .map_err(|err| api_err(&err))?;
+        .map_err(api_err)?;
     ensure_success(&result)?;
     Ok(result.data().clone())
 }
@@ -965,16 +928,16 @@ async fn dispatch_get_note_comments(args: &JsonObject) -> Result<Value, CtlError
         xsec_token = api
             .resolve_note_token_from_html(&note_id)
             .await
-            .map_err(|err| api_err(&err))?
+            .map_err(api_err)?
             .0;
     }
     api.aggregate_limits.max_items = limit;
     let collected = api
         .get_note_all_comment(&note_id, &xsec_token)
         .await
-        .map_err(|err| api_err(&err))?;
+        .map_err(api_err)?;
     if !collected.success {
-        return Err(CtlError::new(ErrorKind::Failure, collected.msg));
+        return Err(CtlError::failure(collected.msg));
     }
     Ok(apply_controls(
         json!({"items": collected.items, "truncated": collected.truncated}),
@@ -985,10 +948,7 @@ async fn dispatch_get_note_comments(args: &JsonObject) -> Result<Value, CtlError
 async fn dispatch_get_user(args: &JsonObject) -> Result<Value, CtlError> {
     let user_id = user_ref(args)?;
     let mut api = load_api()?;
-    let result = api
-        .get_user_info(&user_id)
-        .await
-        .map_err(|err| api_err(&err))?;
+    let result = api.get_user_info(&user_id).await.map_err(api_err)?;
     ensure_success(&result)?;
     Ok(result.data().clone())
 }
@@ -1002,7 +962,7 @@ fn user_url_arg(args: &JsonObject) -> Result<String, CtlError> {
             "https://www.xiaohongshu.com/user/profile/{user_id}"
         ));
     }
-    Err(CtlError::new(ErrorKind::Usage, "需要 url 或 user_id"))
+    Err(CtlError::usage("需要 url 或 user_id"))
 }
 
 async fn dispatch_get_user_notes(args: &JsonObject) -> Result<Value, CtlError> {
@@ -1010,12 +970,9 @@ async fn dispatch_get_user_notes(args: &JsonObject) -> Result<Value, CtlError> {
     let limit = get_usize(args, "limit").unwrap_or(50).clamp(1, 500);
     let mut api = load_api()?;
     api.aggregate_limits.max_items = limit;
-    let collected = api
-        .get_user_all_notes(&url)
-        .await
-        .map_err(|err| api_err(&err))?;
+    let collected = api.get_user_all_notes(&url).await.map_err(api_err)?;
     if !collected.success {
-        return Err(CtlError::new(ErrorKind::Failure, collected.msg));
+        return Err(CtlError::failure(collected.msg));
     }
     Ok(apply_controls(
         json!({"items": collected.items, "truncated": collected.truncated}),
@@ -1032,9 +989,9 @@ async fn dispatch_get_feed(args: &JsonObject) -> Result<Value, CtlError> {
     let collected = api
         .get_homefeed_recommend_by_num(&category, limit)
         .await
-        .map_err(|err| api_err(&err))?;
+        .map_err(api_err)?;
     if !collected.success {
-        return Err(CtlError::new(ErrorKind::Failure, collected.msg));
+        return Err(CtlError::failure(collected.msg));
     }
     Ok(apply_controls(
         json!({"items": collected.items, "truncated": collected.truncated}),
@@ -1044,10 +1001,7 @@ async fn dispatch_get_feed(args: &JsonObject) -> Result<Value, CtlError> {
 
 async fn dispatch_get_notifications() -> Result<Value, CtlError> {
     let mut api = load_api()?;
-    let result = api
-        .get_unread_message()
-        .await
-        .map_err(|err| api_err(&err))?;
+    let result = api.get_unread_message().await.map_err(api_err)?;
     ensure_success(&result)?;
     Ok(result.data().clone())
 }
@@ -1059,13 +1013,13 @@ async fn dispatch_download_note(args: &JsonObject) -> Result<Value, CtlError> {
         xsec_token = api
             .resolve_note_token_from_html(&note_id)
             .await
-            .map_err(|err| api_err(&err))?
+            .map_err(api_err)?
             .0;
     }
     let result = api
         .get_note_info(&note_id, &xsec_token, "pc_search")
         .await
-        .map_err(|err| api_err(&err))?;
+        .map_err(api_err)?;
     ensure_success(&result)?;
     let urls = xhsctl_core::model::extract_xhscdn_urls(result.data());
     let mut images: Vec<String> = Vec::new();
@@ -1086,8 +1040,7 @@ async fn dispatch_download_note(args: &JsonObject) -> Result<Value, CtlError> {
 }
 
 async fn dispatch_research(args: &JsonObject) -> Result<Value, CtlError> {
-    let keyword =
-        get_str(args, "keyword").ok_or_else(|| CtlError::new(ErrorKind::Usage, "缺少 keyword"))?;
+    let keyword = get_str(args, "keyword").ok_or_else(|| CtlError::usage("缺少 keyword"))?;
     let limit = get_usize(args, "limit").unwrap_or(20).clamp(1, 500);
     let params = SearchNoteParams {
         sort_type_choice: get_i64(args, "sort").unwrap_or(0).clamp(0, 4),
@@ -1099,9 +1052,9 @@ async fn dispatch_research(args: &JsonObject) -> Result<Value, CtlError> {
     let collected = api
         .search_some_note(&params, limit)
         .await
-        .map_err(|err| api_err(&err))?;
+        .map_err(api_err)?;
     if !collected.success {
-        return Err(CtlError::new(ErrorKind::Failure, collected.msg));
+        return Err(CtlError::failure(collected.msg));
     }
     let items = xhsctl_core::model::dedupe_note_items(&collected.items);
     let analysis = xhsctl_core::model::analyze_notes(&items);
@@ -1112,15 +1065,13 @@ async fn dispatch_research(args: &JsonObject) -> Result<Value, CtlError> {
 }
 
 async fn dispatch_search_filter(args: &JsonObject) -> Result<Value, CtlError> {
-    let keyword =
-        get_str(args, "keyword").ok_or_else(|| CtlError::new(ErrorKind::Usage, "缺少 keyword"))?;
-    let search_id = get_str(args, "search_id")
-        .ok_or_else(|| CtlError::new(ErrorKind::Usage, "缺少 search_id"))?;
+    let keyword = get_str(args, "keyword").ok_or_else(|| CtlError::usage("缺少 keyword"))?;
+    let search_id = get_str(args, "search_id").ok_or_else(|| CtlError::usage("缺少 search_id"))?;
     let mut api = load_api()?;
     let result = api
         .search_filter(&keyword, &search_id)
         .await
-        .map_err(|err| api_err(&err))?;
+        .map_err(api_err)?;
     ensure_success(&result)?;
     Ok(result.data().clone())
 }
@@ -1134,17 +1085,13 @@ async fn dispatch_get_trending(args: &JsonObject) -> Result<Value, CtlError> {
         ..TrendingQueriesParams::default()
     };
     let mut api = load_api()?;
-    let result = api
-        .get_trending_queries(&params)
-        .await
-        .map_err(|err| api_err(&err))?;
+    let result = api.get_trending_queries(&params).await.map_err(api_err)?;
     ensure_success(&result)?;
     Ok(result.data().clone())
 }
 
 async fn dispatch_search_onebox(args: &JsonObject) -> Result<Value, CtlError> {
-    let keyword =
-        get_str(args, "query").ok_or_else(|| CtlError::new(ErrorKind::Usage, "缺少 query"))?;
+    let keyword = get_str(args, "query").ok_or_else(|| CtlError::usage("缺少 query"))?;
     let biz_type = get_str(args, "biz_type").unwrap_or_else(|| "web_search_user".to_owned());
     let search_id = get_str(args, "search_id");
     let request_id = get_str(args, "request_id");
@@ -1157,31 +1104,27 @@ async fn dispatch_search_onebox(args: &JsonObject) -> Result<Value, CtlError> {
             request_id.as_deref(),
         )
         .await
-        .map_err(|err| api_err(&err))?;
+        .map_err(api_err)?;
     ensure_success(&result)?;
     Ok(result.data().clone())
 }
 
 async fn dispatch_get_feed_channels() -> Result<Value, CtlError> {
     let mut api = load_api()?;
-    let result = api
-        .get_homefeed_all_channel()
-        .await
-        .map_err(|err| api_err(&err))?;
+    let result = api.get_homefeed_all_channel().await.map_err(api_err)?;
     ensure_success(&result)?;
     Ok(result.data().clone())
 }
 
 async fn dispatch_get_user_board(args: &JsonObject) -> Result<Value, CtlError> {
-    let user_id =
-        get_str(args, "user_id").ok_or_else(|| CtlError::new(ErrorKind::Usage, "缺少 user_id"))?;
+    let user_id = get_str(args, "user_id").ok_or_else(|| CtlError::usage("缺少 user_id"))?;
     let num = get_i64(args, "num").unwrap_or(15).clamp(1, 100);
     let page = get_i64(args, "page").unwrap_or(1).max(1);
     let mut api = load_api()?;
     let result = api
         .get_user_board(&user_id, num, page)
         .await
-        .map_err(|err| api_err(&err))?;
+        .map_err(api_err)?;
     ensure_success(&result)?;
     Ok(result.data().clone())
 }
@@ -1196,9 +1139,9 @@ async fn dispatch_user_notes_list(args: &JsonObject, liked: bool) -> Result<Valu
     } else {
         api.get_user_all_collect_note_info(&url).await
     }
-    .map_err(|err| api_err(&err))?;
+    .map_err(api_err)?;
     if !collected.success {
-        return Err(CtlError::new(ErrorKind::Failure, collected.msg));
+        return Err(CtlError::failure(collected.msg));
     }
     Ok(apply_controls(
         json!({
@@ -1211,12 +1154,10 @@ async fn dispatch_user_notes_list(args: &JsonObject, liked: bool) -> Result<Valu
 }
 
 async fn dispatch_notifications_detail(args: &JsonObject) -> Result<Value, CtlError> {
-    let kind = get_str(args, "kind").ok_or_else(|| {
-        CtlError::new(ErrorKind::Usage, "缺少 kind（mentions|likes|connections）")
-    })?;
+    let kind = get_str(args, "kind")
+        .ok_or_else(|| CtlError::usage("缺少 kind（mentions|likes|connections）"))?;
     if !matches!(kind.as_str(), "mentions" | "likes" | "connections") {
-        return Err(CtlError::new(
-            ErrorKind::Usage,
+        return Err(CtlError::usage(
             "kind 只能是 mentions / likes / connections",
         ));
     }
@@ -1235,10 +1176,7 @@ async fn dispatch_creator_notes(args: &JsonObject) -> Result<Value, CtlError> {
     let tab = get_i64(args, "tab").unwrap_or(0);
     let limit = get_usize(args, "limit").unwrap_or(20).clamp(1, 500);
     let mut api = crate::load_creator_api()?;
-    let result = api
-        .get_all_posted_notes(tab)
-        .await
-        .map_err(|err| api_err(&err))?;
+    let result = api.get_all_posted_notes(tab).await.map_err(api_err)?;
     ensure_success(&result)?;
     let mut notes = result
         .data()
@@ -1257,7 +1195,7 @@ async fn dispatch_creator_notes(args: &JsonObject) -> Result<Value, CtlError> {
 
 async fn dispatch_creator_me() -> Result<Value, CtlError> {
     let mut api = crate::load_creator_api()?;
-    let result = api.get_user_info().await.map_err(|err| api_err(&err))?;
+    let result = api.get_user_info().await.map_err(api_err)?;
     ensure_success(&result)?;
     Ok(result.data().clone())
 }
@@ -1271,10 +1209,9 @@ async fn dispatch_comment_analysis(args: &JsonObject) -> Result<Value, CtlError>
 }
 
 async fn dispatch_creator_topics(args: &JsonObject) -> Result<Value, CtlError> {
-    let keyword =
-        get_str(args, "keyword").ok_or_else(|| CtlError::new(ErrorKind::Usage, "缺少 keyword"))?;
+    let keyword = get_str(args, "keyword").ok_or_else(|| CtlError::usage("缺少 keyword"))?;
     let mut api = crate::load_creator_api()?;
-    let result = api.get_topic(&keyword).await.map_err(|err| api_err(&err))?;
+    let result = api.get_topic(&keyword).await.map_err(api_err)?;
     ensure_success(&result)?;
     let items = result
         .data()
@@ -1343,7 +1280,7 @@ fn dispatch_list_publish_history(args: &JsonObject) -> Result<Value, CtlError> {
 async fn dispatch_analyze_user(args: &JsonObject) -> Result<Value, CtlError> {
     let user = get_str(args, "user_id")
         .or_else(|| get_str(args, "url"))
-        .ok_or_else(|| CtlError::new(ErrorKind::Usage, "需要 url 或 user_id"))?;
+        .ok_or_else(|| CtlError::usage("需要 url 或 user_id"))?;
     let (data, _) = crate::analyze_user_notes(&user, get_usize(args, "limit")).await?;
     Ok(apply_controls(data, args))
 }
@@ -1351,7 +1288,7 @@ async fn dispatch_analyze_user(args: &JsonObject) -> Result<Value, CtlError> {
 async fn dispatch_pgy_users(args: &JsonObject) -> Result<Value, CtlError> {
     let cookies = crate::load_session_cookies()?;
     let mut client = PgyClient::from_cookie_str(&cookies)
-        .map_err(|err| api_err(&err))?
+        .map_err(api_err)?
         .with_budget_store(xhsctl_core::store::BudgetStore::default_location());
     if let Some(endpoints) = crate::test_endpoints_override() {
         client = client.with_base_url(endpoints.pgy);
@@ -1361,12 +1298,10 @@ async fn dispatch_pgy_users(args: &JsonObject) -> Result<Value, CtlError> {
     }
     client.rate_limiter = crate::mcp_share_limiter(client.rate_limiter.clone());
     let content_tag = match get_str(args, "content_tag") {
-        Some(text) => Some(serde_json::from_str::<Value>(&text).map_err(|err| {
-            CtlError::new(
-                ErrorKind::Usage,
-                format!("content_tag 不是合法 JSON: {err}"),
-            )
-        })?),
+        Some(text) => Some(
+            serde_json::from_str::<Value>(&text)
+                .map_err(|err| CtlError::usage(format!("content_tag 不是合法 JSON: {err}")))?,
+        ),
         None => None,
     };
     if let Some(limit) = get_usize(args, "limit") {
@@ -1374,14 +1309,14 @@ async fn dispatch_pgy_users(args: &JsonObject) -> Result<Value, CtlError> {
         let items = client
             .get_some_user(limit, content_tag.as_ref())
             .await
-            .map_err(|err| api_err(&err))?;
+            .map_err(api_err)?;
         return Ok(apply_controls(json!({"items": items}), args));
     }
     let page = get_i64(args, "page").unwrap_or(1);
     let (items, total) = client
         .get_user_by_page(page, content_tag.as_ref())
         .await
-        .map_err(|err| api_err(&err))?;
+        .map_err(api_err)?;
     Ok(apply_controls(
         json!({"items": items, "total": total, "page": page}),
         args,
@@ -1389,12 +1324,11 @@ async fn dispatch_pgy_users(args: &JsonObject) -> Result<Value, CtlError> {
 }
 
 async fn dispatch_pgy_user_detail(args: &JsonObject) -> Result<Value, CtlError> {
-    let user_id =
-        get_str(args, "user_id").ok_or_else(|| CtlError::new(ErrorKind::Usage, "缺少 user_id"))?;
+    let user_id = get_str(args, "user_id").ok_or_else(|| CtlError::usage("缺少 user_id"))?;
     let section = get_str(args, "section").unwrap_or_else(|| "profile".to_owned());
     let cookies = crate::load_session_cookies()?;
     let mut client = PgyClient::from_cookie_str(&cookies)
-        .map_err(|err| api_err(&err))?
+        .map_err(api_err)?
         .with_budget_store(xhsctl_core::store::BudgetStore::default_location());
     if let Some(endpoints) = crate::test_endpoints_override() {
         client = client.with_base_url(endpoints.pgy);
@@ -1409,13 +1343,12 @@ async fn dispatch_pgy_user_detail(args: &JsonObject) -> Result<Value, CtlError> 
         "fans_history" => client.get_user_fans_history(&user_id).await,
         "notes" => client.get_user_notes_detail(&user_id).await,
         other => {
-            return Err(CtlError::new(
-                ErrorKind::Usage,
-                format!("未知 section: {other}（可用 profile / fans / fans_history / notes）"),
-            ));
+            return Err(CtlError::usage(format!(
+                "未知 section: {other}（可用 profile / fans / fans_history / notes）"
+            )));
         }
     }
-    .map_err(|err| api_err(&err))?;
+    .map_err(api_err)?;
     Ok(data)
 }
 
@@ -1423,7 +1356,7 @@ async fn dispatch_qf_users(args: &JsonObject) -> Result<Value, CtlError> {
     let choice = get_str(args, "choice").unwrap_or_else(|| "-1".to_owned());
     let cookies = crate::load_session_cookies()?;
     let mut client = QfClient::from_cookie_str(&cookies)
-        .map_err(|err| api_err(&err))?
+        .map_err(api_err)?
         .with_budget_store(xhsctl_core::store::BudgetStore::default_location());
     if let Some(endpoints) = crate::test_endpoints_override() {
         client = client.with_base_url(endpoints.pgy);
@@ -1432,23 +1365,20 @@ async fn dispatch_qf_users(args: &JsonObject) -> Result<Value, CtlError> {
         client.rate_limiter.halve();
     }
     client.rate_limiter = crate::mcp_share_limiter(client.rate_limiter.clone());
-    let categories = client
-        .get_all_categories()
-        .await
-        .map_err(|err| api_err(&err))?;
+    let categories = client.get_all_categories().await.map_err(api_err)?;
     if let Some(limit) = get_usize(args, "limit") {
         let limit = limit.clamp(1, 500);
         let items = client
             .get_some_user(&choice, &categories, limit)
             .await
-            .map_err(|err| api_err(&err))?;
+            .map_err(api_err)?;
         return Ok(apply_controls(json!({"items": items}), args));
     }
     let page = get_i64(args, "page").unwrap_or(1);
     let (items, total) = client
         .get_user_by_page(&choice, &categories, page)
         .await
-        .map_err(|err| api_err(&err))?;
+        .map_err(api_err)?;
     Ok(apply_controls(
         json!({"items": items, "total": total, "page": page}),
         args,
@@ -1457,16 +1387,15 @@ async fn dispatch_qf_users(args: &JsonObject) -> Result<Value, CtlError> {
 
 async fn dispatch_live_categories() -> Result<Value, CtlError> {
     let mut live = LiveApi { pc: load_api()? };
-    live.list_categories().await.map_err(|err| api_err(&err))
+    live.list_categories().await.map_err(api_err)
 }
 
 async fn dispatch_live_room(args: &JsonObject) -> Result<Value, CtlError> {
-    let room_id =
-        get_str(args, "room_id").ok_or_else(|| CtlError::new(ErrorKind::Usage, "缺少 room_id"))?;
+    let room_id = get_str(args, "room_id").ok_or_else(|| CtlError::usage("缺少 room_id"))?;
     let mut live = LiveApi { pc: load_api()? };
     live.current_room_info(&room_id, None, "web_live", 1)
         .await
-        .map_err(|err| api_err(&err))
+        .map_err(api_err)
 }
 
 async fn dispatch_im_chats(args: &JsonObject) -> Result<Value, CtlError> {
@@ -1476,27 +1405,25 @@ async fn dispatch_im_chats(args: &JsonObject) -> Result<Value, CtlError> {
     let data = live
         .get_chats(limit, true, page, "pc")
         .await
-        .map_err(|err| api_err(&err))?;
+        .map_err(api_err)?;
     let data = crate::normalize_im_items(data, &["chats", "items"]);
     Ok(apply_controls(data, args))
 }
 
 async fn dispatch_im_history(args: &JsonObject) -> Result<Value, CtlError> {
-    let user_id =
-        get_str(args, "user_id").ok_or_else(|| CtlError::new(ErrorKind::Usage, "缺少 user_id"))?;
+    let user_id = get_str(args, "user_id").ok_or_else(|| CtlError::usage("缺少 user_id"))?;
     let limit = get_i64(args, "limit").unwrap_or(30);
     let mut live = LiveApi { pc: load_api()? };
     let data = live
         .get_message_history(&user_id, 0, 0, limit)
         .await
-        .map_err(|err| api_err(&err))?;
+        .map_err(api_err)?;
     let data = crate::normalize_im_items(data, &["messages", "items"]);
     Ok(apply_controls(data, args))
 }
 
 async fn dispatch_publish_preview(args: &JsonObject) -> Result<Value, CtlError> {
-    let title =
-        get_str(args, "title").ok_or_else(|| CtlError::new(ErrorKind::Usage, "缺少 title"))?;
+    let title = get_str(args, "title").ok_or_else(|| CtlError::usage("缺少 title"))?;
     let desc = get_str(args, "desc").unwrap_or_default();
     let topics = args.get("topics").and_then(Value::as_array).map(|list| {
         list.iter()
@@ -1546,11 +1473,11 @@ pub async fn serve_stdio() -> Result<(), CtlError> {
     let running = server
         .serve(rmcp::transport::stdio())
         .await
-        .map_err(|err| CtlError::new(ErrorKind::Failure, format!("MCP 初始化失败: {err}")))?;
+        .map_err(|err| CtlError::failure(format!("MCP 初始化失败: {err}")))?;
     running
         .waiting()
         .await
-        .map_err(|err| CtlError::new(ErrorKind::Failure, format!("MCP 服务异常结束: {err}")))?;
+        .map_err(|err| CtlError::failure(format!("MCP 服务异常结束: {err}")))?;
     Ok(())
 }
 
@@ -1599,20 +1526,17 @@ pub async fn serve_http(addr: &str, token: Option<&str>) -> Result<(), CtlError>
     let token = token.map(str::trim).filter(|value| !value.is_empty());
     if !is_loopback_host(addr) {
         if token.is_none() {
-            return Err(CtlError::new(
-                ErrorKind::Usage,
-                format!("HTTP MCP 监听非回环地址 {addr} 时必须提供 --token"),
+            return Err(CtlError::usage(format!("HTTP MCP 监听非回环地址 {addr} 时必须提供 --token"),
             )
             .with_hint(
                 "加 --token <随机长串>，客户端用 Authorization: Bearer <token> 访问；或改绑 127.0.0.1:8765",
             ));
         }
         if token.is_some_and(|value| value.len() < 16) {
-            return Err(CtlError::new(
-                ErrorKind::Usage,
-                "HTTP MCP 监听非回环地址时 --token 至少 16 个字符",
-            )
-            .with_hint("用 openssl rand -hex 24 生成随机 token"));
+            return Err(
+                CtlError::usage("HTTP MCP 监听非回环地址时 --token 至少 16 个字符")
+                    .with_hint("用 openssl rand -hex 24 生成随机 token"),
+            );
         }
     }
     let service = StreamableHttpService::new(
@@ -1659,10 +1583,10 @@ pub async fn serve_http(addr: &str, token: Option<&str>) -> Result<(), CtlError>
     }
     let listener = tokio::net::TcpListener::bind(addr)
         .await
-        .map_err(|err| CtlError::new(ErrorKind::Failure, format!("绑定 {addr} 失败: {err}")))?;
+        .map_err(|err| CtlError::failure(format!("绑定 {addr} 失败: {err}")))?;
     let local = listener
         .local_addr()
-        .map_err(|err| CtlError::new(ErrorKind::Failure, err.to_string()))?;
+        .map_err(|err| CtlError::failure(err.to_string()))?;
     let auth_note = if token.is_some() {
         "（已启用 Bearer token 校验）"
     } else {
@@ -1673,7 +1597,7 @@ pub async fn serve_http(addr: &str, token: Option<&str>) -> Result<(), CtlError>
     ));
     axum::serve(listener, app)
         .await
-        .map_err(|err| CtlError::new(ErrorKind::Failure, format!("MCP HTTP 服务异常: {err}")))?;
+        .map_err(|err| CtlError::failure(format!("MCP HTTP 服务异常: {err}")))?;
     Ok(())
 }
 

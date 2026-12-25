@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use xhsctl_core::analytics::{assign_ranks, note_report, previous_comparison, render_report_html};
 use xhsctl_core::api::{
-    ApiError, ApiResult, AuthError, CreatorApi, CreatorLoginClient, CreatorLoginError,
+    ApiError, ApiResult, AuthError, Collected, CreatorApi, CreatorLoginClient, CreatorLoginError,
     CreatorProfile, CreatorUserInfo, LiveApi, MAX_ITEMS_LIMIT, PcApi, PcAuth, PcAuthInput,
     PcLoginClient, PgyClient, PostNoteInput, PushClient, QfClient, SearchNoteParams, SignFormat,
     TrendingQueriesParams, UploadMediaResult, extract_first_url, is_short_link, no_water_img_url,
@@ -1094,16 +1094,14 @@ enum Command {
 
 fn generate_completions(shell_name: &str) -> Result<String, CtlError> {
     let shell = shell_name.parse::<clap_complete::Shell>().map_err(|_| {
-        CtlError::new(
-            ErrorKind::Usage,
-            format!("不支持的 shell: {shell_name}（可用 bash / zsh / fish / powershell / elvish）"),
-        )
+        CtlError::usage(format!(
+            "不支持的 shell: {shell_name}（可用 bash / zsh / fish / powershell / elvish）"
+        ))
     })?;
     let mut command = Cli::command();
     let mut buffer = Vec::new();
     clap_complete::generate(shell, &mut command, "xhsctl", &mut buffer);
-    String::from_utf8(buffer)
-        .map_err(|err| CtlError::new(ErrorKind::Failure, format!("生成补全脚本失败: {err}")))
+    String::from_utf8(buffer).map_err(|err| CtlError::failure(format!("生成补全脚本失败: {err}")))
 }
 
 fn main() {
@@ -1588,9 +1586,7 @@ async fn run(cli: Cli) -> Result<(Value, Value), CtlError> {
         Command::Status => cmd_status(),
         Command::Me => {
             let mut api = load_api()?;
-            let result = api.get_user_me().await.map_err(|err| api_err(&err))?;
-            ensure_success(&result)?;
-            Ok((result.data().clone(), json!({})))
+            Ok((ensure_data(api.get_user_me().await)?, json!({})))
         }
         Command::Search {
             query,
@@ -1762,7 +1758,7 @@ async fn run(cli: Cli) -> Result<(Value, Value), CtlError> {
 }
 
 fn store_err(message: String) -> CtlError {
-    CtlError::new(ErrorKind::Failure, message)
+    CtlError::failure(message)
 }
 
 /// 写一条审计记录；失败时打印警告并返回错误（写操作会因此以非零退出）。
@@ -1776,12 +1772,12 @@ fn write_audit(
     let db = Db::open_default().map_err(|err| {
         let message = format!("写入审计失败（{action}/{state}）: {err}");
         eprintln!("警告: {message}");
-        CtlError::new(ErrorKind::Failure, message)
+        CtlError::failure(message)
     })?;
     db.log_audit_state(now_ms(), action, target, args, state, detail)
         .map_err(|err| {
             eprintln!("警告: {err}");
-            CtlError::new(ErrorKind::Failure, err)
+            CtlError::failure(err)
         })
 }
 
@@ -1801,7 +1797,7 @@ pub(crate) fn audit_list_data(
     action: Option<&str>,
     days: i64,
 ) -> Result<Value, CtlError> {
-    let db = Db::open_default().map_err(db_err)?;
+    let db = open_db()?;
     let limit = limit.unwrap_or(50).clamp(1, MAX_ITEMS_LIMIT);
     let since = if days > 0 {
         Some(now_ms() - days * 86_400_000)
@@ -1829,7 +1825,7 @@ pub(crate) fn audit_list_data(
 }
 
 pub(crate) fn tracked_list_data(limit: Option<usize>) -> Result<Value, CtlError> {
-    let db = Db::open_default().map_err(db_err)?;
+    let db = open_db()?;
     let notes = db.tracked_notes().map_err(db_err)?;
     let limit = limit.unwrap_or(100).clamp(1, MAX_ITEMS_LIMIT);
     let mut items = Vec::new();
@@ -1880,22 +1876,25 @@ pub(crate) fn auth_err(err: &AuthError) -> CtlError {
     CtlError::new(auth_kind(err), err.to_string())
 }
 
-pub(crate) fn api_err(err: &ApiError) -> CtlError {
+pub(crate) fn api_err(err: ApiError) -> CtlError {
     match err {
-        ApiError::Auth(auth) => CtlError::new(auth_kind(auth), auth.to_string()),
-        ApiError::RateLimited(_) => CtlError::new(ErrorKind::RateLimited, err.to_string()),
+        ApiError::Auth(auth) => CtlError::new(auth_kind(&auth), auth.to_string()),
+        ApiError::RateLimited(message) => CtlError::rate_limited(format!("限流: {message}")),
         ApiError::RiskVerify {
             status,
             verify_uuid,
             verify_type,
-            ..
+            body,
         } => {
-            record_risk_event(*status, verify_uuid.clone(), verify_type.clone());
-            CtlError::new(ErrorKind::RiskVerify, err.to_string())
+            let message = format!(
+                "触发风控验证（HTTP {status}）：verifyuuid={verify_uuid:?}，verifytype={verify_type:?}，响应={body}"
+            );
+            record_risk_event(status, verify_uuid, verify_type);
+            CtlError::risk_verify(message)
         }
-        ApiError::WireHeader(_) => CtlError::new(ErrorKind::ProtocolDrift, err.to_string()),
-        ApiError::MissingUserId => CtlError::new(ErrorKind::NotLoggedIn, err.to_string()),
-        _ => CtlError::new(ErrorKind::Failure, err.to_string()),
+        ApiError::WireHeader(error) => CtlError::protocol_drift(error.to_string()),
+        ApiError::MissingUserId => CtlError::not_logged_in("bootstrap: user/me 未返回 user_id"),
+        other => CtlError::failure(other.to_string()),
     }
 }
 
@@ -1915,10 +1914,10 @@ pub(crate) fn ensure_success(result: &ApiResult) -> Result<(), CtlError> {
             .iter()
             .any(|needle| message.contains(needle));
     if login_expired {
-        return Err(CtlError::new(ErrorKind::NotLoggedIn, message)
+        return Err(CtlError::not_logged_in(message)
             .with_hint("会话可能已过期：运行 xhsctl login 重新扫码登录"));
     }
-    Err(CtlError::new(ErrorKind::Failure, message))
+    Err(CtlError::failure(message))
 }
 
 /// 测试 / 自托管代理用端点覆盖：`XHSCTL_TEST_ENDPOINTS` 为 JSON 对象（字段同 `Endpoints`）。
@@ -1957,10 +1956,8 @@ pub(crate) fn test_endpoints_override() -> Option<xhsctl_core::profile::Endpoint
 pub(crate) fn load_api() -> Result<PcApi, CtlError> {
     let store = SessionStore::default_location();
     let Some(saved) = store.load().map_err(store_err)? else {
-        return Err(
-            CtlError::new(ErrorKind::NotLoggedIn, "尚未登录：本地没有会话")
-                .with_hint("运行 xhsctl login 扫码登录"),
-        );
+        return Err(CtlError::not_logged_in("尚未登录：本地没有会话")
+            .with_hint("运行 xhsctl login 扫码登录"));
     };
     let risk = check_risk_guard()?;
     let mut auth = PcAuth::new(&saved.to_input()).map_err(|err| auth_err(&err))?;
@@ -1969,7 +1966,7 @@ pub(crate) fn load_api() -> Result<PcApi, CtlError> {
     }
     let session_path = SessionStore::default_location().path().to_path_buf();
     let mut api = PcApi::new(auth)
-        .map_err(|err| api_err(&err))?
+        .map_err(api_err)?
         .with_budget_store(BudgetStore::default_location())
         .with_search_session_store(SearchSessionStore::default_location())
         .with_sign_format(selected_sign_format())
@@ -2003,9 +2000,7 @@ fn check_risk_guard() -> Result<RiskState, CtlError> {
         let status = state
             .status
             .map_or_else(|| "风控验证".to_owned(), |code| format!("HTTP {code}"));
-        return Err(CtlError::new(
-            ErrorKind::RiskVerify,
-            format!("账户处于风控暂停状态（{status}）"),
+        return Err(CtlError::risk_verify(format!("账户处于风控暂停状态（{status}）"),
         )
         .with_hint(
             "先在官方 App 人工完成安全验证；运行 xhsctl risk verify 查看步骤，完成后运行 xhsctl risk clear 恢复（限流减半）",
@@ -2043,11 +2038,8 @@ async fn cmd_risk_verify_qr() -> Result<(Value, Value), CtlError> {
     let store = RiskStore::default_location();
     let mut state = store.load().map_err(store_err)?.unwrap_or_default();
     let Some(verify_uuid) = state.verify_uuid.clone().filter(|value| !value.is_empty()) else {
-        return Err(
-            CtlError::new(ErrorKind::Usage, "当前没有待验证的 461/471 记录").with_hint(
-                "先运行 xhsctl risk status 查看状态；触发风控请求后会自动记录 verifyuuid",
-            ),
-        );
+        return Err(CtlError::usage("当前没有待验证的 461/471 记录")
+            .with_hint("先运行 xhsctl risk status 查看状态；触发风控请求后会自动记录 verifyuuid"));
     };
     let verify_type = state
         .verify_type
@@ -2058,10 +2050,8 @@ async fn cmd_risk_verify_qr() -> Result<(Value, Value), CtlError> {
         .status
         .map_or_else(|| "461".to_owned(), |status| status.to_string());
     let Some(session) = SessionStore::default_location().load().map_err(store_err)? else {
-        return Err(
-            CtlError::new(ErrorKind::NotLoggedIn, "尚未登录：本地没有会话")
-                .with_hint("运行 xhsctl login 扫码登录后再验证"),
-        );
+        return Err(CtlError::not_logged_in("尚未登录：本地没有会话")
+            .with_hint("运行 xhsctl login 扫码登录后再验证"));
     };
     let vm = WebsectigaVm::new();
     let mut client = PcLoginClient::new().map_err(|err| login_err(&err))?;
@@ -2076,8 +2066,7 @@ async fn cmd_risk_verify_qr() -> Result<(Value, Value), CtlError> {
     let deadline = Instant::now() + Duration::from_secs(180);
     loop {
         if Instant::now() >= deadline {
-            return Err(CtlError::new(
-                ErrorKind::Failure,
+            return Err(CtlError::failure(
                 "风控二维码验证超时（180 秒），请重新运行 xhsctl risk verify --qr",
             ));
         }
@@ -2091,8 +2080,7 @@ async fn cmd_risk_verify_qr() -> Result<(Value, Value), CtlError> {
         log_qr(&qr_url);
         loop {
             if Instant::now() >= deadline {
-                return Err(CtlError::new(
-                    ErrorKind::Failure,
+                return Err(CtlError::failure(
                     "风控二维码验证超时（180 秒），请重新运行 xhsctl risk verify --qr",
                 ));
             }
@@ -2246,10 +2234,10 @@ fn read_code_from_stdin() -> Result<String, CtlError> {
     let mut line = String::new();
     std::io::stdin()
         .read_line(&mut line)
-        .map_err(|err| CtlError::new(ErrorKind::Failure, format!("读取验证码失败: {err}")))?;
+        .map_err(|err| CtlError::failure(format!("读取验证码失败: {err}")))?;
     let code = line.trim().to_owned();
     if code.is_empty() {
-        return Err(CtlError::new(ErrorKind::Usage, "验证码为空"));
+        return Err(CtlError::usage("验证码为空"));
     }
     Ok(code)
 }
@@ -2271,17 +2259,15 @@ async fn cmd_login(
 
 async fn cmd_login_cookie(cookie_arg: &str) -> Result<(Value, Value), CtlError> {
     let raw = if Path::new(cookie_arg).is_file() {
-        std::fs::read_to_string(cookie_arg).map_err(|err| {
-            CtlError::new(ErrorKind::Failure, format!("读取 Cookie 文件失败: {err}"))
-        })?
+        std::fs::read_to_string(cookie_arg)
+            .map_err(|err| CtlError::failure(format!("读取 Cookie 文件失败: {err}")))?
     } else {
         cookie_arg.to_owned()
     };
     let cookie_text = normalize_cookie_input(&raw).map_err(|message| {
-        CtlError::new(
-            ErrorKind::Usage,
-            format!("{message}（传文件路径、Cookie 头字符串、JSON 导出或 Netscape cookies.txt）"),
-        )
+        CtlError::usage(format!(
+            "{message}（传文件路径、Cookie 头字符串、JSON 导出或 Netscape cookies.txt）"
+        ))
     })?;
     let input = PcAuthInput {
         cookies: cookie_text,
@@ -2289,8 +2275,8 @@ async fn cmd_login_cookie(cookie_arg: &str) -> Result<(Value, Value), CtlError> 
         ..PcAuthInput::default()
     };
     let auth = PcAuth::new(&input).map_err(|err| auth_err(&err))?;
-    let mut api = PcApi::new(auth).map_err(|err| api_err(&err))?;
-    api.bootstrap().await.map_err(|err| api_err(&err))?;
+    let mut api = PcApi::new(auth).map_err(api_err)?;
+    api.bootstrap().await.map_err(api_err)?;
     let saved = SavedSession::from_auth(&api.auth);
     let user_id = saved.user_id.clone();
     SessionStore::default_location()
@@ -2333,10 +2319,7 @@ async fn cmd_login_phone(
                 .get("msg")
                 .and_then(Value::as_str)
                 .unwrap_or("未知错误");
-            return Err(CtlError::new(
-                ErrorKind::Failure,
-                format!("发送验证码失败: {msg}"),
-            ));
+            return Err(CtlError::failure(format!("发送验证码失败: {msg}")));
         }
         read_code_from_stdin()?
     };
@@ -2350,10 +2333,7 @@ async fn cmd_login_phone(
         .await
         .map_err(|err| login_err(&err))?;
     if !info.verified() {
-        return Err(CtlError::new(
-            ErrorKind::Failure,
-            "正式会话验证失败，拒绝返回访客 Cookie",
-        ));
+        return Err(CtlError::failure("正式会话验证失败，拒绝返回访客 Cookie"));
     }
     let user_id = save_pc_session(&client, "phone").await?;
     Ok((
@@ -2383,8 +2363,8 @@ async fn save_pc_session(client: &PcLoginClient, login_source: &str) -> Result<S
         web_build: profile.web_build.to_string(),
     };
     let auth = PcAuth::new(&input).map_err(|err| auth_err(&err))?;
-    let mut api = PcApi::new(auth).map_err(|err| api_err(&err))?;
-    api.bootstrap().await.map_err(|err| api_err(&err))?;
+    let mut api = PcApi::new(auth).map_err(api_err)?;
+    api.bootstrap().await.map_err(api_err)?;
     let saved = SavedSession::from_auth(&api.auth);
     let user_id = saved.user_id.clone();
     SessionStore::default_location()
@@ -2412,16 +2392,15 @@ async fn cmd_login_qrcode() -> Result<(Value, Value), CtlError> {
         .await
         .map_err(|err| login_err(&err))?;
     if pre.done {
-        return Err(CtlError::new(
-            ErrorKind::Failure,
+        return Err(CtlError::failure(
             "二维码在展示前已被确认，拒绝复用异常登录状态",
         ));
     }
     if pre.msg != "请扫描二维码" {
-        return Err(CtlError::new(
-            ErrorKind::Failure,
-            format!("二维码预检查状态异常: {}", pre.msg),
-        ));
+        return Err(CtlError::failure(format!(
+            "二维码预检查状态异常: {}",
+            pre.msg
+        )));
     }
     log("[3/5] 正在验证本地指纹环境...");
     client
@@ -2433,10 +2412,7 @@ async fn cmd_login_qrcode() -> Result<(Value, Value), CtlError> {
     let deadline = Instant::now() + Duration::from_secs(180);
     loop {
         if Instant::now() >= deadline {
-            return Err(CtlError::new(
-                ErrorKind::Failure,
-                "等待扫码超时，请重新生成二维码",
-            ));
+            return Err(CtlError::failure("等待扫码超时，请重新生成二维码"));
         }
         let check = client
             .check_qrcode_status(&qr.qr_id, &qr.code)
@@ -2446,7 +2422,7 @@ async fn cmd_login_qrcode() -> Result<(Value, Value), CtlError> {
             break;
         }
         if check.msg == "二维码已过期" {
-            return Err(CtlError::new(ErrorKind::Failure, "二维码已过期"));
+            return Err(CtlError::failure("二维码已过期"));
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
@@ -2460,10 +2436,7 @@ async fn cmd_login_qrcode() -> Result<(Value, Value), CtlError> {
         .await
         .map_err(|err| login_err(&err))?;
     if !info.verified() {
-        return Err(CtlError::new(
-            ErrorKind::Failure,
-            "正式会话验证失败，拒绝返回访客 Cookie",
-        ));
+        return Err(CtlError::failure("正式会话验证失败，拒绝返回访客 Cookie"));
     }
     let user_id = save_pc_session(&client, "qrcode").await?;
     Ok((
@@ -2478,7 +2451,7 @@ async fn cmd_login_qrcode() -> Result<(Value, Value), CtlError> {
 }
 
 fn login_err(err: &xhsctl_core::api::PcLoginError) -> CtlError {
-    CtlError::new(ErrorKind::Failure, err.to_string())
+    CtlError::failure(err.to_string())
 }
 
 pub(crate) fn cmd_status() -> Result<(Value, Value), CtlError> {
@@ -2616,7 +2589,6 @@ struct SearchRequest {
     users: bool,
 }
 
-#[expect(clippy::too_many_lines, reason = "搜索命令含用户/笔记分支与索引保存")]
 async fn cmd_search(req: SearchRequest) -> Result<(Value, Value), CtlError> {
     let SearchRequest {
         query,
@@ -2634,23 +2606,15 @@ async fn cmd_search(req: SearchRequest) -> Result<(Value, Value), CtlError> {
     if users {
         if let Some(limit) = limit {
             let limit = limit.clamp(1, MAX_ITEMS_LIMIT);
-            let collected = api
-                .search_some_user(&query, limit)
-                .await
-                .map_err(|err| api_err(&err))?;
-            if !collected.success {
-                return Err(CtlError::new(ErrorKind::Failure, collected.msg));
-            }
+            let collected = api.search_some_user(&query, limit).await.map_err(api_err)?;
+            ensure_collected(&collected)?;
             let count = collected.items.len();
             return Ok((
                 json!({"items": collected.items}),
                 json!({"count": count, "limit": limit, "truncated": collected.truncated}),
             ));
         }
-        let result = api
-            .search_user(&query, page)
-            .await
-            .map_err(|err| api_err(&err))?;
+        let result = api.search_user(&query, page).await.map_err(api_err)?;
         ensure_success(&result)?;
         let items = result
             .data()
@@ -2685,10 +2649,8 @@ async fn cmd_search(req: SearchRequest) -> Result<(Value, Value), CtlError> {
         let collected = api
             .search_some_note(&params, limit)
             .await
-            .map_err(|err| api_err(&err))?;
-        if !collected.success {
-            return Err(CtlError::new(ErrorKind::Failure, collected.msg));
-        }
+            .map_err(api_err)?;
+        ensure_collected(&collected)?;
         let items = collected.items;
         save_recent_index(&items, "pc_search");
         let count = items.len();
@@ -2697,10 +2659,7 @@ async fn cmd_search(req: SearchRequest) -> Result<(Value, Value), CtlError> {
             json!({"count": count, "limit": limit, "truncated": collected.truncated}),
         ));
     }
-    let result = api
-        .search_note(&params)
-        .await
-        .map_err(|err| api_err(&err))?;
+    let result = api.search_note(&params).await.map_err(api_err)?;
     ensure_success(&result)?;
     let items = result
         .data()
@@ -2734,7 +2693,7 @@ async fn ensure_note_token(
     }
     api.resolve_note_token_from_html(note_id)
         .await
-        .map_err(|err| api_err(&err))
+        .map_err(api_err)
 }
 
 async fn cmd_note(
@@ -2753,22 +2712,18 @@ async fn cmd_note(
         let collected = api
             .get_note_all_comment(&note_id, &xsec_token)
             .await
-            .map_err(|err| api_err(&err))?;
-        if !collected.success {
-            return Err(CtlError::new(ErrorKind::Failure, collected.msg));
-        }
+            .map_err(api_err)?;
+        ensure_collected(&collected)?;
         let count = collected.items.len();
         return Ok((
             json!({"items": collected.items}),
             json!({"count": count, "limit": max_items, "truncated": collected.truncated}),
         ));
     }
-    let result = api
-        .get_note_info(&note_id, &xsec_token, &xsec_source)
-        .await
-        .map_err(|err| api_err(&err))?;
-    ensure_success(&result)?;
-    Ok((result.data().clone(), json!({})))
+    Ok((
+        ensure_data(api.get_note_info(&note_id, &xsec_token, &xsec_source).await)?,
+        json!({}),
+    ))
 }
 
 async fn cmd_user(
@@ -2786,23 +2741,15 @@ async fn cmd_user(
     };
     let modes = usize::from(notes) + usize::from(likes) + usize::from(collects);
     if modes > 1 {
-        return Err(CtlError::new(
-            ErrorKind::Usage,
-            "--notes / --likes / --collects 只能选一个",
-        ));
+        return Err(CtlError::usage("--notes / --likes / --collects 只能选一个"));
     }
     let profile_url = if url == "me" || url == "@me" {
         let Some(saved) = SessionStore::default_location().load().map_err(store_err)? else {
-            return Err(
-                CtlError::new(ErrorKind::NotLoggedIn, "尚未登录：本地没有会话")
-                    .with_hint("运行 xhsctl login 扫码登录"),
-            );
+            return Err(CtlError::not_logged_in("尚未登录：本地没有会话")
+                .with_hint("运行 xhsctl login 扫码登录"));
         };
         if saved.user_id.is_empty() {
-            return Err(CtlError::new(
-                ErrorKind::Failure,
-                "会话缺少 user_id，请重新登录",
-            ));
+            return Err(CtlError::failure("会话缺少 user_id，请重新登录"));
         }
         format!("https://www.xiaohongshu.com/user/profile/{}", saved.user_id)
     } else {
@@ -2812,21 +2759,17 @@ async fn cmd_user(
         } else if !url.contains('/') && !url.contains('?') && !url.contains(':') {
             format!("https://www.xiaohongshu.com/user/profile/{}", url.trim())
         } else {
-            return Err(CtlError::new(
-                ErrorKind::Usage,
+            return Err(CtlError::usage(
                 "无法从链接解析 user_id（可传主页链接、user_id 或 me）",
             ));
         }
     };
     let (user_id, _xsec_token) = parse_note_url(&profile_url);
     if user_id.is_empty() {
-        return Err(CtlError::new(ErrorKind::Usage, "无法从链接解析 user_id"));
+        return Err(CtlError::usage("无法从链接解析 user_id"));
     }
     let mut api = load_api()?;
-    let info = api
-        .get_user_info(&user_id)
-        .await
-        .map_err(|err| api_err(&err))?;
+    let info = api.get_user_info(&user_id).await.map_err(api_err)?;
     ensure_success(&info)?;
     let max_items = limit.unwrap_or(100).clamp(1, MAX_ITEMS_LIMIT);
     api.aggregate_limits.max_items = max_items;
@@ -2835,7 +2778,7 @@ async fn cmd_user(
             "notes",
             api.get_user_all_notes(&profile_url)
                 .await
-                .map_err(|err| api_err(&err))?,
+                .map_err(api_err)?,
             "pc_search",
         )
     } else if likes {
@@ -2843,7 +2786,7 @@ async fn cmd_user(
             "likes",
             api.get_user_all_like_note_info(&profile_url)
                 .await
-                .map_err(|err| api_err(&err))?,
+                .map_err(api_err)?,
             "pc_user",
         )
     } else if collects {
@@ -2851,15 +2794,13 @@ async fn cmd_user(
             "collects",
             api.get_user_all_collect_note_info(&profile_url)
                 .await
-                .map_err(|err| api_err(&err))?,
+                .map_err(api_err)?,
             "pc_search",
         )
     } else {
         return Ok((info.data().clone(), json!({})));
     };
-    if !collected.success {
-        return Err(CtlError::new(ErrorKind::Failure, collected.msg));
-    }
+    ensure_collected(&collected)?;
     save_recent_index(&collected.items, index_source);
     let count = collected.items.len();
     Ok((
@@ -2893,10 +2834,8 @@ async fn cmd_feed(category: &str, limit: usize) -> Result<(Value, Value), CtlErr
     let collected = api
         .get_homefeed_recommend_by_num(&category, limit)
         .await
-        .map_err(|err| api_err(&err))?;
-    if !collected.success {
-        return Err(CtlError::new(ErrorKind::Failure, collected.msg));
-    }
+        .map_err(api_err)?;
+    ensure_collected(&collected)?;
     save_recent_index(&collected.items, "pc_feed");
     let count = collected.items.len();
     Ok((
@@ -2906,7 +2845,36 @@ async fn cmd_feed(category: &str, limit: usize) -> Result<(Value, Value), CtlErr
 }
 
 fn db_err(message: String) -> CtlError {
-    CtlError::new(ErrorKind::Failure, message)
+    CtlError::failure(message)
+}
+
+fn open_db() -> Result<Db, CtlError> {
+    Db::open_default().map_err(db_err)
+}
+
+/// 循环聚合失败时转成通用错误（与逐处手写 `if !success` 完全一致）。
+fn ensure_collected(collected: &Collected) -> Result<(), CtlError> {
+    if collected.success {
+        Ok(())
+    } else {
+        Err(CtlError::failure(collected.msg.clone()))
+    }
+}
+
+/// 单次接口调用：错误映射 → `success` 校验 → 取 `data`。
+fn ensure_data(result: Result<ApiResult, ApiError>) -> Result<Value, CtlError> {
+    let result = result.map_err(api_err)?;
+    ensure_success(&result)?;
+    Ok(result.data().clone())
+}
+
+/// 写文本/二进制文件并把 IO 错误统一成 `{prefix}失败: {err}`（如 prefix = `"写导出文件"`）。
+fn write_text_file(
+    path: impl AsRef<Path>,
+    content: impl AsRef<[u8]>,
+    prefix: &str,
+) -> Result<(), CtlError> {
+    std::fs::write(path, content).map_err(|err| CtlError::failure(format!("{prefix}失败: {err}")))
 }
 
 /// `xsec_token` 失效时给用户的重新登记提示。
@@ -3054,15 +3022,13 @@ async fn resolve_short_link_ref(url: &str) -> Result<String, CtlError> {
     let budget = BudgetStore::default_location();
     budget.restore_into(&mut limiter);
     if let Err(err) = limiter.acquire().await {
-        return Err(CtlError::new(ErrorKind::RateLimited, err.to_string()));
+        return Err(CtlError::rate_limited(err.to_string()));
     }
     budget.persist(&limiter);
-    let location = resolve_short_link(&target)
-        .await
-        .map_err(|err| api_err(&err))?;
+    let location = resolve_short_link(&target).await.map_err(api_err)?;
     let location = extract_first_url(&location);
     if location.is_empty() {
-        return Err(CtlError::new(ErrorKind::Failure, "短链跳转地址无法解析"));
+        return Err(CtlError::failure("短链跳转地址无法解析"));
     }
     Ok(location)
 }
@@ -3095,7 +3061,7 @@ pub(crate) async fn resolve_note_ref(
 ) -> Result<(String, String, String), CtlError> {
     let input = input.trim();
     if input.is_empty() {
-        return Err(CtlError::new(ErrorKind::Usage, "笔记引用不能为空"));
+        return Err(CtlError::usage("笔记引用不能为空"));
     }
     let extracted = extract_first_url(input);
     let input = if extracted.is_empty() {
@@ -3107,9 +3073,7 @@ pub(crate) async fn resolve_note_ref(
         let index = input.parse::<usize>().unwrap_or(0);
         let entries = IndexStore::default_location().load().map_err(store_err)?;
         let Some(entry) = index.checked_sub(1).and_then(|pos| entries.get(pos)) else {
-            return Err(CtlError::new(
-                ErrorKind::Usage,
-                format!("短序号 {input} 不存在"),
+            return Err(CtlError::usage(format!("短序号 {input} 不存在"),
             )
             .with_hint(
                 "短序号对应最近一次列表结果的第 N 条（从 1 开始）：先运行 search / feed / user --notes / research",
@@ -3149,8 +3113,7 @@ pub(crate) async fn resolve_note_ref(
     } else if !input.contains('/') && !input.contains('?') && !input.contains(':') {
         input.to_owned()
     } else {
-        return Err(CtlError::new(
-            ErrorKind::Usage,
+        return Err(CtlError::usage(
             "无法从链接解析 note_id（可传分享文案、分享链接、短链、note_id 或短序号）",
         ));
     };
@@ -3184,7 +3147,7 @@ pub(crate) async fn resolve_note_ref(
 )]
 async fn track_batch(refs: &[String]) -> Result<(Value, Value), CtlError> {
     let mut api = load_api()?;
-    let db = Db::open_default().map_err(db_err)?;
+    let db = open_db()?;
     let mut items = Vec::new();
     let mut ok_count = 0usize;
     let mut failed_count = 0usize;
@@ -3223,10 +3186,9 @@ async fn track_batch(refs: &[String]) -> Result<(Value, Value), CtlError> {
         let result = match api.get_note_info(&note_id, &xsec_token, &xsec_source).await {
             Ok(result) => result,
             Err(err) => {
-                let ctl = api_err(&err);
-                if ctl.kind() == ErrorKind::RiskVerify
-                    || matches!(err, ApiError::RiskVerify { .. } | ApiError::RateLimited(_))
-                {
+                let risk = matches!(err, ApiError::RiskVerify { .. } | ApiError::RateLimited(_));
+                let ctl = api_err(err);
+                if ctl.kind() == ErrorKind::RiskVerify || risk {
                     return Err(ctl);
                 }
                 failed_count += 1;
@@ -3301,10 +3263,6 @@ async fn track_batch(refs: &[String]) -> Result<(Value, Value), CtlError> {
     ))
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "单条 / 批量文件 / --all 分支与显式 token 校验集中，便于保持语义一致"
-)]
 async fn cmd_track(
     url: Option<&str>,
     all: bool,
@@ -3315,24 +3273,18 @@ async fn cmd_track(
     xsec_source: Option<&str>,
 ) -> Result<(Value, Value), CtlError> {
     if (xsec_token.is_some() || xsec_source.is_some()) && (all || file.is_some() || url.is_none()) {
-        return Err(CtlError::new(
-            ErrorKind::Usage,
+        return Err(CtlError::usage(
             "--xsec-token / --xsec-source 只能配合单个笔记链接使用",
         ));
     }
     if let Some(path) = file {
         if all || url.is_some() || stale_hours.is_some() {
-            return Err(CtlError::new(
-                ErrorKind::Usage,
+            return Err(CtlError::usage(
                 "--file 不能与笔记链接、--all 或 --stale-hours 同时使用",
             ));
         }
-        let raw = std::fs::read_to_string(path).map_err(|err| {
-            CtlError::new(
-                ErrorKind::Failure,
-                format!("读取批量文件失败 {path}: {err}"),
-            )
-        })?;
+        let raw = std::fs::read_to_string(path)
+            .map_err(|err| CtlError::failure(format!("读取批量文件失败 {path}: {err}")))?;
         let refs: Vec<String> = raw
             .lines()
             .map(str::trim)
@@ -3340,29 +3292,24 @@ async fn cmd_track(
             .map(ToOwned::to_owned)
             .collect();
         if refs.is_empty() {
-            return Err(CtlError::new(
-                ErrorKind::Usage,
-                format!("批量文件 {path} 中没有可用笔记链接"),
-            ));
+            return Err(CtlError::usage(format!(
+                "批量文件 {path} 中没有可用笔记链接"
+            )));
         }
         return track_batch(&refs).await;
     }
     if all {
         if stale_hours.is_some_and(|hours| hours <= 0) {
-            return Err(CtlError::new(ErrorKind::Usage, "--stale-hours 必须大于 0"));
+            return Err(CtlError::usage("--stale-hours 必须大于 0"));
         }
         let max = limit.unwrap_or(100).clamp(1, MAX_ITEMS_LIMIT);
         return refresh_tracked_notes(max, stale_hours).await;
     }
     if stale_hours.is_some() {
-        return Err(CtlError::new(
-            ErrorKind::Usage,
-            "--stale-hours 只能与 --all 一起使用",
-        ));
+        return Err(CtlError::usage("--stale-hours 只能与 --all 一起使用"));
     }
     let Some(url) = url else {
-        return Err(CtlError::new(
-            ErrorKind::Usage,
+        return Err(CtlError::usage(
             "需要提供笔记链接，或用 --all 刷新全部已追踪笔记",
         ));
     };
@@ -3372,19 +3319,17 @@ async fn cmd_track(
     let result = api
         .get_note_info(&note_id, &xsec_token, &xsec_source)
         .await
-        .map_err(|err| api_err(&err))?;
+        .map_err(api_err)?;
     if !result.success {
-        return Err(CtlError::new(ErrorKind::Failure, result.msg.clone()).with_hint(TOKEN_HINT));
+        return Err(CtlError::failure(result.msg.clone()).with_hint(TOKEN_HINT));
     }
     let Some(summary) = extract_note_summary(result.data()) else {
-        return Err(CtlError::new(
-            ErrorKind::Failure,
-            "响应中找不到笔记卡片（xsec_token 可能失效）",
-        )
-        .with_hint(TOKEN_HINT));
+        return Err(
+            CtlError::failure("响应中找不到笔记卡片（xsec_token 可能失效）").with_hint(TOKEN_HINT),
+        );
     };
     let ts = now_ms();
-    let db = Db::open_default().map_err(db_err)?;
+    let db = open_db()?;
     db.upsert_note(&TrackedNote {
         note_id: summary.note_id.clone(),
         xsec_token,
@@ -3425,7 +3370,7 @@ async fn refresh_tracked_notes(
     max: usize,
     stale_hours: Option<i64>,
 ) -> Result<(Value, Value), CtlError> {
-    let db = Db::open_default().map_err(db_err)?;
+    let db = open_db()?;
     let notes = db.tracked_notes().map_err(db_err)?;
     let tracked_total = notes.len();
     let now = now_ms();
@@ -3476,10 +3421,10 @@ async fn refresh_tracked_notes(
                     }
                 }
                 Err(err) => {
-                    let ctl = api_err(&err);
-                    if ctl.kind() == ErrorKind::RiskVerify
-                        || matches!(err, ApiError::RiskVerify { .. } | ApiError::RateLimited(_))
-                    {
+                    let risk =
+                        matches!(err, ApiError::RiskVerify { .. } | ApiError::RateLimited(_));
+                    let ctl = api_err(err);
+                    if ctl.kind() == ErrorKind::RiskVerify || risk {
                         return Err(ctl);
                     }
                     failed_count += 1;
@@ -3497,7 +3442,7 @@ async fn refresh_tracked_notes(
         let result = api
             .get_note_info(&note_id, &xsec_token, &xsec_source)
             .await
-            .map_err(|err| api_err(&err))?;
+            .map_err(api_err)?;
         if !result.success {
             failed_count += 1;
             items.push(json!({
@@ -3574,7 +3519,7 @@ pub(crate) fn cmd_report(
     html_out: Option<&str>,
     xlsx_out: Option<&str>,
 ) -> Result<(Value, Value), CtlError> {
-    let db = Db::open_default().map_err(db_err)?;
+    let db = open_db()?;
     let now = now_ms();
     let window_days = days.max(1);
     let window_ms = window_days.saturating_mul(86_400_000);
@@ -3625,15 +3570,13 @@ pub(crate) fn cmd_report(
     let mut html_written: Option<String> = None;
     if let Some(path) = html_out {
         let html = render_report_html(window_days, now, &summary, &rows);
-        std::fs::write(path, html)
-            .map_err(|err| CtlError::new(ErrorKind::Failure, format!("写 HTML 报告失败: {err}")))?;
+        write_text_file(path, html, "写 HTML 报告")?;
         html_written = Some(path.to_owned());
     }
     let mut xlsx_written: Option<String> = None;
     if let Some(path) = xlsx_out {
         let workbook = build_report_workbook(now, window_days, &summary, &rows);
-        std::fs::write(path, workbook.to_bytes())
-            .map_err(|err| CtlError::new(ErrorKind::Failure, format!("写 XLSX 报告失败: {err}")))?;
+        write_text_file(path, workbook.to_bytes(), "写 XLSX 报告")?;
         xlsx_written = Some(path.to_owned());
     }
     let count = rows.len();
@@ -3818,7 +3761,7 @@ fn cmd_export(
     json_format: bool,
     xlsx: bool,
 ) -> Result<(Value, Value), CtlError> {
-    let db = Db::open_default().map_err(db_err)?;
+    let db = open_db()?;
     let notes = db.tracked_notes().map_err(db_err)?;
     if xlsx {
         let target = if out == "xhsctl-export.csv" {
@@ -3899,8 +3842,7 @@ fn cmd_export(
         if series {
             workbook = workbook.with_sheet(series_sheet);
         }
-        std::fs::write(target, workbook.to_bytes())
-            .map_err(|err| CtlError::new(ErrorKind::Failure, format!("写导出文件失败: {err}")))?;
+        write_text_file(target, workbook.to_bytes(), "写导出文件")?;
         let rows = notes.len() + sample_total;
         return Ok((
             json!({
@@ -3939,9 +3881,8 @@ fn cmd_export(
         }
         let payload = json!({"generated_at": now_ms(), "notes": note_values});
         let text = serde_json::to_string_pretty(&payload)
-            .map_err(|err| CtlError::new(ErrorKind::Failure, format!("序列化 JSON 失败: {err}")))?;
-        std::fs::write(out, text)
-            .map_err(|err| CtlError::new(ErrorKind::Failure, format!("写导出文件失败: {err}")))?;
+            .map_err(|err| CtlError::failure(format!("序列化 JSON 失败: {err}")))?;
+        write_text_file(out, text, "写导出文件")?;
         let rows = if series { sample_total } else { notes.len() };
         return Ok((
             json!({"out": out, "rows": rows, "format": "json", "series": series}),
@@ -3971,8 +3912,7 @@ fn cmd_export(
                 rows += 1;
             }
         }
-        std::fs::write(out, csv)
-            .map_err(|err| CtlError::new(ErrorKind::Failure, format!("写导出文件失败: {err}")))?;
+        write_text_file(out, csv, "写导出文件")?;
         return Ok((
             json!({"out": out, "rows": rows, "format": "csv", "series": true}),
             json!({"count": rows}),
@@ -4002,8 +3942,7 @@ fn cmd_export(
             note.updated_at
         );
     }
-    std::fs::write(out, csv)
-        .map_err(|err| CtlError::new(ErrorKind::Failure, format!("写导出文件失败: {err}")))?;
+    write_text_file(out, csv, "写导出文件")?;
     let count = notes.len();
     Ok((json!({"out": out, "rows": count}), json!({"count": count})))
 }
@@ -4165,7 +4104,7 @@ async fn cmd_overview(
     offline: bool,
     md_out: Option<&str>,
 ) -> Result<(Value, Value), CtlError> {
-    let db = Db::open_default().map_err(db_err)?;
+    let db = open_db()?;
     let now = now_ms();
     let window_days = days.max(1);
     let since = now - window_days * 86_400_000;
@@ -4269,12 +4208,10 @@ async fn cmd_overview(
                         notifications_skipped = Some(format!("通知接口返回失败: {}", result.msg));
                     }
                     Err(err) => {
-                        let ctl = api_err(&err);
-                        stop = ctl.kind() == ErrorKind::RiskVerify
-                            || matches!(
-                                err,
-                                ApiError::RiskVerify { .. } | ApiError::RateLimited(_)
-                            );
+                        let risk =
+                            matches!(err, ApiError::RiskVerify { .. } | ApiError::RateLimited(_));
+                        let ctl = api_err(err);
+                        stop = ctl.kind() == ErrorKind::RiskVerify || risk;
                         notifications_skipped = Some(ctl.message().to_owned());
                     }
                 }
@@ -4285,7 +4222,7 @@ async fn cmd_overview(
                             account_skipped = Some(format!("user/me 返回失败: {}", result.msg));
                         }
                         Err(err) => {
-                            let ctl = api_err(&err);
+                            let ctl = api_err(err);
                             account_skipped = Some(ctl.message().to_owned());
                         }
                     }
@@ -4324,8 +4261,7 @@ async fn cmd_overview(
     });
     if let Some(path) = md_out {
         let markdown = render_overview_markdown(&data);
-        std::fs::write(path, markdown)
-            .map_err(|err| CtlError::new(ErrorKind::Failure, format!("写运营概览失败: {err}")))?;
+        write_text_file(path, markdown, "写运营概览")?;
         if let Some(map) = data.as_object_mut() {
             map.insert("md_out".to_owned(), json!(path));
         }
@@ -4336,7 +4272,7 @@ async fn cmd_overview(
 fn cmd_db(action: &DbAction) -> Result<(Value, Value), CtlError> {
     match action {
         DbAction::Backup { out } => {
-            let db = Db::open_default().map_err(db_err)?;
+            let db = open_db()?;
             let out_path = PathBuf::from(out);
             db.backup_to(&out_path).map_err(db_err)?;
             let size = std::fs::metadata(&out_path).map_or(0, |meta| meta.len());
@@ -4351,8 +4287,7 @@ fn cmd_db(action: &DbAction) -> Result<(Value, Value), CtlError> {
         }
         DbAction::Restore { file, yes } => {
             if !yes {
-                return Err(CtlError::new(
-                    ErrorKind::WriteBlocked,
+                return Err(CtlError::write_blocked(
                     "恢复数据库会覆盖当前指标库：加上 --yes 才会执行（会先自动备份当前库）",
                 ));
             }
@@ -4539,16 +4474,14 @@ async fn cmd_research(
     let collected = api
         .search_some_note(&params, limit)
         .await
-        .map_err(|err| api_err(&err))?;
-    if !collected.success {
-        return Err(CtlError::new(ErrorKind::Failure, collected.msg));
-    }
+        .map_err(api_err)?;
+    ensure_collected(&collected)?;
     let items = dedupe_note_items(&collected.items);
     save_recent_index(&items, "pc_search");
     let analysis = analyze_notes(&items);
     let mut saved_topic_id: Option<i64> = None;
     if save {
-        let db = Db::open_default().map_err(db_err)?;
+        let db = open_db()?;
         let top_note = items.first();
         let note_id = top_note.map(note_item_id).unwrap_or_default();
         let note_title = top_note.map(note_item_title).unwrap_or_default();
@@ -4571,9 +4504,7 @@ async fn cmd_research(
         let heading = format!("选题调研：{keyword}");
         let markdown =
             render_notes_brief_markdown(&heading, limit, collected.truncated, &analysis, &items);
-        std::fs::write(path, markdown).map_err(|err| {
-            CtlError::new(ErrorKind::Failure, format!("写 Markdown 简报失败: {err}"))
-        })?;
+        write_text_file(path, markdown, "写 Markdown 简报")?;
         md_written = Some(path.to_owned());
     }
     let count = items.len();
@@ -4596,23 +4527,19 @@ fn validate_plan_date(plan_date: &str) -> Result<(), CtlError> {
     if plan_date.trim().is_empty() || days_from_date(plan_date).is_some() {
         return Ok(());
     }
-    Err(CtlError::new(
-        ErrorKind::Usage,
-        format!("计划日期格式应为 YYYY-MM-DD（日历上存在的日期）: {plan_date}"),
-    ))
+    Err(CtlError::usage(format!(
+        "计划日期格式应为 YYYY-MM-DD（日历上存在的日期）: {plan_date}"
+    )))
 }
 
 fn validate_topic_status(status: &str) -> Result<(), CtlError> {
     if TOPIC_STATUSES.contains(&status) {
         Ok(())
     } else {
-        Err(CtlError::new(
-            ErrorKind::Usage,
-            format!(
-                "未知选题状态 {status}（可用：{}）",
-                TOPIC_STATUSES.join(" / ")
-            ),
-        ))
+        Err(CtlError::usage(format!(
+            "未知选题状态 {status}（可用：{}）",
+            TOPIC_STATUSES.join(" / ")
+        )))
     }
 }
 
@@ -4625,7 +4552,7 @@ pub(crate) fn topic_list_data(
     if let Some(status) = status {
         validate_topic_status(status)?;
     }
-    let db = Db::open_default().map_err(db_err)?;
+    let db = open_db()?;
     let limit = limit.unwrap_or(50).clamp(1, MAX_ITEMS_LIMIT);
     let topics = db.list_topics(status, keyword, limit).map_err(db_err)?;
     let items: Vec<Value> = topics
@@ -4656,7 +4583,7 @@ pub(crate) fn benchmark_list_data(
     tag: Option<&str>,
     limit: Option<usize>,
 ) -> Result<(Value, Value), CtlError> {
-    let db = Db::open_default().map_err(db_err)?;
+    let db = open_db()?;
     let limit = limit.unwrap_or(50).clamp(1, MAX_ITEMS_LIMIT);
     let rows = db.list_benchmarks(tag, limit).map_err(db_err)?;
     let items: Vec<Value> = rows
@@ -4689,12 +4616,9 @@ pub(crate) fn asset_list_data(
         && kind != "image"
         && kind != "video"
     {
-        return Err(CtlError::new(
-            ErrorKind::Usage,
-            "kind 只能是 image 或 video",
-        ));
+        return Err(CtlError::usage("kind 只能是 image 或 video"));
     }
-    let db = Db::open_default().map_err(db_err)?;
+    let db = open_db()?;
     let limit = limit.unwrap_or(50).clamp(1, MAX_ITEMS_LIMIT);
     let assets = db.list_assets(kind, tag, limit).map_err(db_err)?;
     let items: Vec<Value> = assets
@@ -4723,7 +4647,7 @@ pub(crate) fn asset_list_data(
 
 /// 本地发布历史列表（CLI `creator history` 与 MCP `xhs_list_publish_history` 共用）。
 pub(crate) fn publish_history_data(limit: Option<usize>) -> Result<(Value, Value), CtlError> {
-    let db = Db::open_default().map_err(db_err)?;
+    let db = open_db()?;
     let limit = limit.unwrap_or(20).clamp(1, MAX_ITEMS_LIMIT);
     let records = db.list_publish(limit).map_err(db_err)?;
     let items: Vec<Value> = records
@@ -4764,21 +4688,19 @@ pub(crate) fn topic_calendar(
     as_of: Option<&str>,
     md: Option<&str>,
 ) -> Result<(Value, Value), CtlError> {
-    let db = Db::open_default().map_err(db_err)?;
+    let db = open_db()?;
     let days = days.clamp(1, 365);
     let today = if let Some(date) = as_of {
         if days_from_date(date).is_none() {
-            return Err(CtlError::new(
-                ErrorKind::Usage,
-                format!("--as-of 不是合法日期（YYYY-MM-DD）: {date}"),
-            ));
+            return Err(CtlError::usage(format!(
+                "--as-of 不是合法日期（YYYY-MM-DD）: {date}"
+            )));
         }
         date.to_owned()
     } else {
         today_from_ms(now_ms())
     };
-    let today_days = days_from_date(&today)
-        .ok_or_else(|| CtlError::new(ErrorKind::Failure, "无法解析当前日期"))?;
+    let today_days = days_from_date(&today).ok_or_else(|| CtlError::failure("无法解析当前日期"))?;
     let to = add_days(&today, days).unwrap_or_else(|| today.clone());
     let topics = db
         .list_topics(None, None, MAX_ITEMS_LIMIT)
@@ -4880,8 +4802,7 @@ pub(crate) fn topic_calendar(
                 out.push('\n');
             }
         }
-        std::fs::write(path, out)
-            .map_err(|err| CtlError::new(ErrorKind::Failure, format!("写内容日历失败: {err}")))?;
+        write_text_file(path, out, "写内容日历")?;
         md_written = Some(path.to_owned());
     }
     let count = scheduled_count + overdue.len();
@@ -4904,7 +4825,7 @@ pub(crate) fn topic_calendar(
 }
 
 fn cmd_topic(action: &TopicAction) -> Result<(Value, Value), CtlError> {
-    let db = Db::open_default().map_err(db_err)?;
+    let db = open_db()?;
     let ts = now_ms();
     match action {
         TopicAction::Add {
@@ -4960,7 +4881,7 @@ fn cmd_topic(action: &TopicAction) -> Result<(Value, Value), CtlError> {
                 && note_id.is_none()
                 && note_title.is_none()
             {
-                return Err(CtlError::new(ErrorKind::Usage, "至少提供一个要更新的字段"));
+                return Err(CtlError::usage("至少提供一个要更新的字段"));
             }
             let updated = db
                 .update_topic(
@@ -4974,20 +4895,14 @@ fn cmd_topic(action: &TopicAction) -> Result<(Value, Value), CtlError> {
                 )
                 .map_err(db_err)?;
             if !updated {
-                return Err(CtlError::new(
-                    ErrorKind::NotFound,
-                    format!("未找到选题 #{id}"),
-                ));
+                return Err(CtlError::not_found(format!("未找到选题 #{id}")));
             }
             Ok((json!({"updated": true, "id": id}), json!({})))
         }
         TopicAction::Remove { id } => {
             let deleted = db.delete_topic(*id).map_err(db_err)?;
             if !deleted {
-                return Err(CtlError::new(
-                    ErrorKind::NotFound,
-                    format!("未找到选题 #{id}"),
-                ));
+                return Err(CtlError::not_found(format!("未找到选题 #{id}")));
             }
             Ok((json!({"removed": true, "id": id}), json!({})))
         }
@@ -5014,8 +4929,7 @@ pub(crate) async fn analyze_user_notes(
     let (user_id, _) = parse_note_url(&user);
     let user_id = if user_id.is_empty() {
         if user.starts_with("http") || user.contains('/') {
-            return Err(CtlError::new(
-                ErrorKind::Usage,
+            return Err(CtlError::usage(
                 "无法从链接解析 user_id（可传主页链接、分享文案或 user_id）",
             ));
         }
@@ -5024,8 +4938,7 @@ pub(crate) async fn analyze_user_notes(
         user_id
     };
     if user_id.is_empty() {
-        return Err(CtlError::new(
-            ErrorKind::Usage,
+        return Err(CtlError::usage(
             "缺少 user_id（可传主页链接、分享文案或 user_id）",
         ));
     }
@@ -5036,19 +4949,14 @@ pub(crate) async fn analyze_user_notes(
     };
     let max_items = limit.unwrap_or(30).clamp(1, MAX_ITEMS_LIMIT);
     let mut api = load_api()?;
-    let info = api
-        .get_user_info(&user_id)
-        .await
-        .map_err(|err| api_err(&err))?;
+    let info = api.get_user_info(&user_id).await.map_err(api_err)?;
     ensure_success(&info)?;
     api.aggregate_limits.max_items = max_items;
     let collected = api
         .get_user_all_notes(&profile_url)
         .await
-        .map_err(|err| api_err(&err))?;
-    if !collected.success {
-        return Err(CtlError::new(ErrorKind::Failure, collected.msg));
-    }
+        .map_err(api_err)?;
+    ensure_collected(&collected)?;
     let items = collected.items;
     let analysis = analyze_notes(&items);
     let mut top_notes: Vec<BenchmarkTopNote> = items
@@ -5092,7 +5000,7 @@ pub(crate) async fn analyze_user_notes(
 }
 
 async fn cmd_benchmark(action: &BenchmarkAction) -> Result<(Value, Value), CtlError> {
-    let db = Db::open_default().map_err(db_err)?;
+    let db = open_db()?;
     let ts = now_ms();
     match action {
         BenchmarkAction::Add {
@@ -5109,10 +5017,7 @@ async fn cmd_benchmark(action: &BenchmarkAction) -> Result<(Value, Value), CtlEr
                 user_ref
             };
             if user_id.is_empty() {
-                return Err(CtlError::new(
-                    ErrorKind::Usage,
-                    "无法解析用户 ID（请传主页链接或 user_id）",
-                ));
+                return Err(CtlError::usage("无法解析用户 ID（请传主页链接或 user_id）"));
             }
             db.upsert_benchmark(&user_id, name, note, tags, ts)
                 .map_err(db_err)?;
@@ -5122,10 +5027,7 @@ async fn cmd_benchmark(action: &BenchmarkAction) -> Result<(Value, Value), CtlEr
         BenchmarkAction::Remove { user_id } => {
             let deleted = db.delete_benchmark(user_id).map_err(db_err)?;
             if !deleted {
-                return Err(CtlError::new(
-                    ErrorKind::NotFound,
-                    format!("未找到对标账号 {user_id}"),
-                ));
+                return Err(CtlError::not_found(format!("未找到对标账号 {user_id}")));
             }
             Ok((json!({"removed": true, "user_id": user_id}), json!({})))
         }
@@ -5146,9 +5048,7 @@ async fn cmd_benchmark(action: &BenchmarkAction) -> Result<(Value, Value), CtlEr
                     &analysis,
                     &items,
                 );
-                std::fs::write(path, markdown).map_err(|err| {
-                    CtlError::new(ErrorKind::Failure, format!("写 Markdown 简报失败: {err}"))
-                })?;
+                write_text_file(path, markdown, "写 Markdown 简报")?;
                 if let Some(map) = data.as_object_mut() {
                     map.insert("md_out".to_owned(), json!(path));
                 }
@@ -5196,23 +5096,21 @@ async fn cmd_discover(action: DiscoverAction) -> Result<(Value, Value), CtlError
         DiscoverAction::Dqa { source } => api.get_dqa_recommend(&source).await,
         DiscoverAction::Suggest { keyword } => api.get_search_keyword(&keyword).await,
     }
-    .map_err(|err| api_err(&err))?;
+    .map_err(api_err)?;
     ensure_success(&result)?;
     Ok((result.data().clone(), json!({})))
 }
 
 fn simple_result(result: Result<Value, ApiError>) -> Result<(Value, Value), CtlError> {
-    let data = result.map_err(|err| api_err(&err))?;
+    let data = result.map_err(api_err)?;
     Ok((data, json!({})))
 }
 
 pub(crate) fn load_session_cookies() -> Result<String, CtlError> {
     let store = SessionStore::default_location();
     let Some(saved) = store.load().map_err(store_err)? else {
-        return Err(
-            CtlError::new(ErrorKind::NotLoggedIn, "尚未登录：本地没有会话")
-                .with_hint("运行 xhsctl login 扫码登录"),
-        );
+        return Err(CtlError::not_logged_in("尚未登录：本地没有会话")
+            .with_hint("运行 xhsctl login 扫码登录"));
     };
     check_risk_guard()?;
     Ok(saved.cookies)
@@ -5221,7 +5119,7 @@ pub(crate) fn load_session_cookies() -> Result<String, CtlError> {
 async fn cmd_pgy(action: PgyAction) -> Result<(Value, Value), CtlError> {
     let cookies = load_session_cookies()?;
     let mut client = PgyClient::from_cookie_str(&cookies)
-        .map_err(|err| api_err(&err))?
+        .map_err(api_err)?
         .with_budget_store(BudgetStore::default_location());
     if let Some(endpoints) = test_endpoints_override() {
         client = client.with_base_url(endpoints.pgy);
@@ -5231,10 +5129,7 @@ async fn cmd_pgy(action: PgyAction) -> Result<(Value, Value), CtlError> {
     }
     match action {
         PgyAction::Categories => {
-            let raw = client
-                .get_all_categories()
-                .await
-                .map_err(|err| api_err(&err))?;
+            let raw = client.get_all_categories().await.map_err(api_err)?;
             let categories = PgyClient::categories_from_response(&raw);
             let list: Vec<Value> = categories
                 .iter()
@@ -5250,10 +5145,7 @@ async fn cmd_pgy(action: PgyAction) -> Result<(Value, Value), CtlError> {
         } => {
             let tag = match content_tag {
                 Some(text) => Some(serde_json::from_str::<Value>(&text).map_err(|err| {
-                    CtlError::new(
-                        ErrorKind::Usage,
-                        format!("--content-tag 不是合法 JSON: {err}"),
-                    )
+                    CtlError::usage(format!("--content-tag 不是合法 JSON: {err}"))
                 })?),
                 None => None,
             };
@@ -5262,7 +5154,7 @@ async fn cmd_pgy(action: PgyAction) -> Result<(Value, Value), CtlError> {
                 let items = client
                     .get_some_user(limit, tag.as_ref())
                     .await
-                    .map_err(|err| api_err(&err))?;
+                    .map_err(api_err)?;
                 let count = items.len();
                 return Ok((
                     json!({"items": items}),
@@ -5272,7 +5164,7 @@ async fn cmd_pgy(action: PgyAction) -> Result<(Value, Value), CtlError> {
             let (items, total) = client
                 .get_user_by_page(page, tag.as_ref())
                 .await
-                .map_err(|err| api_err(&err))?;
+                .map_err(api_err)?;
             let count = items.len();
             Ok((
                 json!({"items": items, "page": page, "total": total}),
@@ -5292,7 +5184,7 @@ async fn cmd_pgy(action: PgyAction) -> Result<(Value, Value), CtlError> {
 async fn cmd_qf(action: QfAction) -> Result<(Value, Value), CtlError> {
     let cookies = load_session_cookies()?;
     let mut client = QfClient::from_cookie_str(&cookies)
-        .map_err(|err| api_err(&err))?
+        .map_err(api_err)?
         .with_budget_store(BudgetStore::default_location());
     if let Some(endpoints) = test_endpoints_override() {
         client = client.with_base_url(endpoints.pgy);
@@ -5302,10 +5194,7 @@ async fn cmd_qf(action: QfAction) -> Result<(Value, Value), CtlError> {
     }
     match action {
         QfAction::Categories => {
-            let items = client
-                .get_all_categories()
-                .await
-                .map_err(|err| api_err(&err))?;
+            let items = client.get_all_categories().await.map_err(api_err)?;
             let count = items.len();
             Ok((json!({"items": items}), json!({"count": count})))
         }
@@ -5314,16 +5203,13 @@ async fn cmd_qf(action: QfAction) -> Result<(Value, Value), CtlError> {
             page,
             limit,
         } => {
-            let categories = client
-                .get_all_categories()
-                .await
-                .map_err(|err| api_err(&err))?;
+            let categories = client.get_all_categories().await.map_err(api_err)?;
             if let Some(limit) = limit {
                 let limit = limit.clamp(1, MAX_ITEMS_LIMIT);
                 let items = client
                     .get_some_user(&choice, &categories, limit)
                     .await
-                    .map_err(|err| api_err(&err))?;
+                    .map_err(api_err)?;
                 let count = items.len();
                 return Ok((
                     json!({"items": items}),
@@ -5333,7 +5219,7 @@ async fn cmd_qf(action: QfAction) -> Result<(Value, Value), CtlError> {
             let (items, total) = client
                 .get_user_by_page(&choice, &categories, page)
                 .await
-                .map_err(|err| api_err(&err))?;
+                .map_err(api_err)?;
             let count = items.len();
             Ok((
                 json!({"items": items, "page": page, "total": total}),
@@ -5379,10 +5265,7 @@ async fn cmd_collect(action: CollectAction) -> Result<(Value, Value), CtlError> 
             no_detail,
         } => {
             if no_detail && with_media {
-                return Err(CtlError::new(
-                    ErrorKind::Usage,
-                    "--no-detail 与 --with-media 不能同时使用",
-                ));
+                return Err(CtlError::usage("--no-detail 与 --with-media 不能同时使用"));
             }
             collect_user(
                 &url,
@@ -5406,10 +5289,7 @@ async fn cmd_collect(action: CollectAction) -> Result<(Value, Value), CtlError> 
             note_type,
         } => {
             if no_detail && with_media {
-                return Err(CtlError::new(
-                    ErrorKind::Usage,
-                    "--no-detail 与 --with-media 不能同时使用",
-                ));
+                return Err(CtlError::usage("--no-detail 与 --with-media 不能同时使用"));
             }
             collect_search(
                 &keyword,
@@ -5474,16 +5354,12 @@ async fn collect_user(
     let url = normalize_user_ref(url);
     let (user_id, _) = parse_note_url(&url);
     if user_id.is_empty() {
-        return Err(CtlError::new(
-            ErrorKind::Usage,
+        return Err(CtlError::usage(
             "无法从链接解析 user_id（可传主页链接、分享文案或 user_id）",
         ));
     }
     let mut api = load_api()?;
-    let info = api
-        .get_user_info(&user_id)
-        .await
-        .map_err(|err| api_err(&err))?;
+    let info = api.get_user_info(&user_id).await.map_err(api_err)?;
     ensure_success(&info)?;
     let nickname = info
         .data()
@@ -5500,13 +5376,8 @@ async fn collect_user(
         .unwrap_or("user")
         .to_owned();
     api.aggregate_limits.max_items = max;
-    let collected = api
-        .get_user_all_notes(&url)
-        .await
-        .map_err(|err| api_err(&err))?;
-    if !collected.success {
-        return Err(CtlError::new(ErrorKind::Failure, collected.msg));
-    }
+    let collected = api.get_user_all_notes(&url).await.map_err(api_err)?;
+    ensure_collected(&collected)?;
     let truncated = collected.truncated;
     let items: Vec<Value> = collected.items.into_iter().take(max).collect();
     let root = Path::new(out);
@@ -5561,13 +5432,8 @@ async fn collect_search(
         ..SearchNoteParams::new(keyword)
     };
     let mut api = load_api()?;
-    let collected = api
-        .search_some_note(&params, max)
-        .await
-        .map_err(|err| api_err(&err))?;
-    if !collected.success {
-        return Err(CtlError::new(ErrorKind::Failure, collected.msg));
-    }
+    let collected = api.search_some_note(&params, max).await.map_err(api_err)?;
+    ensure_collected(&collected)?;
     let truncated = collected.truncated;
     let items = dedupe_note_items(&collected.items);
     let root = Path::new(out);
@@ -5616,7 +5482,7 @@ async fn collect_items(
     fallback: Option<(&str, &str)>,
 ) -> Result<(Vec<Value>, PathBuf, Option<PathBuf>), CtlError> {
     std::fs::create_dir_all(root)
-        .map_err(|err| CtlError::new(ErrorKind::Failure, format!("创建输出目录失败: {err}")))?;
+        .map_err(|err| CtlError::failure(format!("创建输出目录失败: {err}")))?;
     let mut rows = Vec::new();
     let mut limiter = api.rate_limiter.clone();
     let budget = api.budget_store.clone();
@@ -5648,7 +5514,7 @@ async fn collect_items(
             match api.get_note_info(&note_id, &token, "pc_search").await {
                 Ok(result) if result.success => detail_value = result.data().clone(),
                 Ok(result) => detail_error = Some(result.msg),
-                Err(err) => return Err(api_err(&err)),
+                Err(err) => return Err(api_err(err)),
             }
         }
         let summary = extract_note_summary(&detail_value)
@@ -5678,7 +5544,7 @@ async fn collect_items(
             sanitize_segment(&note_id, "id", 40)
         ));
         std::fs::create_dir_all(&note_dir)
-            .map_err(|err| CtlError::new(ErrorKind::Failure, format!("创建笔记目录失败: {err}")))?;
+            .map_err(|err| CtlError::failure(format!("创建笔记目录失败: {err}")))?;
         let link = if note_id.is_empty() {
             String::new()
         } else if token.is_empty() {
@@ -5731,11 +5597,11 @@ async fn collect_items(
             "media_urls": media_urls,
             "media_saved": media_saved,
         });
-        std::fs::write(
+        write_text_file(
             note_dir.join("info.json"),
             serde_json::to_string_pretty(&info).unwrap_or_default(),
-        )
-        .map_err(|err| CtlError::new(ErrorKind::Failure, format!("写 info.json 失败: {err}")))?;
+            "写 info.json ",
+        )?;
         let desc = detail_value
             .pointer("/items/0/note_card/desc")
             .or_else(|| item.pointer("/note_card/desc"))
@@ -5765,9 +5631,7 @@ async fn collect_items(
             "标题: {title}\n笔记ID: {note_id}\n作者: {user_name} ({user_id})\n链接: {link}\n采集时间: {collected_text} ({collected_at})\n互动: 点赞 {liked} / 收藏 {collected_count} / 评论 {comment} / 分享 {share}\n话题: {}\n媒体:\n{media_lines}\n正文:\n{desc}\n",
             tags.join(", ")
         );
-        std::fs::write(note_dir.join("detail.txt"), detail_txt).map_err(|err| {
-            CtlError::new(ErrorKind::Failure, format!("写 detail.txt 失败: {err}"))
-        })?;
+        write_text_file(note_dir.join("detail.txt"), detail_txt, "写 detail.txt ")?;
         let display_title = if title.is_empty() {
             "(无标题)"
         } else {
@@ -5782,8 +5646,7 @@ async fn collect_items(
         let archive_md = format!(
             "# {display_title}\n\n- 笔记ID: {note_id}\n- 作者: {user_name} ({user_id})\n- 链接: {link}\n- 采集时间: {collected_text}\n- 互动: 点赞 {liked} · 收藏 {collected_count} · 评论 {comment} · 分享 {share}\n- 话题: {tags_text}\n\n## 正文\n\n{desc_text}\n\n## 媒体\n\n{media_lines}\n"
         );
-        std::fs::write(note_dir.join("note.md"), archive_md)
-            .map_err(|err| CtlError::new(ErrorKind::Failure, format!("写 note.md 失败: {err}")))?;
+        write_text_file(note_dir.join("note.md"), archive_md, "写 note.md ")?;
         rows.push(json!({
             "note_id": note_id,
             "title": title,
@@ -5816,8 +5679,7 @@ async fn collect_items(
             csv_field(row["dir"].as_str().unwrap_or_default()),
         );
     }
-    std::fs::write(&csv_path, csv)
-        .map_err(|err| CtlError::new(ErrorKind::Failure, format!("写 CSV 失败: {err}")))?;
+    write_text_file(&csv_path, csv, "写 CSV ")?;
     let xlsx_path = if xlsx {
         let path = root.join(Path::new(csv_name).with_extension("xlsx"));
         let mut sheet = Sheet::new("Notes");
@@ -5847,8 +5709,11 @@ async fn collect_items(
                 Cell::from(row["dir"].as_str().unwrap_or_default()),
             ]);
         }
-        std::fs::write(&path, Workbook::new().with_sheet(sheet).to_bytes())
-            .map_err(|err| CtlError::new(ErrorKind::Failure, format!("写 XLSX 失败: {err}")))?;
+        write_text_file(
+            &path,
+            Workbook::new().with_sheet(sheet).to_bytes(),
+            "写 XLSX ",
+        )?;
         Some(path)
     } else {
         None
@@ -5868,7 +5733,7 @@ async fn cmd_download(
     let result = api
         .get_note_info(&note_id, &xsec_token, &xsec_source)
         .await
-        .map_err(|err| api_err(&err))?;
+        .map_err(api_err)?;
     ensure_success(&result)?;
     let urls = extract_xhscdn_urls(result.data());
     let mut images: Vec<String> = Vec::new();
@@ -5894,7 +5759,7 @@ async fn cmd_download(
         || result.data().pointer("/items/0/note_card/video").is_some();
     if videos.is_empty() && is_video_note {
         if let Err(err) = api.rate_limiter.acquire().await {
-            return Err(CtlError::new(ErrorKind::RateLimited, err.to_string()));
+            return Err(CtlError::rate_limited(err.to_string()));
         }
         if let Some(store) = &api.budget_store {
             store.persist(&api.rate_limiter);
@@ -5918,7 +5783,7 @@ async fn cmd_download(
         budget.as_ref(),
     )
     .await
-    .map_err(|err| CtlError::new(ErrorKind::Failure, err))?;
+    .map_err(CtlError::failure)?;
     let saved_paths: Vec<String> = saved.iter().map(|p| p.display().to_string()).collect();
     Ok((
         json!({
@@ -6116,11 +5981,10 @@ fn install_mcp_entry(path: &Path, entry: &Value) -> Result<(), String> {
 fn cmd_mcp_install(client: &str) -> Result<(Value, Value), CtlError> {
     let targets = mcp_config_targets(client);
     if targets.is_empty() {
-        return Err(CtlError::new(
-            ErrorKind::Usage,
-            format!("未知客户端或未检测到可安装的客户端: {client}"),
-        )
-        .with_hint("可用：auto | claude-code | claude-desktop | cursor | gemini | codex"));
+        return Err(
+            CtlError::usage(format!("未知客户端或未检测到可安装的客户端: {client}"))
+                .with_hint("可用：auto | claude-code | claude-desktop | cursor | gemini | codex"),
+        );
     }
     let entry = json!({"command": xhsctl_bin(), "args": ["mcp"], "env": {}});
     let mut results = Vec::new();
@@ -6160,10 +6024,9 @@ fn cmd_skill_install(dir: Option<&str>) -> Result<(Value, Value), CtlError> {
         None => home_dir().join(".agents/skills/xhsctl"),
     };
     std::fs::create_dir_all(&target_dir)
-        .map_err(|err| CtlError::new(ErrorKind::Failure, format!("创建技能目录失败: {err}")))?;
+        .map_err(|err| CtlError::failure(format!("创建技能目录失败: {err}")))?;
     let path = target_dir.join("SKILL.md");
-    std::fs::write(&path, SKILL_MD)
-        .map_err(|err| CtlError::new(ErrorKind::Failure, format!("写 SKILL.md 失败: {err}")))?;
+    write_text_file(&path, SKILL_MD, "写 SKILL.md ")?;
     let path_text = path.display().to_string();
     write_audit(
         "skill_install",
@@ -6175,10 +6038,10 @@ fn cmd_skill_install(dir: Option<&str>) -> Result<(Value, Value), CtlError> {
     Ok((json!({"installed": true, "path": path_text}), json!({})))
 }
 
-fn creator_login_err(err: &CreatorLoginError) -> CtlError {
+fn creator_login_err(err: CreatorLoginError) -> CtlError {
     match err {
         CreatorLoginError::Core(api) => api_err(api),
-        _ => CtlError::new(ErrorKind::Failure, err.to_string()),
+        other => CtlError::failure(other.to_string()),
     }
 }
 
@@ -6192,21 +6055,15 @@ fn resolve_publish_topic(
     if let (Some(from_id), Some(topic_id)) = (from_topic, topic_id)
         && from_id != topic_id
     {
-        return Err(CtlError::new(
-            ErrorKind::Usage,
-            "--from-topic 与 --topic-id 指向不同选题",
-        ));
+        return Err(CtlError::usage("--from-topic 与 --topic-id 指向不同选题"));
     }
     let mut title_value = title;
     let mut desc_value = desc;
     let mut effective_topic = topic_id;
     if let Some(from_id) = from_topic {
-        let db = Db::open_default().map_err(db_err)?;
+        let db = open_db()?;
         let Some(topic) = db.get_topic(from_id).map_err(db_err)? else {
-            return Err(CtlError::new(
-                ErrorKind::NotFound,
-                format!("未找到选题 #{from_id}"),
-            ));
+            return Err(CtlError::not_found(format!("未找到选题 #{from_id}")));
         };
         if title_value.is_none() {
             title_value = Some(topic.keyword);
@@ -6219,8 +6076,7 @@ fn resolve_publish_topic(
         }
     }
     let Some(title_value) = title_value else {
-        return Err(CtlError::new(
-            ErrorKind::Usage,
+        return Err(CtlError::usage(
             "需要 --title，或用 --from-topic <id> 从选题库带入标题/正文",
         ));
     };
@@ -6249,16 +6105,11 @@ async fn cmd_creator(action: CreatorAction) -> Result<(Value, Value), CtlError> 
         }
         CreatorAction::Me => {
             let mut api = load_creator_api()?;
-            let result = api.get_user_info().await.map_err(|err| api_err(&err))?;
-            ensure_success(&result)?;
-            Ok((result.data().clone(), json!({})))
+            Ok((ensure_data(api.get_user_info().await)?, json!({})))
         }
         CreatorAction::Notes { tab, limit } => {
             let mut api = load_creator_api()?;
-            let result = api
-                .get_all_posted_notes(tab)
-                .await
-                .map_err(|err| api_err(&err))?;
+            let result = api.get_all_posted_notes(tab).await.map_err(api_err)?;
             ensure_success(&result)?;
             let mut notes = result
                 .data()
@@ -6277,9 +6128,7 @@ async fn cmd_creator(action: CreatorAction) -> Result<(Value, Value), CtlError> 
         }
         CreatorAction::Topics { keyword } => {
             let mut api = load_creator_api()?;
-            let result = api.get_topic(&keyword).await.map_err(|err| api_err(&err))?;
-            ensure_success(&result)?;
-            Ok((result.data().clone(), json!({})))
+            Ok((ensure_data(api.get_topic(&keyword).await)?, json!({})))
         }
         CreatorAction::Publish {
             title,
@@ -6367,17 +6216,17 @@ async fn cmd_creator_login_phone(
     code: Option<&str>,
     zone: &str,
 ) -> Result<(Value, Value), CtlError> {
-    let mut client = CreatorLoginClient::new().map_err(|err| creator_login_err(&err))?;
+    let mut client = CreatorLoginClient::new().map_err(creator_login_err)?;
     let vm = WebsectigaVm::new();
     log("[1/4] 正在初始化 Creator 匿名设备并完成安全引导...");
     client
         .prepare_login_session(&vm)
         .await
-        .map_err(|err| creator_login_err(&err))?;
+        .map_err(creator_login_err)?;
     client
         .complete_security(&vm)
         .await
-        .map_err(|err| creator_login_err(&err))?;
+        .map_err(creator_login_err)?;
     let code = if let Some(code) = code {
         code.to_owned()
     } else {
@@ -6385,12 +6234,9 @@ async fn cmd_creator_login_phone(
         let (sent, message) = client
             .send_phone_code(phone, zone)
             .await
-            .map_err(|err| creator_login_err(&err))?;
+            .map_err(creator_login_err)?;
         if !sent {
-            return Err(CtlError::new(
-                ErrorKind::Failure,
-                format!("发送验证码失败: {message}"),
-            ));
+            return Err(CtlError::failure(format!("发送验证码失败: {message}")));
         }
         read_code_from_stdin()?
     };
@@ -6398,21 +6244,14 @@ async fn cmd_creator_login_phone(
     let (ok, message) = client
         .login_by_phone(phone, &code, zone)
         .await
-        .map_err(|err| creator_login_err(&err))?;
+        .map_err(creator_login_err)?;
     if !ok {
-        return Err(CtlError::new(
-            ErrorKind::Failure,
-            format!("手机号登录失败: {message}"),
-        ));
+        return Err(CtlError::failure(format!("手机号登录失败: {message}")));
     }
     log("[4/4] 正在验证 Creator 会话...");
-    let info = client
-        .get_user_info()
-        .await
-        .map_err(|err| creator_login_err(&err))?;
+    let info = client.get_user_info().await.map_err(creator_login_err)?;
     if !info.success {
-        return Err(CtlError::new(
-            ErrorKind::Failure,
+        return Err(CtlError::failure(
             "Creator user/info 验收失败，不能判定为登录成功",
         ));
     }
@@ -6420,7 +6259,7 @@ async fn cmd_creator_login_phone(
 }
 
 async fn cmd_creator_login_qr() -> Result<(Value, Value), CtlError> {
-    let mut client = CreatorLoginClient::new().map_err(|err| creator_login_err(&err))?;
+    let mut client = CreatorLoginClient::new().map_err(creator_login_err)?;
     let vm = WebsectigaVm::new();
     log("[1/5] 正在初始化 Creator 匿名设备并完成安全引导...");
     let cookies = client
@@ -6433,21 +6272,16 @@ async fn cmd_creator_login_qr() -> Result<(Value, Value), CtlError> {
             log("[4/5] 等待扫码和手机确认...");
         })
         .await
-        .map_err(|err| creator_login_err(&err))?;
+        .map_err(creator_login_err)?;
     if cookies.is_none() {
-        return Err(CtlError::new(
-            ErrorKind::Failure,
+        return Err(CtlError::failure(
             "Creator 登录未完成（二维码未确认或安全引导失败）",
         ));
     }
     log("[5/5] 正在验证 Creator 会话...");
-    let info = client
-        .get_user_info()
-        .await
-        .map_err(|err| creator_login_err(&err))?;
+    let info = client.get_user_info().await.map_err(creator_login_err)?;
     if !info.success {
-        return Err(CtlError::new(
-            ErrorKind::Failure,
+        return Err(CtlError::failure(
             "Creator user/info 验收失败，不能判定为登录成功",
         ));
     }
@@ -6484,15 +6318,14 @@ fn cmd_creator_status() -> Result<(Value, Value), CtlError> {
 pub(crate) fn load_creator_api() -> Result<CreatorApi, CtlError> {
     let store = CreatorSessionStore::default_location();
     let Some(saved) = store.load().map_err(store_err)? else {
-        return Err(CtlError::new(
-            ErrorKind::NotLoggedIn,
-            "尚未登录 Creator：本地没有 Creator 会话",
-        )
-        .with_hint("运行 xhsctl creator login 扫码登录"));
+        return Err(
+            CtlError::not_logged_in("尚未登录 Creator：本地没有 Creator 会话")
+                .with_hint("运行 xhsctl creator login 扫码登录"),
+        );
     };
     let risk = check_risk_guard()?;
-    let mut profile = CreatorProfile::new(&saved.cookies)
-        .map_err(|err| CtlError::new(ErrorKind::Failure, err.to_string()))?;
+    let mut profile =
+        CreatorProfile::new(&saved.cookies).map_err(|err| CtlError::failure(err.to_string()))?;
     profile.dsl.clone_from(&saved.dsl);
     profile.ds_program.clone_from(&saved.ds_program);
     profile.local_storage.clone_from(&saved.local_storage);
@@ -6505,7 +6338,7 @@ pub(crate) fn load_creator_api() -> Result<CreatorApi, CtlError> {
                 .with_budget_store(BudgetStore::default_location())
                 .with_session_path(session_path)
         })
-        .map_err(|err| api_err(&err))?;
+        .map_err(api_err)?;
     if let Some(endpoints) = test_endpoints_override() {
         api.endpoints = endpoints;
     }
@@ -6576,55 +6409,41 @@ pub(crate) async fn cmd_creator_publish(
     topic_id: Option<i64>,
 ) -> Result<(Value, Value), CtlError> {
     if !(0..=2).contains(&privacy) {
-        return Err(CtlError::new(
-            ErrorKind::Usage,
+        return Err(CtlError::usage(
             "privacy 只能是 0（公开）/ 1（仅自己）/ 2（互关）",
         ));
     }
     if let Some(topic_id) = topic_id {
-        let db = Db::open_default().map_err(db_err)?;
+        let db = open_db()?;
         if db.get_topic(topic_id).map_err(db_err)?.is_none() {
-            return Err(CtlError::new(
-                ErrorKind::NotFound,
-                format!("未找到选题 #{topic_id}"),
-            ));
+            return Err(CtlError::not_found(format!("未找到选题 #{topic_id}")));
         }
     }
     let mut image_paths: Vec<String> = images.to_vec();
     let mut used_asset_ids: Vec<i64> = Vec::new();
     if !asset_ids.is_empty() {
-        let db = Db::open_default().map_err(db_err)?;
+        let db = open_db()?;
         for id in asset_ids {
             let Some(asset) = db.get_asset(*id).map_err(db_err)? else {
-                return Err(CtlError::new(
-                    ErrorKind::NotFound,
-                    format!("未找到素材 #{id}"),
-                ));
+                return Err(CtlError::not_found(format!("未找到素材 #{id}")));
             };
             if asset.kind != "image" {
-                return Err(CtlError::new(
-                    ErrorKind::Usage,
-                    format!(
-                        "素材 #{id} 类型是 {}，只能作为图片复用；视频请用 --video",
-                        asset.kind
-                    ),
-                ));
+                return Err(CtlError::usage(format!(
+                    "素材 #{id} 类型是 {}，只能作为图片复用；视频请用 --video",
+                    asset.kind
+                )));
             }
             image_paths.push(asset.path);
             used_asset_ids.push(*id);
         }
     }
     if video.is_none() && image_paths.is_empty() {
-        return Err(CtlError::new(
-            ErrorKind::Usage,
+        return Err(CtlError::usage(
             "至少需要 --images（图文）或 --video（视频）之一",
         ));
     }
     if video.is_some() && !image_paths.is_empty() {
-        return Err(CtlError::new(
-            ErrorKind::Usage,
-            "--video 与 --images 不能同时使用",
-        ));
+        return Err(CtlError::usage("--video 与 --images 不能同时使用"));
     }
     let topics: Vec<String> = topics_csv
         .unwrap_or_default()
@@ -6637,15 +6456,13 @@ pub(crate) async fn cmd_creator_publish(
     let mut preview = Vec::with_capacity(image_paths.len());
     let mut image_infos = Vec::with_capacity(image_paths.len());
     for path in &image_paths {
-        let bytes = std::fs::read(path).map_err(|err| {
-            CtlError::new(ErrorKind::Failure, format!("读取图片失败 {path}: {err}"))
-        })?;
+        let bytes = std::fs::read(path)
+            .map_err(|err| CtlError::failure(format!("读取图片失败 {path}: {err}")))?;
         let (width, height) =
             xhsctl_core::api::creator::image_dimensions(&bytes).ok_or_else(|| {
-                CtlError::new(
-                    ErrorKind::Failure,
-                    format!("图片解析失败（支持 PNG/JPEG/GIF/WEBP/BMP/TIFF）: {path}"),
-                )
+                CtlError::failure(format!(
+                    "图片解析失败（支持 PNG/JPEG/GIF/WEBP/BMP/TIFF）: {path}"
+                ))
             })?;
         preview.push(json!({
             "path": path,
@@ -6665,13 +6482,10 @@ pub(crate) async fn cmd_creator_publish(
     let mut video_preview = Value::Null;
     let mut video_info: Option<VideoInfo> = None;
     if let Some(path) = video {
-        let bytes = std::fs::read(path).map_err(|err| {
-            CtlError::new(ErrorKind::Failure, format!("读取视频失败 {path}: {err}"))
-        })?;
+        let bytes = std::fs::read(path)
+            .map_err(|err| CtlError::failure(format!("读取视频失败 {path}: {err}")))?;
         let (_cover, metadata) = xhsctl_core::api::video::extract_video_cover_and_metadata(&bytes)
-            .map_err(|err| {
-                CtlError::new(ErrorKind::Failure, format!("视频解析失败 {path}: {err}"))
-            })?;
+            .map_err(|err| CtlError::failure(format!("视频解析失败 {path}: {err}")))?;
         let meta_video = &metadata["video"];
         video_info = Some(VideoInfo {
             bytes: bytes.len(),
@@ -6778,15 +6592,14 @@ pub(crate) async fn cmd_creator_publish(
             "blocked",
             &format!("发布前检查未通过: {summary}"),
         );
-        return Err(CtlError::new(
-            ErrorKind::WriteBlocked,
-            format!("发布前检查未通过：{summary}"),
-        )
-        .with_hint("按 checklist 修正参数后重新预览，再 --yes 发布"));
+        return Err(
+            CtlError::write_blocked(format!("发布前检查未通过：{summary}"))
+                .with_hint("按 checklist 修正参数后重新预览，再 --yes 发布"),
+        );
     }
     // 写操作审计：先落 attempt（审计失败则不发送），再按结果落 success / failed
     write_audit("creator_publish", title, &audit_args, "attempt", "starting")?;
-    let db = Db::open_default().map_err(db_err)?;
+    let db = open_db()?;
     let topics_json = serde_json::to_string(&topics).unwrap_or_else(|_| "[]".to_owned());
     let media_paths_json = serde_json::to_string(&media_paths).unwrap_or_else(|_| "[]".to_owned());
     let options_json = json!({
@@ -6845,7 +6658,7 @@ pub(crate) async fn cmd_creator_publish(
             let uploads = uploads_json(&api.last_upload_results);
             let _ = db.update_publish(history_id, "failed", "", &detail, &uploads, now_ms());
             let _ = write_audit("creator_publish", title, &audit_args, "failed", &detail);
-            return Err(api_err(&err));
+            return Err(api_err(err));
         }
     };
     let uploads = uploads_json(&api.last_upload_results);
@@ -6933,29 +6746,23 @@ fn record_publish_success_side_effects(db: &Db, title: &str, note_id: &str) {
 )]
 async fn cmd_creator_retry(history_id: i64, yes: bool) -> Result<(Value, Value), CtlError> {
     if !yes {
-        return Err(CtlError::new(
-            ErrorKind::WriteBlocked,
+        return Err(CtlError::write_blocked(
             "重试发布是写操作：加上 --yes 才会用已上传的 fileIds 重新提交（单次执行并写入审计）",
         ));
     }
-    let db = Db::open_default().map_err(db_err)?;
+    let db = open_db()?;
     let Some(record) = db.get_publish(history_id).map_err(db_err)? else {
-        return Err(CtlError::new(
-            ErrorKind::NotFound,
-            format!("未找到发布历史 #{history_id}"),
-        ));
+        return Err(CtlError::not_found(format!("未找到发布历史 #{history_id}")));
     };
     if record.status == "success" {
-        return Err(CtlError::new(
-            ErrorKind::Usage,
-            format!("发布历史 #{history_id} 已成功，无需重试"),
-        ));
+        return Err(CtlError::usage(format!(
+            "发布历史 #{history_id} 已成功，无需重试"
+        )));
     }
     let uploads: Vec<UploadMediaResult> = serde_json::from_str(&record.uploads)
-        .map_err(|err| CtlError::new(ErrorKind::Failure, format!("解析上传产物失败: {err}")))?;
+        .map_err(|err| CtlError::failure(format!("解析上传产物失败: {err}")))?;
     if uploads.is_empty() {
-        return Err(CtlError::new(
-            ErrorKind::Failure,
+        return Err(CtlError::failure(
             "该记录没有可复用的上传产物，请重新运行 creator publish --yes",
         )
         .with_hint("重新发布会重新上传媒体"));
@@ -6970,18 +6777,12 @@ async fn cmd_creator_retry(history_id: i64, yes: bool) -> Result<(Value, Value),
     let is_video = record.media_kind == "video";
     let video_metadata = if is_video {
         let Some(path) = media_paths.first() else {
-            return Err(CtlError::new(
-                ErrorKind::Failure,
-                "视频重试缺少本地视频路径".to_owned(),
-            ));
+            return Err(CtlError::failure("视频重试缺少本地视频路径".to_owned()));
         };
-        let bytes = std::fs::read(path).map_err(|err| {
-            CtlError::new(ErrorKind::Failure, format!("读取视频失败 {path}: {err}"))
-        })?;
+        let bytes = std::fs::read(path)
+            .map_err(|err| CtlError::failure(format!("读取视频失败 {path}: {err}")))?;
         let (_cover, metadata) = xhsctl_core::api::video::extract_video_cover_and_metadata(&bytes)
-            .map_err(|err| {
-                CtlError::new(ErrorKind::Failure, format!("视频解析失败 {path}: {err}"))
-            })?;
+            .map_err(|err| CtlError::failure(format!("视频解析失败 {path}: {err}")))?;
         Some(metadata)
     } else {
         None
@@ -7046,7 +6847,7 @@ async fn cmd_creator_retry(history_id: i64, yes: bool) -> Result<(Value, Value),
                 "failed",
                 &detail,
             );
-            return Err(api_err(&err));
+            return Err(api_err(err));
         }
     };
     let note_id = extract_note_id(&result.json);
@@ -7094,42 +6895,38 @@ async fn cmd_creator_retry(history_id: i64, yes: bool) -> Result<(Value, Value),
 
 fn inspect_asset_file(db: &Db, path: &str, tags: &str, ts: i64) -> Result<Value, CtlError> {
     let bytes = std::fs::read(path)
-        .map_err(|err| CtlError::new(ErrorKind::Failure, format!("读取素材失败 {path}: {err}")))?;
+        .map_err(|err| CtlError::failure(format!("读取素材失败 {path}: {err}")))?;
     let cover_dir = xhsctl_core::store::app_dir().join("covers");
-    let (kind, width, height, cover_path) = if let Some((w, h)) =
-        xhsctl_core::api::creator::image_dimensions(&bytes)
-    {
-        ("image", u64::from(w), u64::from(h), String::new())
-    } else if let Ok((cover, metadata)) =
-        xhsctl_core::api::video::extract_video_cover_and_metadata(&bytes)
-    {
-        std::fs::create_dir_all(&cover_dir).map_err(|err| {
-            CtlError::new(ErrorKind::Failure, format!("创建封面缓存目录失败: {err}"))
-        })?;
-        let stem = Path::new(path)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("video");
-        let cover_file = cover_dir.join(format!(
-            "{}-{}.jpg",
-            sanitize_segment(stem, "video", 40),
-            ts
-        ));
-        std::fs::write(&cover_file, &cover)
-            .map_err(|err| CtlError::new(ErrorKind::Failure, format!("写入封面缓存失败: {err}")))?;
-        let meta_video = &metadata["video"];
-        (
-            "video",
-            meta_video["width"].as_u64().unwrap_or(0),
-            meta_video["height"].as_u64().unwrap_or(0),
-            cover_file.display().to_string(),
-        )
-    } else {
-        return Err(CtlError::new(
-            ErrorKind::Failure,
-            format!("无法识别素材格式（支持图片 PNG/JPEG/GIF/WEBP/BMP/TIFF 与 MP4 视频）: {path}"),
-        ));
-    };
+    let (kind, width, height, cover_path) =
+        if let Some((w, h)) = xhsctl_core::api::creator::image_dimensions(&bytes) {
+            ("image", u64::from(w), u64::from(h), String::new())
+        } else if let Ok((cover, metadata)) =
+            xhsctl_core::api::video::extract_video_cover_and_metadata(&bytes)
+        {
+            std::fs::create_dir_all(&cover_dir)
+                .map_err(|err| CtlError::failure(format!("创建封面缓存目录失败: {err}")))?;
+            let stem = Path::new(path)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("video");
+            let cover_file = cover_dir.join(format!(
+                "{}-{}.jpg",
+                sanitize_segment(stem, "video", 40),
+                ts
+            ));
+            write_text_file(&cover_file, &cover, "写入封面缓存")?;
+            let meta_video = &metadata["video"];
+            (
+                "video",
+                meta_video["width"].as_u64().unwrap_or(0),
+                meta_video["height"].as_u64().unwrap_or(0),
+                cover_file.display().to_string(),
+            )
+        } else {
+            return Err(CtlError::failure(format!(
+                "无法识别素材格式（支持图片 PNG/JPEG/GIF/WEBP/BMP/TIFF 与 MP4 视频）: {path}"
+            )));
+        };
     let absolute =
         std::fs::canonicalize(path).map_or_else(|_| path.to_owned(), |p| p.display().to_string());
     let id = db
@@ -7160,15 +6957,10 @@ fn collect_asset_files(dir: &Path, recursive: bool, out: &mut Vec<String>) -> Re
     const EXTENSIONS: &[&str] = &[
         "jpg", "jpeg", "png", "gif", "webp", "bmp", "tif", "tiff", "mp4",
     ];
-    let entries = std::fs::read_dir(dir).map_err(|err| {
-        CtlError::new(
-            ErrorKind::Failure,
-            format!("读取目录失败 {}: {err}", dir.display()),
-        )
-    })?;
+    let entries = std::fs::read_dir(dir)
+        .map_err(|err| CtlError::failure(format!("读取目录失败 {}: {err}", dir.display())))?;
     for entry in entries {
-        let entry = entry
-            .map_err(|err| CtlError::new(ErrorKind::Failure, format!("读取目录项失败: {err}")))?;
+        let entry = entry.map_err(|err| CtlError::failure(format!("读取目录项失败: {err}")))?;
         let path = entry.path();
         if path.is_dir() {
             if recursive {
@@ -7189,7 +6981,7 @@ fn collect_asset_files(dir: &Path, recursive: bool, out: &mut Vec<String>) -> Re
 }
 
 fn cmd_asset(action: &AssetAction) -> Result<(Value, Value), CtlError> {
-    let db = Db::open_default().map_err(db_err)?;
+    let db = open_db()?;
     let ts = now_ms();
     match action {
         AssetAction::Add { paths, tags } => {
@@ -7207,7 +6999,7 @@ fn cmd_asset(action: &AssetAction) -> Result<(Value, Value), CtlError> {
         } => {
             let root = Path::new(dir);
             if !root.is_dir() {
-                return Err(CtlError::new(ErrorKind::Usage, format!("不是目录: {dir}")));
+                return Err(CtlError::usage(format!("不是目录: {dir}")));
             }
             let mut files = Vec::new();
             collect_asset_files(root, *recursive, &mut files)?;
@@ -7233,10 +7025,7 @@ fn cmd_asset(action: &AssetAction) -> Result<(Value, Value), CtlError> {
         AssetAction::Remove { id } => {
             let deleted = db.delete_asset(*id).map_err(db_err)?;
             if !deleted {
-                return Err(CtlError::new(
-                    ErrorKind::NotFound,
-                    format!("未找到素材 #{id}"),
-                ));
+                return Err(CtlError::not_found(format!("未找到素材 #{id}")));
             }
             Ok((json!({"removed": true, "id": id}), json!({})))
         }
@@ -7273,7 +7062,7 @@ async fn cmd_live(action: LiveAction) -> Result<(Value, Value), CtlError> {
         LiveAction::Room { room_id } => live.current_room_info(&room_id, None, "web_live", 1).await,
         LiveAction::Listen { .. } => unreachable!("listen 已在前面处理"),
     }
-    .map_err(|err| api_err(&err))?;
+    .map_err(api_err)?;
     Ok((data, json!({})))
 }
 
@@ -7309,18 +7098,18 @@ async fn cmd_live_listen(
     max_events: Option<usize>,
 ) -> Result<(Value, Value), CtlError> {
     if room_id.trim().is_empty() {
-        return Err(CtlError::new(ErrorKind::Usage, "room_id 不能为空"));
+        return Err(CtlError::usage("room_id 不能为空"));
     }
     let seconds = seconds.clamp(1, 300);
     let max_events = max_events.unwrap_or(200).clamp(1, 500);
     let PcApi { auth, .. } = load_api()?;
     let mut push = PushClient::from_auth_storage(auth, None).map_err(|err| {
-        CtlError::new(ErrorKind::Failure, format!("直播监听初始化失败: {err}"))
+        CtlError::failure(format!("直播监听初始化失败: {err}"))
             .with_hint("需要 RWP 登录令牌：重新运行 xhsctl login 扫码登录后再试")
     })?;
     push.connect(Some(room_id))
         .await
-        .map_err(|err| CtlError::new(ErrorKind::Failure, format!("直播监听连接失败: {err}")))?;
+        .map_err(|err| CtlError::failure(format!("直播监听连接失败: {err}")))?;
     let deadline = Instant::now() + Duration::from_secs(seconds);
     let mut events = Vec::new();
     let mut counts = serde_json::Map::new();
@@ -7346,10 +7135,7 @@ async fn cmd_live_listen(
             }
             Ok(Err(err)) => {
                 push.close().await;
-                return Err(CtlError::new(
-                    ErrorKind::Failure,
-                    format!("直播监听中断: {err}"),
-                ));
+                return Err(CtlError::failure(format!("直播监听中断: {err}")));
             }
         }
     }
@@ -7375,7 +7161,7 @@ pub(crate) async fn comments_analysis_data(
     limit: Option<usize>,
 ) -> Result<(Value, Value), CtlError> {
     if note_id.is_empty() {
-        return Err(CtlError::new(ErrorKind::Usage, "无法从链接解析 note_id"));
+        return Err(CtlError::usage("无法从链接解析 note_id"));
     }
     let mut token = if xsec_token.is_empty() {
         cached_xsec_token(note_id).unwrap_or_default()
@@ -7392,7 +7178,7 @@ pub(crate) async fn comments_analysis_data(
     let detail = api
         .get_note_info(note_id, xsec_token, xsec_source)
         .await
-        .map_err(|err| api_err(&err))?;
+        .map_err(api_err)?;
     ensure_success(&detail)?;
     let author_id = extract_note_summary(detail.data())
         .map(|summary| summary.user_id)
@@ -7402,10 +7188,8 @@ pub(crate) async fn comments_analysis_data(
     let collected = api
         .get_note_all_comment(note_id, xsec_token)
         .await
-        .map_err(|err| api_err(&err))?;
-    if !collected.success {
-        return Err(CtlError::new(ErrorKind::Failure, collected.msg));
-    }
+        .map_err(api_err)?;
+    ensure_collected(&collected)?;
     let analysis = analyze_comments(&collected.items, &author_id);
     let count = collected.items.len();
     Ok((
@@ -7497,8 +7281,7 @@ async fn cmd_comments(
         comments_analysis_data(&note_id, &xsec_token, &xsec_source, limit).await?;
     if let Some(path) = md_out {
         let markdown = render_comments_markdown(&data);
-        std::fs::write(path, markdown)
-            .map_err(|err| CtlError::new(ErrorKind::Failure, format!("写评论简报失败: {err}")))?;
+        write_text_file(path, markdown, "写评论简报")?;
         if let Some(map) = data.as_object_mut() {
             map.insert("md_out".to_owned(), json!(path));
         }
@@ -7514,7 +7297,7 @@ async fn cmd_sub_comments(
     xsec_source: Option<&str>,
 ) -> Result<(Value, Value), CtlError> {
     if comment_id.trim().is_empty() {
-        return Err(CtlError::new(ErrorKind::Usage, "comment_id 不能为空"));
+        return Err(CtlError::usage("comment_id 不能为空"));
     }
     let (note_id, xsec_token, _source) = resolve_note_ref(note, xsec_token, xsec_source).await?;
     let max_items = limit.unwrap_or(100).clamp(1, MAX_ITEMS_LIMIT);
@@ -7532,7 +7315,7 @@ async fn cmd_sub_comments(
         let result = api
             .get_note_inner_comment(&note_id, comment_id, &cursor, &xsec_token)
             .await
-            .map_err(|err| api_err(&err))?;
+            .map_err(api_err)?;
         ensure_success(&result)?;
         pages += 1;
         let Some(data) = result.json.get("data") else {
@@ -7584,10 +7367,8 @@ pub(crate) async fn cmd_notify_list(
         "likes" => api.get_all_likes_and_collects().await,
         _ => api.get_all_new_connections().await,
     }
-    .map_err(|err| api_err(&err))?;
-    if !collected.success {
-        return Err(CtlError::new(ErrorKind::Failure, collected.msg));
-    }
+    .map_err(api_err)?;
+    ensure_collected(&collected)?;
     let count = collected.items.len();
     Ok((
         json!({"kind": kind, "items": collected.items}),
@@ -7639,31 +7420,19 @@ fn chat_unread_count(item: &Value) -> i64 {
 pub(crate) async fn cmd_notify_inbox(limit: Option<usize>) -> Result<(Value, Value), CtlError> {
     let max_items = limit.unwrap_or(20).clamp(1, MAX_ITEMS_LIMIT);
     let mut api = load_api()?;
-    let unread = api
-        .get_unread_message()
-        .await
-        .map_err(|err| api_err(&err))?;
+    let unread = api.get_unread_message().await.map_err(api_err)?;
     ensure_success(&unread)?;
     api.aggregate_limits.max_items = max_items;
-    let mentions = api.get_all_metions().await.map_err(|err| api_err(&err))?;
-    let likes = api
-        .get_all_likes_and_collects()
-        .await
-        .map_err(|err| api_err(&err))?;
-    let connections = api
-        .get_all_new_connections()
-        .await
-        .map_err(|err| api_err(&err))?;
+    let mentions = api.get_all_metions().await.map_err(api_err)?;
+    let likes = api.get_all_likes_and_collects().await.map_err(api_err)?;
+    let connections = api.get_all_new_connections().await.map_err(api_err)?;
     let mut pending = Vec::new();
     for item in mentions.items.iter().take(max_items) {
         pending.push(json!({"source": "mention", "item": item}));
     }
     let mut live = LiveApi { pc: load_api()? };
-    let im_unread = live.get_unread().await.map_err(|err| api_err(&err))?;
-    let im_chats = live
-        .get_chats(100, true, 0, "pc")
-        .await
-        .map_err(|err| api_err(&err))?;
+    let im_unread = live.get_unread().await.map_err(api_err)?;
+    let im_chats = live.get_chats(100, true, 0, "pc").await.map_err(api_err)?;
     let chat_items = extract_value_list(&im_chats, &["items", "chats", "data"]);
     let unread_chats: Vec<Value> = chat_items
         .into_iter()
@@ -7716,12 +7485,7 @@ async fn cmd_notify(action: NotifyAction) -> Result<(Value, Value), CtlError> {
     match action {
         NotifyAction::Unread => {
             let mut api = load_api()?;
-            let result = api
-                .get_unread_message()
-                .await
-                .map_err(|err| api_err(&err))?;
-            ensure_success(&result)?;
-            Ok((result.data().clone(), json!({})))
+            Ok((ensure_data(api.get_unread_message().await)?, json!({})))
         }
         NotifyAction::Mentions { limit } => cmd_notify_list("mentions", limit).await,
         NotifyAction::Likes { limit } => cmd_notify_list("likes", limit).await,
@@ -7757,11 +7521,8 @@ pub(crate) fn normalize_im_items(data: Value, keys: &[&str]) -> Value {
 async fn cmd_im_inbox(limit: Option<usize>) -> Result<(Value, Value), CtlError> {
     let max_items = limit.unwrap_or(20).clamp(1, MAX_ITEMS_LIMIT);
     let mut live = LiveApi { pc: load_api()? };
-    let unread = live.get_unread().await.map_err(|err| api_err(&err))?;
-    let chats = live
-        .get_chats(100, true, 0, "pc")
-        .await
-        .map_err(|err| api_err(&err))?;
+    let unread = live.get_unread().await.map_err(api_err)?;
+    let chats = live.get_chats(100, true, 0, "pc").await.map_err(api_err)?;
     let chat_items = extract_value_list(&chats, &["items", "chats", "data"]);
     let mut pending: Vec<Value> = chat_items
         .into_iter()
@@ -7787,8 +7548,7 @@ async fn cmd_im(action: ImAction) -> Result<(Value, Value), CtlError> {
     } = action
     {
         if !yes {
-            return Err(CtlError::new(
-                ErrorKind::WriteBlocked,
+            return Err(CtlError::write_blocked(
                 "发送私信是写操作：加上 --yes 才会发送（单次执行并写入审计）",
             ));
         }
@@ -7810,7 +7570,7 @@ async fn cmd_im(action: ImAction) -> Result<(Value, Value), CtlError> {
             Err(err) => {
                 let detail = err.to_string();
                 let _ = write_audit("im_send", &receiver, &audit_args, "failed", &detail);
-                return Err(api_err(&err));
+                return Err(api_err(err));
             }
         };
         let ok = response_ok(&result);
@@ -7831,10 +7591,7 @@ async fn cmd_im(action: ImAction) -> Result<(Value, Value), CtlError> {
             detail,
         )?;
         if !ok {
-            return Err(CtlError::new(
-                ErrorKind::Failure,
-                format!("私信发送返回失败: {result}"),
-            ));
+            return Err(CtlError::failure(format!("私信发送返回失败: {result}")));
         }
         return Ok((result, json!({})));
     }
@@ -7861,7 +7618,7 @@ async fn cmd_im(action: ImAction) -> Result<(Value, Value), CtlError> {
             .map(|data| normalize_im_items(data, &["users", "list", "items"])),
         ImAction::Inbox { .. } | ImAction::Send { .. } => unreachable!("已在前面处理"),
     }
-    .map_err(|err| api_err(&err))?;
+    .map_err(api_err)?;
     let count = data
         .get("items")
         .and_then(Value::as_array)
@@ -8021,12 +7778,12 @@ mod tests {
             missing: vec!["x-s".to_owned()],
             unexpected: vec![],
         });
-        let err = api_err(&drift);
+        let err = api_err(drift);
         assert_eq!(err.kind(), ErrorKind::ProtocolDrift);
         assert_eq!(err.exit_code().code(), 7, "协议漂移 → 退出码 7");
 
         let limited = ApiError::RateLimited("每日请求预算已用完（800/800）".to_owned());
-        let err = api_err(&limited);
+        let err = api_err(limited);
         assert_eq!(err.kind(), ErrorKind::RateLimited);
         assert_eq!(err.exit_code().code(), 4, "限流/预算耗尽 → 退出码 4");
     }

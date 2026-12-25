@@ -533,8 +533,7 @@ impl CreatorApi {
     /// # Errors
     /// 会话字段非法或传输层构造失败。
     pub fn new(profile: CreatorProfile) -> Result<Self, ApiError> {
-        let http =
-            WireClient::new("chrome150").map_err(|err| ApiError::Transport(err.to_string()))?;
+        let http = WireClient::open("chrome150").map_err(ApiError::Transport)?;
         Ok(Self {
             profile,
             http,

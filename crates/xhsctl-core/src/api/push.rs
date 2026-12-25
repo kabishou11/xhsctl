@@ -71,8 +71,7 @@ impl PushClient {
         sid: Option<&str>,
         websocket_url: Option<&str>,
     ) -> Result<Self, ImError> {
-        let http =
-            WireClient::new("chrome146").map_err(|err| ImError::Transport(err.to_string()))?;
+        let http = WireClient::open("chrome146").map_err(ImError::Transport)?;
         let uid = uid
             .filter(|value| !value.is_empty())
             .map_or_else(|| auth.user_id.clone(), ToOwned::to_owned);
@@ -151,8 +150,7 @@ impl PushClient {
         } else {
             token_uid
         };
-        let http =
-            WireClient::new("chrome146").map_err(|err| ImError::Transport(err.to_string()))?;
+        let http = WireClient::open("chrome146").map_err(ImError::Transport)?;
         Ok(Self {
             auth,
             uid,

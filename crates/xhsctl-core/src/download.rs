@@ -102,7 +102,7 @@ pub async fn fetch_media_with(http: &WireClient, url: &str) -> Result<Vec<u8>, S
 /// # Errors
 /// 传输失败或 HTTP 非 2xx。
 pub async fn fetch_media(url: &str) -> Result<Vec<u8>, String> {
-    let http = WireClient::new("chrome146").map_err(|err| err.to_string())?;
+    let http = WireClient::open("chrome146")?;
     fetch_media_with(&http, url).await
 }
 
@@ -149,7 +149,7 @@ pub async fn download_media_to_dir_with(
         ));
     }
     std::fs::create_dir_all(out_dir).map_err(|err| format!("创建下载目录失败: {err}"))?;
-    let http = WireClient::new("chrome146").map_err(|err| err.to_string())?;
+    let http = WireClient::open("chrome146")?;
     let mut saved = Vec::new();
     let mut total_bytes = 0usize;
     for url in urls {

@@ -566,14 +566,7 @@ impl PcApi {
     /// # Errors
     /// 预算耗尽或限流失败。
     pub(crate) async fn acquire_token(&mut self) -> Result<(), ApiError> {
-        self.rate_limiter
-            .acquire()
-            .await
-            .map_err(|err| ApiError::RateLimited(err.to_string()))?;
-        if let Some(store) = &self.budget_store {
-            store.persist(&self.rate_limiter);
-        }
-        Ok(())
+        super::acquire_with_budget(&mut self.rate_limiter, self.budget_store.as_ref()).await
     }
 
     /// `bootstrap`：调 `user/me` 取 `user_id` 并写入 `auth`（§4.1）。

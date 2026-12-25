@@ -45,6 +45,42 @@ fn write_private(path: &Path, text: &str) -> Result<(), String> {
     write_private_bytes(path, text.as_bytes())
 }
 
+/// 读取私有 JSON 文件：缺失返回 `Ok(None)`，错误文案按 `{file_label}` 组装。
+fn load_private<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    file_label: &str,
+) -> Result<Option<T>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text)
+            .map(Some)
+            .map_err(|err| format!("{file_label}解析失败: {err}")),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(format!("读取{file_label}失败: {err}")),
+    }
+}
+
+/// 原子写私有 JSON 文件（0600）：序列化与写入错误按 `item_label` / `file_label` 组装。
+fn save_private<T: serde::Serialize + ?Sized>(
+    path: &Path,
+    value: &T,
+    item_label: &str,
+    file_label: &str,
+) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(value)
+        .map_err(|err| format!("{item_label}序列化失败: {err}"))?;
+    write_private(path, &text).map_err(|err| format!("写入{file_label}失败: {err}"))?;
+    Ok(())
+}
+
+/// 删除私有文件（不存在视为成功）。
+fn clear_private(path: &Path, file_label: &str) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("删除{file_label}失败: {err}")),
+    }
+}
+
 #[cfg(unix)]
 fn write_private_bytes(path: &Path, data: &[u8]) -> Result<(), String> {
     use std::io::Write as _;
@@ -199,13 +235,7 @@ impl SessionStore {
     /// # Errors
     /// IO 或 JSON 解析失败。
     pub fn load(&self) -> Result<Option<SavedSession>, String> {
-        match std::fs::read_to_string(&self.path) {
-            Ok(text) => serde_json::from_str(&text)
-                .map(Some)
-                .map_err(|err| format!("会话文件解析失败: {err}")),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(err) => Err(format!("读取会话文件失败: {err}")),
-        }
+        load_private(&self.path, "会话文件")
     }
 
     /// 写入会话（创建目录；Unix 下文件权限 0600）。
@@ -213,10 +243,7 @@ impl SessionStore {
     /// # Errors
     /// IO 失败。
     pub fn save(&self, session: &SavedSession) -> Result<(), String> {
-        let text = serde_json::to_string_pretty(session)
-            .map_err(|err| format!("会话序列化失败: {err}"))?;
-        write_private(&self.path, &text).map_err(|err| format!("写入会话文件失败: {err}"))?;
-        Ok(())
+        save_private(&self.path, session, "会话", "会话文件")
     }
 
     /// 删除会话文件（不存在视为成功）。
@@ -224,11 +251,7 @@ impl SessionStore {
     /// # Errors
     /// IO 失败。
     pub fn clear(&self) -> Result<(), String> {
-        match std::fs::remove_file(&self.path) {
-            Ok(()) => Ok(()),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(err) => Err(format!("删除会话文件失败: {err}")),
-        }
+        clear_private(&self.path, "会话文件")
     }
 }
 
@@ -298,13 +321,7 @@ impl CreatorSessionStore {
     /// # Errors
     /// IO 或 JSON 解析失败。
     pub fn load(&self) -> Result<Option<SavedCreatorSession>, String> {
-        match std::fs::read_to_string(&self.path) {
-            Ok(text) => serde_json::from_str(&text)
-                .map(Some)
-                .map_err(|err| format!("Creator 会话文件解析失败: {err}")),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(err) => Err(format!("读取 Creator 会话文件失败: {err}")),
-        }
+        load_private(&self.path, "Creator 会话文件")
     }
 
     /// 写入会话（创建目录；Unix 下文件权限 0600）。
@@ -312,11 +329,7 @@ impl CreatorSessionStore {
     /// # Errors
     /// IO 失败。
     pub fn save(&self, session: &SavedCreatorSession) -> Result<(), String> {
-        let text = serde_json::to_string_pretty(session)
-            .map_err(|err| format!("Creator 会话序列化失败: {err}"))?;
-        write_private(&self.path, &text)
-            .map_err(|err| format!("写入 Creator 会话文件失败: {err}"))?;
-        Ok(())
+        save_private(&self.path, session, "Creator 会话", "Creator 会话文件")
     }
 
     /// 删除会话文件（不存在视为成功）。
@@ -324,11 +337,7 @@ impl CreatorSessionStore {
     /// # Errors
     /// IO 失败。
     pub fn clear(&self) -> Result<(), String> {
-        match std::fs::remove_file(&self.path) {
-            Ok(()) => Ok(()),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(err) => Err(format!("删除 Creator 会话文件失败: {err}")),
-        }
+        clear_private(&self.path, "Creator 会话文件")
     }
 }
 
@@ -386,13 +395,7 @@ impl IndexStore {
     /// # Errors
     /// IO 或 JSON 解析失败。
     pub fn load(&self) -> Result<Vec<IndexEntry>, String> {
-        match std::fs::read_to_string(&self.path) {
-            Ok(text) => {
-                serde_json::from_str(&text).map_err(|err| format!("列表索引文件解析失败: {err}"))
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-            Err(err) => Err(format!("读取列表索引文件失败: {err}")),
-        }
+        load_private::<Vec<IndexEntry>>(&self.path, "列表索引文件").map(Option::unwrap_or_default)
     }
 
     /// 写入索引；空列表时删除索引文件（避免旧结果被误用）。
@@ -403,10 +406,7 @@ impl IndexStore {
         if entries.is_empty() {
             return self.clear();
         }
-        let text = serde_json::to_string_pretty(entries)
-            .map_err(|err| format!("列表索引序列化失败: {err}"))?;
-        write_private(&self.path, &text).map_err(|err| format!("写入列表索引失败: {err}"))?;
-        Ok(())
+        save_private(&self.path, entries, "列表索引", "列表索引")
     }
 
     /// 删除索引文件（不存在视为成功）。
@@ -414,11 +414,7 @@ impl IndexStore {
     /// # Errors
     /// IO 失败。
     pub fn clear(&self) -> Result<(), String> {
-        match std::fs::remove_file(&self.path) {
-            Ok(()) => Ok(()),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(err) => Err(format!("删除列表索引文件失败: {err}")),
-        }
+        clear_private(&self.path, "列表索引文件")
     }
 }
 
@@ -471,10 +467,7 @@ impl SearchSessionStore {
     }
 
     fn save_raw(&self, map: &BTreeMap<String, SearchSessionEntry>) -> Result<(), String> {
-        let text = serde_json::to_string_pretty(map)
-            .map_err(|err| format!("搜索会话序列化失败: {err}"))?;
-        write_private(&self.path, &text).map_err(|err| format!("写入搜索会话失败: {err}"))?;
-        Ok(())
+        save_private(&self.path, map, "搜索会话", "搜索会话")
     }
 
     /// 取得或新建 `search_id`，返回 `(search_id, 是否新会话)`。
@@ -602,13 +595,7 @@ impl RiskStore {
     /// # Errors
     /// IO 或 JSON 解析失败。
     pub fn load(&self) -> Result<Option<RiskState>, String> {
-        match std::fs::read_to_string(&self.path) {
-            Ok(text) => serde_json::from_str(&text)
-                .map(Some)
-                .map_err(|err| format!("风控状态文件解析失败: {err}")),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(err) => Err(format!("读取风控状态文件失败: {err}")),
-        }
+        load_private(&self.path, "风控状态文件")
     }
 
     /// 写入状态（创建目录；Unix 下文件权限 0600）。
@@ -616,10 +603,7 @@ impl RiskStore {
     /// # Errors
     /// IO 失败。
     pub fn save(&self, state: &RiskState) -> Result<(), String> {
-        let text = serde_json::to_string_pretty(state)
-            .map_err(|err| format!("风控状态序列化失败: {err}"))?;
-        write_private(&self.path, &text).map_err(|err| format!("写入风控状态文件失败: {err}"))?;
-        Ok(())
+        save_private(&self.path, state, "风控状态", "风控状态文件")
     }
 
     /// 删除状态文件（不存在视为成功）。
@@ -627,11 +611,7 @@ impl RiskStore {
     /// # Errors
     /// IO 失败。
     pub fn clear(&self) -> Result<(), String> {
-        match std::fs::remove_file(&self.path) {
-            Ok(()) => Ok(()),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(err) => Err(format!("删除风控状态文件失败: {err}")),
-        }
+        clear_private(&self.path, "风控状态文件")
     }
 }
 
@@ -681,13 +661,7 @@ impl BudgetStore {
     /// # Errors
     /// IO 或 JSON 解析失败。
     pub fn load(&self) -> Result<Option<BudgetState>, String> {
-        match std::fs::read_to_string(&self.path) {
-            Ok(text) => serde_json::from_str(&text)
-                .map(Some)
-                .map_err(|err| format!("预算状态文件解析失败: {err}")),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(err) => Err(format!("读取预算状态文件失败: {err}")),
-        }
+        load_private(&self.path, "预算状态文件")
     }
 
     /// 写入状态（创建目录；Unix 下文件权限 0600）。
@@ -695,10 +669,7 @@ impl BudgetStore {
     /// # Errors
     /// IO 失败。
     pub fn save(&self, state: &BudgetState) -> Result<(), String> {
-        let text = serde_json::to_string_pretty(state)
-            .map_err(|err| format!("预算状态序列化失败: {err}"))?;
-        write_private(&self.path, &text).map_err(|err| format!("写入预算状态文件失败: {err}"))?;
-        Ok(())
+        save_private(&self.path, state, "预算状态", "预算状态文件")
     }
 
     /// 删除状态文件（不存在视为成功）。
@@ -706,11 +677,7 @@ impl BudgetStore {
     /// # Errors
     /// IO 失败。
     pub fn clear(&self) -> Result<(), String> {
-        match std::fs::remove_file(&self.path) {
-            Ok(()) => Ok(()),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(err) => Err(format!("删除预算状态文件失败: {err}")),
-        }
+        clear_private(&self.path, "预算状态文件")
     }
 
     /// 把已持久化的 `(day, used)` 灌进限流器（文件缺失或损坏时静默跳过）。

@@ -34,6 +34,21 @@ pub use pgy::{CapturedPgyHeaders, PgyCategory, PgyClient};
 pub use push::PushClient;
 pub use qf::QfClient;
 
+/// 取一个限流令牌并把 `(day, used)` 写回预算文件（PC / Creator / 蒲公英 / 千帆共用）。
+pub(crate) async fn acquire_with_budget(
+    limiter: &mut crate::policy::RateLimiter,
+    budget: Option<&crate::store::BudgetStore>,
+) -> Result<(), ApiError> {
+    limiter
+        .acquire()
+        .await
+        .map_err(|err| ApiError::RateLimited(err.to_string()))?;
+    if let Some(store) = budget {
+        store.persist(limiter);
+    }
+    Ok(())
+}
+
 /// 拉取 DS 锚点文档并提取 `getdss()` 值（GET `{security}/api/sec/v1/ds?appId=xhs-pc-web`，8 秒超时，无 Cookie）。
 pub(crate) async fn fetch_dsl(
     http: &crate::http::client::WireClient,

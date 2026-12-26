@@ -194,7 +194,7 @@ fn run_env(args: &[&str], home: &str, extra_env: &[(&str, &str)]) -> (i32, Value
 }
 
 #[test]
-fn skill_install_writes_skill_md() {
+fn skill_install_writes_all_modules_and_preserves_local_profile() {
     let home = temp_home();
     let target = format!("{home}/skills");
     let (code, json, _) = run(
@@ -203,9 +203,36 @@ fn skill_install_writes_skill_md() {
     );
     assert_eq!(code, 0);
     assert_eq!(json["data"]["installed"], true);
-    let skill = std::fs::read_to_string(format!("{target}/SKILL.md")).expect("SKILL.md");
-    assert!(skill.starts_with("---\nname: xhsctl\n"));
-    assert!(skill.contains("xhs_search_notes"), "列出 MCP 工具");
+    assert_eq!(json["data"]["skills"].as_array().unwrap().len(), 8);
+    let tool_skill =
+        std::fs::read_to_string(format!("{target}/xhsctl/SKILL.md")).expect("xhsctl SKILL.md");
+    assert!(tool_skill.starts_with("---\nname: xhsctl\n"));
+    assert!(tool_skill.contains("xhs_search_notes"), "列出 MCP 工具");
+    let voice_skill = std::fs::read_to_string(format!("{target}/xhs-voice/SKILL.md"))
+        .expect("xhs-voice SKILL.md");
+    assert!(voice_skill.contains("本人真实素材"));
+
+    let template = std::path::Path::new(&home).join("operator-profile.template.md");
+    assert!(template.exists(), "缺少本机账号资料空白模板");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&template).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "本机账号资料模板权限应为 0600");
+    }
+    let private_profile = std::path::Path::new(&home).join("operator-profile.md");
+    std::fs::write(&private_profile, "user-authored-profile").expect("写测试私有资料");
+    let (second_code, second, _) = run(
+        &["--format", "json", "skill", "install", "--dir", &target],
+        &home,
+    );
+    assert_eq!(second_code, 0);
+    assert_eq!(second["data"]["profile_template_created"], false);
+    assert_eq!(
+        std::fs::read_to_string(private_profile).unwrap(),
+        "user-authored-profile",
+        "重复安装不能覆盖用户资料"
+    );
 }
 
 #[test]

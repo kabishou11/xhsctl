@@ -726,7 +726,7 @@ fn prompts_and_resources_are_exposed() {
     let list = resources["result"]["resources"]
         .as_array()
         .expect("resources");
-    assert_eq!(list.len(), 4);
+    assert_eq!(list.len(), 10);
     let uris: Vec<&str> = list
         .iter()
         .filter_map(|resource| resource["uri"].as_str())
@@ -734,6 +734,12 @@ fn prompts_and_resources_are_exposed() {
     for expected in [
         "xhsctl://guide",
         "xhsctl://operations",
+        "xhsctl://research",
+        "xhsctl://strategy",
+        "xhsctl://voice",
+        "xhsctl://visual",
+        "xhsctl://publishing",
+        "xhsctl://review",
         "xhsctl://status",
         "xhsctl://doctor",
     ] {
@@ -751,6 +757,17 @@ fn prompts_and_resources_are_exposed() {
     let text = contents[0]["text"].as_str().expect("text");
     assert!(text.contains("xhsctl"));
     assert!(text.contains("xhs_search_notes"));
+
+    client.send(&json!({
+        "jsonrpc": "2.0", "id": 9, "method": "resources/read",
+        "params": {"uri": "xhsctl://voice"}
+    }));
+    let voice = client.read();
+    let voice_text = voice["result"]["contents"][0]["text"]
+        .as_str()
+        .expect("voice skill resource");
+    assert!(voice_text.contains("本人真实素材"));
+    assert!(voice_text.contains("伪造第一人称"));
 
     client.send(&json!({
         "jsonrpc": "2.0", "id": 7, "method": "resources/read",

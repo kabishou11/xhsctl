@@ -725,6 +725,12 @@ fn build_prompt(name: &str, args: &JsonObject) -> Result<String, McpError> {
 /// 资源 URI 常量：`resources()` 与 `read_resource_contents()` 共用，避免两处失同步。
 const RESOURCE_GUIDE: &str = "xhsctl://guide";
 const RESOURCE_OPERATIONS: &str = "xhsctl://operations";
+const RESOURCE_RESEARCH: &str = "xhsctl://research";
+const RESOURCE_STRATEGY: &str = "xhsctl://strategy";
+const RESOURCE_VOICE: &str = "xhsctl://voice";
+const RESOURCE_VISUAL: &str = "xhsctl://visual";
+const RESOURCE_PUBLISHING: &str = "xhsctl://publishing";
+const RESOURCE_REVIEW: &str = "xhsctl://review";
 const RESOURCE_STATUS: &str = "xhsctl://status";
 const RESOURCE_DOCTOR: &str = "xhsctl://doctor";
 
@@ -739,8 +745,32 @@ fn resources() -> Vec<Resource> {
                     .with_description("xhsctl CLI 与 49 个只读 MCP 工具的使用说明和合规边界")
                     .with_mime_type("text/markdown"),
                 Resource::new(RESOURCE_OPERATIONS, "xhsctl-operations")
-                    .with_title("小红书运营 Playbook")
-                    .with_description("账号定位、选题、发布、追踪复盘与合规操作手册")
+                    .with_title("小红书运营流程入口")
+                    .with_description("按需路由到研究、策略、写作、视觉、发布和复盘模块")
+                    .with_mime_type("text/markdown"),
+                Resource::new(RESOURCE_RESEARCH, "xhsctl-research")
+                    .with_title("小红书研究")
+                    .with_description("热点、对标样本与事实边界；只交证据，不代写")
+                    .with_mime_type("text/markdown"),
+                Resource::new(RESOURCE_STRATEGY, "xhsctl-strategy")
+                    .with_title("小红书选题策略")
+                    .with_description("受众、选题角度与可验证假设")
+                    .with_mime_type("text/markdown"),
+                Resource::new(RESOURCE_VOICE, "xhsctl-voice")
+                    .with_title("本人声线写作")
+                    .with_description("本人素材驱动采访、起草和编辑；不伪造经历或观点")
+                    .with_mime_type("text/markdown"),
+                Resource::new(RESOURCE_VISUAL, "xhsctl-visual")
+                    .with_title("小红书视觉制作")
+                    .with_description("封面和图文设计；真实标注素材来源，不套 AI 模板")
+                    .with_mime_type("text/markdown"),
+                Resource::new(RESOURCE_PUBLISHING, "xhsctl-publishing")
+                    .with_title("小红书发布检查")
+                    .with_description("dry-run、发布审查和单次用户授权")
+                    .with_mime_type("text/markdown"),
+                Resource::new(RESOURCE_REVIEW, "xhsctl-review")
+                    .with_title("小红书数据复盘")
+                    .with_description("官方指标、有限结论与可验证的下一步实验")
                     .with_mime_type("text/markdown"),
                 Resource::new(RESOURCE_STATUS, "xhsctl-status")
                     .with_title("当前状态")
@@ -776,6 +806,36 @@ fn read_resource_contents(uri: &str) -> Result<ResourceContents, McpError> {
         .with_mime_type("text/markdown")),
         RESOURCE_OPERATIONS => Ok(ResourceContents::text(
             include_str!("../../../skills/xhs-operations/SKILL.md"),
+            uri,
+        )
+        .with_mime_type("text/markdown")),
+        RESOURCE_RESEARCH => Ok(ResourceContents::text(
+            include_str!("../../../skills/xhs-research/SKILL.md"),
+            uri,
+        )
+        .with_mime_type("text/markdown")),
+        RESOURCE_STRATEGY => Ok(ResourceContents::text(
+            include_str!("../../../skills/xhs-strategy/SKILL.md"),
+            uri,
+        )
+        .with_mime_type("text/markdown")),
+        RESOURCE_VOICE => Ok(ResourceContents::text(
+            include_str!("../../../skills/xhs-voice/SKILL.md"),
+            uri,
+        )
+        .with_mime_type("text/markdown")),
+        RESOURCE_VISUAL => Ok(ResourceContents::text(
+            include_str!("../../../skills/xhs-visual/SKILL.md"),
+            uri,
+        )
+        .with_mime_type("text/markdown")),
+        RESOURCE_PUBLISHING => Ok(ResourceContents::text(
+            include_str!("../../../skills/xhs-publishing/SKILL.md"),
+            uri,
+        )
+        .with_mime_type("text/markdown")),
+        RESOURCE_REVIEW => Ok(ResourceContents::text(
+            include_str!("../../../skills/xhs-review/SKILL.md"),
             uri,
         )
         .with_mime_type("text/markdown")),

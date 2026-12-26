@@ -8,6 +8,15 @@ spikes/**/captures/
 
 # 本地数据与密钥
 *.db
+
+# 本机运营账号资料、声线样本和私有草稿（永不入库）
+/operator-profile.local.md
+/operator-profile.md
+/operator-profile.template.local.md
+/voice-samples.local/
+/content-drafts.local/
+/analytics.local/
+/private-operator-data/
 *.db-shm
 *.db-wal
 .env

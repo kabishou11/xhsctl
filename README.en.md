@@ -12,7 +12,7 @@
   ![Rust](https://img.shields.io/badge/Rust-stable-orange?logo=rust)
   ![MCP](https://img.shields.io/badge/MCP-stdio%20%2B%20HTTP-blue)
   ![Tools](https://img.shields.io/badge/MCP%20tools-49%20read--only-blueviolet)
-  ![Prompts](https://img.shields.io/badge/MCP-4%20prompts%20%2B%204%20resources-9cf)
+  ![Prompts](https://img.shields.io/badge/MCP-4%20prompts%20%2B%2010%20resources-9cf)
   ![OpenCLI](https://img.shields.io/badge/OpenCLI-optional%20bridge%20%2B%20adapter-teal)
   ![Skills](https://img.shields.io/badge/Agent%20skills-2%20bundled-yellow)
   ![License](https://img.shields.io/badge/license-Non--Commercial-red)
@@ -114,7 +114,7 @@ crates/
 ├── xhsctl-core/   # signing/session/HTTP transport/API clients/SQLite/analytics/publish checks/XLSX/video
 └── xhsctl/        # CLI orchestration + MCP service (49 read-only tools)
 docs/              # architecture, behavior specs, upstream parity, comparison, live tests, compliance
-skills/            # Agent Skills (xhsctl usage + xhs-operations playbook)
+skills/            # Modular Agent Skills (tooling, research, strategy, voice, visual, publishing, review)
 packaging/         # Dockerfile
 scripts/           # install script
 spikes/            # signing vectors and benchmarks
@@ -212,7 +212,9 @@ Seven read-only commands: `search / note / comments / profile / creator-stats / 
 
 ### Bundled agent skills
 
-The `skills/` directory carries two drop-in skills ([`xhsctl`](skills/xhsctl/SKILL.md) usage reference, [`xhs-operations`](skills/xhs-operations/SKILL.md) operations playbook — Chinese). Copy them into `~/.agents/skills/`; the MCP resources `xhsctl://guide` / `xhsctl://operations` mirror them and stay current with every binary upgrade.
+The `skills/` directory contains eight decoupled skills: [`xhsctl`](skills/xhsctl/SKILL.md) for tool usage, [`xhs-operations`](skills/xhs-operations/SKILL.md) as a thin workflow router, and six independent research/strategy/voice/visual/publishing/review modules. Run `xhsctl skill install` to install all modules. MCP also exposes separate resources (`xhsctl://research`, `strategy`, `voice`, `visual`, `publishing`, `review`).
+
+**Human voice and privacy:** writing guidance requires first-hand source material and the creator's own writing samples; with no source material, the agent asks questions or returns an outline instead of inventing first-person experiences. A blank operator-profile template is created locally under `$XHSCTL_HOME`; filled profiles, writing samples, account metrics, note links, and drafts must never be committed to GitHub. `.gitignore` protects common local paths; run `scripts/check-public-data.sh` before publishing changes, then manually review the diff.
 
 ---
 
@@ -339,7 +341,7 @@ xhsctl im send <user_id> --content "hello" --yes  # write: single-shot + human c
 xhsctl mcp                                     # stdio
 xhsctl mcp --http 127.0.0.1:8765               # Streamable HTTP (--token optional on loopback only)
 xhsctl mcp --http 0.0.0.0:8765 --token "$(openssl rand -hex 24)"
-xhsctl skill install                           # install SKILL.md to ~/.agents/skills/xhsctl/
+xhsctl skill install                           # install all 8 modules + local blank profile template
 ```
 
 </details>
@@ -377,10 +379,10 @@ Every command supports `--format auto|json|table`: readable tables in a terminal
 
 Six groups: status/self-check, search & discovery, notes & users, research & operations, notifications & creator, engagement & competitors. List/query tools support `limit` / `fields` / `summary` as needed; write operations (likes, comments, follows, DMs, publish submission, Pugongying invites) are **deliberately not exposed over MCP**.
 
-Beyond tools, the server also offers **4 workflow prompts** and **4 local resources** (for clients with prompts/resources support):
+Beyond tools, the server also offers **4 workflow prompts** and **10 local resources** (for clients with prompts/resources support):
 
 - **Prompts**: `xhs-research-brief` (keyword research brief), `xhs-weekly-review` (N-day data review), `xhs-publish-check` (pre-publish checklist), `xhs-account-audit` (account audit) — one-click expandable workflow templates (Chinese).
-- **Resources**: `xhsctl://guide` (full usage guide), `xhsctl://operations` (operations playbook), `xhsctl://status` (live local status JSON), `xhsctl://doctor` (self-check result).
+- **Resources**: `xhsctl://guide`, `xhsctl://operations`, `xhsctl://research`, `xhsctl://strategy`, `xhsctl://voice`, `xhsctl://visual`, `xhsctl://publishing`, `xhsctl://review`, `xhsctl://status`, and `xhsctl://doctor`. Operational modules are independently readable to keep task context focused.
 
 <details>
 <summary><b>All 49 read-only tools</b></summary>
@@ -502,35 +504,16 @@ cargo test -p xhsctl-core --lib pc_login_chain -- --ignored
 ---
 
 <a id="community"></a>
-## Community
+## Community & Feedback
 
-**WeChat group: `xhsctl · AI Agent 与小红书实战群`**
-
-Topics: xhsctl install/usage/MCP wiring/protocol & signing questions, AI agents and open-source tooling, compliant Xiaohongshu operations and data reviews.
-Not welcome: gray-market activity, engagement pods, proxy pools/captcha bypass, spam ads, off-site funneling.
-
-**How to join:** scan the group QR code below; or start with [Issues](https://github.com/kabishou11/xhsctl/issues).
-
-<div align="center">
-  <img src="./docs/assets/community-qr.png" width="280" alt="xhsctl community WeChat QR code">
-  <p><sub>The group QR code is valid until 2026-12-31; if expired, please open an <a href="https://github.com/kabishou11/xhsctl/issues">Issue</a> to nudge the author for a new one.</sub></p>
-</div>
+Please use [GitHub Issues](https://github.com/kabishou11/xhsctl/issues) for bug reports, usage questions, and feedback, or submit a Pull Request. To protect the maintainer's personal account privacy, this repository no longer publishes personal social-group or payment QR codes.
 
 ---
 
 <a id="sponsor"></a>
-## Sponsor
+## Support
 
-If xhsctl helps you, a ⭐ **Star / Watch**, an **Issue / PR**, or a small tip for the author's next milk tea are all appreciated (entirely optional):
-
-<div align="center">
-  <img src="./docs/assets/donate-alipay.jpg" width="300" alt="Alipay tip QR code">
-  &nbsp;&nbsp;&nbsp;
-  <img src="./docs/assets/donate-wechat.jpg" width="300" alt="WeChat Pay tip QR code">
-  <p><sub>Alipay &nbsp;·&nbsp; WeChat Pay</sub></p>
-</div>
-
-> Tips are voluntary only; sponsorship never changes features or licensing. This project is non-commercial study-ware — no paid services, no revenue promises.
+A ⭐ **Star / Watch**, an **Issue / PR**, or helping improve the docs is appreciated. This project is non-commercial study-ware — no paid services or revenue promises.
 
 ---
 

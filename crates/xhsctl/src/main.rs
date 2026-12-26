@@ -110,9 +110,9 @@ enum McpAction {
 /// 技能子命令。
 #[derive(Subcommand)]
 enum SkillAction {
-    /// 安装 SKILL.md 到 ~/.agents/skills/xhsctl/
+    /// 安装全部内置技能到 ~/.agents/skills/，并创建空白本机账号资料模板
     Install {
-        /// 目标目录（缺省 ~/.agents/skills/xhsctl）
+        /// 技能根目录（缺省 ~/.agents/skills/；技能按名称安装到子目录）
         #[arg(long)]
         dir: Option<String>,
     },
@@ -5997,8 +5997,40 @@ fn cmd_config(action: &ConfigAction) -> Result<(Value, Value), CtlError> {
     }
 }
 
-/// 内嵌的 SKILL.md（`skills/xhsctl/SKILL.md`）。
-const SKILL_MD: &str = include_str!("../../../skills/xhsctl/SKILL.md");
+/// 内嵌的技能文件；`skill install` 与 MCP Resources 共用仓库源文件。
+const SKILL_FILES: &[(&str, &str)] = &[
+    ("xhsctl", include_str!("../../../skills/xhsctl/SKILL.md")),
+    (
+        "xhs-operations",
+        include_str!("../../../skills/xhs-operations/SKILL.md"),
+    ),
+    (
+        "xhs-research",
+        include_str!("../../../skills/xhs-research/SKILL.md"),
+    ),
+    (
+        "xhs-strategy",
+        include_str!("../../../skills/xhs-strategy/SKILL.md"),
+    ),
+    (
+        "xhs-voice",
+        include_str!("../../../skills/xhs-voice/SKILL.md"),
+    ),
+    (
+        "xhs-visual",
+        include_str!("../../../skills/xhs-visual/SKILL.md"),
+    ),
+    (
+        "xhs-publishing",
+        include_str!("../../../skills/xhs-publishing/SKILL.md"),
+    ),
+    (
+        "xhs-review",
+        include_str!("../../../skills/xhs-review/SKILL.md"),
+    ),
+];
+const OPERATOR_PROFILE_TEMPLATE: &str =
+    include_str!("../../../skills/xhs-operations/profile-template.md");
 
 fn home_dir() -> std::path::PathBuf {
     std::env::var("HOME").map_or_else(|_| std::path::PathBuf::from("."), std::path::PathBuf::from)
@@ -6173,24 +6205,69 @@ fn cmd_mcp_install(client: &str) -> Result<(Value, Value), CtlError> {
     Ok((json!({"clients": results}), json!({"count": count})))
 }
 
+fn create_private_profile_template(path: &Path) -> Result<bool, CtlError> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|err| CtlError::failure(format!("创建本机资料目录失败: {err}")))?;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    match options.open(path) {
+        Ok(mut file) => {
+            file.write_all(OPERATOR_PROFILE_TEMPLATE.as_bytes())
+                .map_err(|err| CtlError::failure(format!("写本机账号资料模板失败: {err}")))?;
+            Ok(true)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(err) => Err(CtlError::failure(format!(
+            "创建本机账号资料模板失败: {err}"
+        ))),
+    }
+}
+
 fn cmd_skill_install(dir: Option<&str>) -> Result<(Value, Value), CtlError> {
-    let target_dir = match dir {
+    let target_root = match dir {
         Some(dir) => std::path::PathBuf::from(dir),
-        None => home_dir().join(".agents/skills/xhsctl"),
+        None => home_dir().join(".agents/skills"),
     };
-    std::fs::create_dir_all(&target_dir)
-        .map_err(|err| CtlError::failure(format!("创建技能目录失败: {err}")))?;
-    let path = target_dir.join("SKILL.md");
-    write_text_file(&path, SKILL_MD, "写 SKILL.md ")?;
-    let path_text = path.display().to_string();
+    let mut installed = Vec::with_capacity(SKILL_FILES.len());
+    for (name, contents) in SKILL_FILES {
+        let skill_dir = target_root.join(name);
+        std::fs::create_dir_all(&skill_dir)
+            .map_err(|err| CtlError::failure(format!("创建技能目录失败: {err}")))?;
+        let path = skill_dir.join("SKILL.md");
+        write_text_file(&path, contents, "写 SKILL.md ")?;
+        installed.push(json!({"name": name, "path": path.display().to_string()}));
+    }
+
+    let profile_home = std::env::var_os("XHSCTL_HOME")
+        .map_or_else(|| home_dir().join(".xhsctl"), std::path::PathBuf::from);
+    let profile_template = profile_home.join("operator-profile.template.md");
+    let template_created = create_private_profile_template(&profile_template)?;
+    let audit_target = target_root.display().to_string();
     write_audit(
         "skill_install",
-        &path_text,
-        "{}",
+        &audit_target,
+        &json!({"skills": installed.len(), "profile_template_created": template_created})
+            .to_string(),
         "success",
-        "SKILL.md written",
+        "built-in skills installed",
     )?;
-    Ok((json!({"installed": true, "path": path_text}), json!({})))
+    Ok((
+        json!({
+            "installed": true,
+            "skills": installed,
+            "profile_template": profile_template.display().to_string(),
+            "profile_template_created": template_created,
+            "note": "账号资料模板仅在本机创建；填入个人信息后请勿提交到 GitHub"
+        }),
+        json!({"count": SKILL_FILES.len()}),
+    ))
 }
 
 fn creator_login_err(err: CreatorLoginError) -> CtlError {

@@ -68,7 +68,7 @@ xhsctl im inbox --limit 20                          # 私信未读会话 + 待�
 
 | 场景 | 命令 |
 |---|---|
-| 登录（扫码 / 手机 / Cookie） | `xhsctl login`（终端渲染二维码）、`login --phone 138...`、`login --cookie <文件或字符串>` |
+| 登录（扫码 / 手机 / Cookie） | `xhsctl login`（终端二维码）、`login --qr-out login.svg`（另存扫码图）、`login --phone 138...`、`login --cookie <文件或字符串>` |
 | 状态 / 自检 / 配置 | `xhsctl status`、`doctor`、`config show` |
 | 搜索（6 维筛选） | `xhsctl search "关键词" [--sort 0..4] [--note-type 0..2] [--note-time 0..3] [--note-range 0..3] [--distance 0..2] [--geo JSON] [--limit N]` |
 | 搜索用户 / 联想 / onebox / 筛选 | `search "词" --users`、`discover onebox "词"`、`discover filter "词" --search-id <id>` |
@@ -84,7 +84,7 @@ xhsctl im inbox --limit 20                          # 私信未读会话 + 待�
 | 素材 / 发布历史 | `asset add|scan|list|remove`、`creator history`、`creator publish ... [--asset-ids 1,2]`、`creator retry <id> --yes`（复用已上传 fileIds 重试提交） |
 | 通知 / 私信 / 直播 | `notify unread|mentions|likes|connections|inbox`、`im chats|history|unread|following|inbox`、`live categories|square|room|listen` |
 | 下载去水印 | `xhsctl download <url> --out dir` |
-| 审计 / 风控 | `xhsctl audit list`、`risk status|verify|clear`（`risk verify --qr` 官方 redcaptcha 扫码验证） |
+| 审计 / 风控 | `xhsctl audit list`、`risk status|verify|clear`（`risk verify --qr` 官方 redcaptcha 扫码验证；`risk verify --qr-out verify.svg` 同时保存 SVG） |
 | OpenCLI 桥（可选） | `xhsctl ext status`、`xhsctl ext opencli xiaohongshu <只读命令>`（白名单只读桥接）、`xhsctl ask "问题"`（点点问答，聚合小红书真实帖）；需另装 `npm install -g @jackwener/opencli`，未安装不影响 xhsctl 本体 |
 | 终端体验 | `xhsctl completions bash|zsh|fish|powershell|elvish` 输出补全脚本（直接写 stdout） |
 | MCP | `xhsctl mcp`（stdio）、`xhsctl mcp --http 127.0.0.1:8765`（非回环需 `--token`） |
@@ -155,5 +155,6 @@ xhsctl im inbox --limit 20                          # 私信未读会话 + 待�
 - 若 `user`/`user --notes` 返回 406（XYS_ 被拒），可显式加 `--sign-format xyw`（只对 `user_posted`/`otherinfo`/`like`/`collect` 生效）；不确定时保持默认。
 - 只读查询为主；`creator publish` / `im send` 必须先得到用户明确同意再加 `--yes`（单次执行、留审计）。
 - 定时刷新不要做后台循环：需要时手动运行 `xhsctl track --all`（单次幂等）。
-- 数据在 `~/.xhsctl/`（`session.json`、`creator_session.json`、`risk.json`、`budget.json`、`xhsctl.db`、`covers/`），勿外传。
+- 数据在 `~/.xhsctl/`（`session.json`、`creator_session.json`、`risk.json`、`budget.json`、`xhsctl.db`、`covers/`），勿外传。个人运营资料、声线样本和指标也只留本机 `$XHSCTL_HOME/operator-profile.md` 与私有目录，不得复制到项目仓库、Issue、PR 或公共报告。
+- `xhsctl skill install` 安装全部内置模块到 `~/.agents/skills/`，并仅在不存在时生成空白 `$XHSCTL_HOME/operator-profile.template.md`；模板不含任何账号预填信息。
 - 项目主页：https://github.com/kabishou11/xhsctl

@@ -12,7 +12,7 @@
   ![Rust](https://img.shields.io/badge/Rust-stable-orange?logo=rust)
   ![MCP](https://img.shields.io/badge/MCP-stdio%20%2B%20HTTP-blue)
   ![Tools](https://img.shields.io/badge/MCP%20tools-49%20read--only-blueviolet)
-  ![Prompts](https://img.shields.io/badge/MCP-4%20prompts%20%2B%204%20resources-9cf)
+  ![Prompts](https://img.shields.io/badge/MCP-4%20prompts%20%2B%2010%20resources-9cf)
   ![OpenCLI](https://img.shields.io/badge/OpenCLI-optional%20bridge%20%2B%20adapter-teal)
   ![Skills](https://img.shields.io/badge/Agent%20skills-2%20bundled-yellow)
   ![License](https://img.shields.io/badge/license-Non--Commercial-red)
@@ -114,7 +114,7 @@ crates/
 ├── xhsctl-core/   # 签名/会话/HTTP 传输/API 客户端/SQLite/分析/发布检查/XLSX/视频
 └── xhsctl/        # CLI 命令编排 + MCP 服务（49 个只读工具）
 docs/              # 架构、行为规格、上游对照、竞品分析、真实账号实测、合规
-skills/            # Agent Skill（xhsctl 工具用法 + xhs-operations 运营 playbook）
+skills/            # Agent Skills（工具、研究、策略、本人声线、视觉、发布与复盘解耦）
 packaging/         # Dockerfile
 scripts/           # 安装脚本
 spikes/            # 签名向量与基准
@@ -212,7 +212,9 @@ opencli xhsctl creator-stats --period seven
 
 ### 随二进制分发的 Agent Skills
 
-仓库 `skills/` 下带两份即插即用技能（[`xhsctl`](skills/xhsctl/SKILL.md) 用法速查、[`xhs-operations`](skills/xhs-operations/SKILL.md) 运营 playbook），复制进 `~/.agents/skills/` 即可；MCP 资源 `xhsctl://guide` / `xhsctl://operations` 与其同源，升级二进制即自动更新。
+仓库 `skills/` 下的 8 个技能按职责解耦：[`xhsctl`](skills/xhsctl/SKILL.md) 工具用法、[`xhs-operations`](skills/xhs-operations/SKILL.md) 流程入口，以及 research / strategy / voice / visual / publishing / review 六个运营模块。运行 `xhsctl skill install` 一次安装全部模块；MCP 也按模块提供独立资源 URI（`xhsctl://research`、`strategy`、`voice`、`visual`、`publishing`、`review`）。
+
+**减少 AI 腔与保护账号隐私：** 写作技能要求本人一手素材和表达样本；缺少素材时先采访或给结构稿，不编第一人称经历、口头禅和实测数据。账号资料模板只在本机 `$XHSCTL_HOME/operator-profile.template.md` 生成，填好的 profile、样本、账号指标、笔记链接与草稿不得提交到 GitHub；常见私有路径已配置 `.gitignore`，提交前可运行 `scripts/check-public-data.sh`（仍需人工复核）。
 
 ---
 
@@ -341,7 +343,7 @@ xhsctl im send <user_id> --content "你好" --yes  # 写操作：单次 + 人工
 xhsctl mcp                                     # stdio
 xhsctl mcp --http 127.0.0.1:8765               # Streamable HTTP（仅回环可省略 --token）
 xhsctl mcp --http 0.0.0.0:8765 --token "$(openssl rand -hex 24)"
-xhsctl skill install                           # 安装 SKILL.md 到 ~/.agents/skills/xhsctl/
+xhsctl skill install                           # 安装全部 8 个模块 + 本机私有资料空白模板
 ```
 
 </details>
@@ -379,10 +381,10 @@ xhsctl skill install                           # 安装 SKILL.md 到 ~/.agents/s
 
 覆盖 6 类：状态/自检、搜索与发现、笔记与用户、调研与运营、通知与创作、私域与竞品。列表/检索类工具按需支持 `limit` / `fields` / `summary`；写操作（点赞、评论、关注、私信发送、发布提交、蒲公英邀请）**刻意不在 MCP 暴露**。
 
-除工具外，服务器还提供 **4 个工作流 Prompts** 与 **4 个本地 Resources**（支持 prompts/resources 能力的客户端可用）：
+除工具外，服务器还提供 **4 个工作流 Prompts** 与 **10 个本地 Resources**（支持 prompts/resources 能力的客户端可用）：
 
-- **Prompts**：`xhs-research-brief`（关键词调研简报）、`xhs-weekly-review`（N 天数据复盘）、`xhs-publish-check`（发布前检查单）、`xhs-account-audit`（账号体检）——把常用运营流程做成一键展开的中文提示词模板。
-- **Resources**：`xhsctl://guide`（使用指南全文）、`xhsctl://operations`（运营 playbook）、`xhsctl://status`（实时本地状态 JSON）、`xhsctl://doctor`（自检结果）。
+- **Prompts**：`xhs-research-brief`（关键词调研简报）、`xhs-weekly-review`（N 天数据复盘）、`xhs-publish-check`（发布前检查单）、`xhs-account-audit`（账号体检）。
+- **Resources**：`xhsctl://guide`、`xhsctl://operations`、`xhsctl://research`、`xhsctl://strategy`、`xhsctl://voice`、`xhsctl://visual`、`xhsctl://publishing`、`xhsctl://review`，以及 `xhsctl://status` / `xhsctl://doctor`。运营模块可独立读取，避免每个任务都加载全量 playbook。
 
 <details>
 <summary><b>查看全部 49 个只读工具</b></summary>
@@ -504,35 +506,16 @@ cargo test -p xhsctl-core --lib pc_login_chain -- --ignored
 ---
 
 <a id="community"></a>
-## 交流群 / Community
+## 社区与反馈 / Community
 
-**群名：`xhsctl · AI Agent 与小红书实战群`**
-
-交流范围：`xhsctl` 安装/使用/MCP 接入/协议签名问题、AI Agent 与开源工具、小红书合规运营与数据复盘。  
-不欢迎：黑灰产、刷量/互赞、代理池/验证码绕过、广告刷屏与站外引流。
-
-**加入方式：** 直接扫描下方群二维码加入；也欢迎先在 [Issues](https://github.com/kabishou11/xhsctl/issues) 提问或反馈。
-
-<div align="center">
-  <img src="./docs/assets/community-qr.png" width="280" alt="xhsctl · AI Agent 与小红书实战群 群二维码">
-  <p><sub>群二维码有效期至 2026-12-31；如提示过期，欢迎在 <a href="https://github.com/kabishou11/xhsctl/issues">Issues</a> 留言或提醒作者更新。</sub></p>
-</div>
+欢迎通过 [GitHub Issues](https://github.com/kabishou11/xhsctl/issues) 报告问题、讨论使用方式，或提交 Pull Request。为保护维护者个人账号隐私，仓库不再公开个人社交群二维码或收款码。
 
 ---
 
 <a id="sponsor"></a>
 ## 支持本项目 / Sponsor
 
-如果 `xhsctl` 对你有帮助，欢迎 ⭐ **Star / Watch**、提 **Issue / PR**，或请作者喝一杯奶茶（自愿支持）：
-
-<div align="center">
-  <img src="./docs/assets/donate-alipay.jpg" width="300" alt="支付宝收款码">
-  &nbsp;&nbsp;&nbsp;
-  <img src="./docs/assets/donate-wechat.jpg" width="300" alt="微信收款码">
-  <p><sub>支付宝 &nbsp;·&nbsp; 微信</sub></p>
-</div>
-
-> 收款码仅用于自愿支持；交流群入口见上方，支持不影响功能与许可。本项目为非商用学习许可，不提供付费服务或收益承诺。
+欢迎 ⭐ **Star / Watch**、提 **Issue / PR**。本项目为非商用学习许可，不提供付费服务或收益承诺。
 
 ---
 
@@ -582,5 +565,5 @@ cargo test -p xhsctl-core --lib pc_login_chain -- --ignored
 - [基准方法](docs/benchmark.md)
 - [代码审查记录](docs/code-review.md)
 - [行为规格（`docs/spec/`）](docs/spec/00-overview.md)
-- [Agent Skill：工具用法](skills/xhsctl/SKILL.md)
-- [Agent Skill：运营 Playbook](skills/xhs-operations/SKILL.md)
+- [Agent Skills：模块列表与隐私/声线原则](skills/README.md)
+- [工具用法](skills/xhsctl/SKILL.md) · [运营流程入口](skills/xhs-operations/SKILL.md) · [本人声线写作](skills/xhs-voice/SKILL.md)

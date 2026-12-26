@@ -506,16 +506,35 @@ cargo test -p xhsctl-core --lib pc_login_chain -- --ignored
 ---
 
 <a id="community"></a>
-## 社区与反馈 / Community
+## 交流群 / Community
 
-欢迎通过 [GitHub Issues](https://github.com/kabishou11/xhsctl/issues) 报告问题、讨论使用方式，或提交 Pull Request。为保护维护者个人账号隐私，仓库不再公开个人社交群二维码或收款码。
+**群名：`xhsctl · AI Agent 与小红书实战群`**
+
+交流范围：`xhsctl` 安装/使用/MCP 接入/协议签名问题、AI Agent 与开源工具、小红书合规运营与数据复盘。
+不欢迎：黑灰产、刷量/互赞、代理池/验证码绕过、广告刷屏与站外引流。
+
+**加入方式：** 直接扫描下方群二维码加入；也欢迎先在 [Issues](https://github.com/kabishou11/xhsctl/issues) 提问或反馈。
+
+<div align="center">
+  <img src="./docs/assets/community-qr.png" width="280" alt="xhsctl · AI Agent 与小红书实战群 群二维码">
+  <p><sub>群二维码有效期至 2026-12-31；如提示过期，欢迎在 <a href="https://github.com/kabishou11/xhsctl/issues">Issues</a> 留言或提醒作者更新。</sub></p>
+</div>
 
 ---
 
 <a id="sponsor"></a>
 ## 支持本项目 / Sponsor
 
-欢迎 ⭐ **Star / Watch**、提 **Issue / PR**。本项目为非商用学习许可，不提供付费服务或收益承诺。
+如果 `xhsctl` 对你有帮助，欢迎 ⭐ **Star / Watch**、提 **Issue / PR**，或请作者喝一杯奶茶（自愿支持）：
+
+<div align="center">
+  <img src="./docs/assets/donate-alipay.jpg" width="300" alt="支付宝收款码">
+  &nbsp;&nbsp;&nbsp;
+  <img src="./docs/assets/donate-wechat.jpg" width="300" alt="微信收款码">
+  <p><sub>支付宝 &nbsp;·&nbsp; 微信</sub></p>
+</div>
+
+> 收款码仅用于自愿支持；交流群入口见上方，支持不影响功能与许可。本项目为非商用学习许可，不提供付费服务或收益承诺。
 
 ---
 

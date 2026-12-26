@@ -258,6 +258,8 @@ docker run --rm -it -v xhsctl-data:/data xhsctl --help
 ```bash
 # ① 登录（扫码 / 手机号 / Cookie 导入）并自检
 xhsctl login
+# 无头/远程环境：把二维码另存为 SVG 图片，浏览器打开即可扫码
+# xhsctl login --qr-out login.svg && xhsctl creator login --qr-out creator.svg
 xhsctl doctor
 
 # ② 只读调研：搜索 + 互动分布 + 标题词频 + 选题入库

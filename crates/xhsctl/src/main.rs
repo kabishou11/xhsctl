@@ -132,6 +132,9 @@ enum CreatorAction {
         /// 手机区号
         #[arg(long, default_value = "86")]
         zone: String,
+        /// 扫码时把二维码另存为 SVG 图片文件（无头/远程扫码用；仅扫码模式）
+        #[arg(long)]
+        qr_out: Option<PathBuf>,
     },
     /// 查看 Creator 会话状态
     Status,
@@ -411,6 +414,9 @@ enum RiskAction {
         /// 启动官方二维码验证流程（需要已登录会话与待验证的 461/471 记录）
         #[arg(long)]
         qr: bool,
+        /// 把验证二维码另存为 SVG 图片文件（无头/远程扫码用；给出时等同 --qr）
+        #[arg(long)]
+        qr_out: Option<PathBuf>,
     },
     /// 人工验证完成后解除暂停并启用限流减半
     Clear,
@@ -811,6 +817,9 @@ enum Command {
         /// Cookie 导入（文件路径或 "a1=...; web_session=..." 字符串）
         #[arg(long)]
         cookie: Option<String>,
+        /// 扫码时把二维码另存为 SVG 图片文件（无头/远程扫码用；仅扫码模式）
+        #[arg(long)]
+        qr_out: Option<PathBuf>,
     },
     /// 清除本地会话
     Logout,
@@ -1625,7 +1634,17 @@ async fn run(cli: Cli) -> Result<(Value, Value), CtlError> {
             code,
             zone,
             cookie,
-        } => cmd_login(phone.as_deref(), code.as_deref(), &zone, cookie.as_deref()).await,
+            qr_out,
+        } => {
+            cmd_login(
+                phone.as_deref(),
+                code.as_deref(),
+                &zone,
+                cookie.as_deref(),
+                qr_out.as_deref(),
+            )
+            .await
+        }
         Command::Logout => {
             SessionStore::default_location()
                 .clear()
@@ -2091,7 +2110,7 @@ pub(crate) fn risk_status_data() -> Result<Value, CtlError> {
 
 /// 官方 redcaptcha 二维码验证（人工用 App 扫码确认；成功后解除本地暂停并启用限流减半）。
 #[expect(clippy::too_many_lines)]
-async fn cmd_risk_verify_qr() -> Result<(Value, Value), CtlError> {
+async fn cmd_risk_verify_qr(qr_out: Option<&Path>) -> Result<(Value, Value), CtlError> {
     let store = RiskStore::default_location();
     let mut state = store.load().map_err(store_err)?.unwrap_or_default();
     let Some(verify_uuid) = state.verify_uuid.clone().filter(|value| !value.is_empty()) else {
@@ -2147,7 +2166,7 @@ async fn cmd_risk_verify_qr() -> Result<(Value, Value), CtlError> {
         let qr_url = format!(
             "https://www.xiaohongshu.com/web-login/qrcode-transfer?rid={rid}&verifyUuid={verify_uuid}&verifyType={verify_type}"
         );
-        log_qr(&qr_url);
+        log_qr(&qr_url, qr_out);
         loop {
             if Instant::now() >= deadline {
                 return Err(CtlError::failure(
@@ -2201,9 +2220,9 @@ async fn cmd_risk(action: &RiskAction) -> Result<(Value, Value), CtlError> {
     let store = RiskStore::default_location();
     match action {
         RiskAction::Status => Ok((risk_status_data()?, json!({}))),
-        RiskAction::Verify { qr } => {
-            if *qr {
-                return cmd_risk_verify_qr().await;
+        RiskAction::Verify { qr, qr_out } => {
+            if *qr || qr_out.is_some() {
+                return cmd_risk_verify_qr(qr_out.as_deref()).await;
             }
             let state = store.load().map_err(store_err)?.unwrap_or_default();
             Ok((
@@ -2287,12 +2306,45 @@ fn render_qr_half_blocks(text: &str) -> Option<String> {
     Some(out)
 }
 
-fn log_qr(url: &str) {
+/// 把登录链接渲染为 SVG 二维码字符串（480×480，带 quiet zone 便于扫码识别）。
+fn qr_svg_string(url: &str) -> Option<String> {
+    let code =
+        qrcode::QrCode::with_error_correction_level(url.as_bytes(), qrcode::EcLevel::M).ok()?;
+    Some(
+        code.render::<qrcode::render::svg::Color>()
+            .min_dimensions(480, 480)
+            .quiet_zone(true)
+            .build(),
+    )
+}
+
+/// 把二维码 SVG 写入文件（父目录不存在时创建）。
+fn write_qr_image(url: &str, path: &Path) -> std::io::Result<()> {
+    let svg = qr_svg_string(url)
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "二维码生成失败"))?;
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, svg)
+}
+
+fn log_qr(url: &str, qr_out: Option<&Path>) {
     log("请使用小红书 App 扫描以下二维码：");
     if let Some(rendered) = render_qr_half_blocks(url) {
         eprint!("{rendered}");
     }
     log(url);
+    if let Some(path) = qr_out {
+        // 图片写入失败不中断登录：终端二维码与链接仍可扫码，只告警。
+        match write_qr_image(url, path) {
+            Ok(()) => log(&format!("二维码图片已写入: {}", path.display())),
+            Err(err) => log(&format!(
+                "警告：二维码图片写入失败（{err}），请改用终端二维码或上方链接扫码"
+            )),
+        }
+    }
 }
 
 fn read_code_from_stdin() -> Result<String, CtlError> {
@@ -2313,14 +2365,18 @@ async fn cmd_login(
     code: Option<&str>,
     zone: &str,
     cookie: Option<&str>,
+    qr_out: Option<&Path>,
 ) -> Result<(Value, Value), CtlError> {
+    if qr_out.is_some() && (phone.is_some() || cookie.is_some()) {
+        return Err(CtlError::usage("--qr-out 仅适用于扫码登录"));
+    }
     if let Some(cookie) = cookie {
         return cmd_login_cookie(cookie).await;
     }
     if let Some(phone) = phone {
         return cmd_login_phone(phone, code, zone).await;
     }
-    cmd_login_qrcode().await
+    cmd_login_qrcode(qr_out).await
 }
 
 async fn cmd_login_cookie(cookie_arg: &str) -> Result<(Value, Value), CtlError> {
@@ -2439,7 +2495,7 @@ async fn save_pc_session(client: &PcLoginClient, login_source: &str) -> Result<S
     Ok(user_id)
 }
 
-async fn cmd_login_qrcode() -> Result<(Value, Value), CtlError> {
+async fn cmd_login_qrcode(qr_out: Option<&Path>) -> Result<(Value, Value), CtlError> {
     let mut client = PcLoginClient::new().map_err(|err| login_err(&err))?;
     let vm = WebsectigaVm::new();
     log("[1/5] 正在初始化匿名设备...");
@@ -2473,7 +2529,7 @@ async fn cmd_login_qrcode() -> Result<(Value, Value), CtlError> {
         .ensure_webprofile()
         .await
         .map_err(|err| login_err(&err))?;
-    log_qr(&qr.qr_url);
+    log_qr(&qr.qr_url, qr_out);
     log("[4/5] 等待扫码和手机确认...");
     let deadline = Instant::now() + Duration::from_secs(180);
     loop {
@@ -6476,9 +6532,19 @@ pub(crate) async fn creator_notes_metrics_data(
 )]
 async fn cmd_creator(action: CreatorAction) -> Result<(Value, Value), CtlError> {
     match action {
-        CreatorAction::Login { phone, code, zone } => match phone.as_deref() {
-            Some(phone) => cmd_creator_login_phone(phone, code.as_deref(), &zone).await,
-            None => cmd_creator_login_qr().await,
+        CreatorAction::Login {
+            phone,
+            code,
+            zone,
+            qr_out,
+        } => match phone.as_deref() {
+            Some(phone) => {
+                if qr_out.is_some() {
+                    return Err(CtlError::usage("--qr-out 仅适用于扫码登录"));
+                }
+                cmd_creator_login_phone(phone, code.as_deref(), &zone).await
+            }
+            None => cmd_creator_login_qr(qr_out.as_deref()).await,
         },
         CreatorAction::Status => cmd_creator_status(),
         CreatorAction::Logout => {
@@ -6668,17 +6734,27 @@ async fn cmd_creator_login_phone(
     persist_creator_session(&client, &info, "phone")
 }
 
-async fn cmd_creator_login_qr() -> Result<(Value, Value), CtlError> {
+async fn cmd_creator_login_qr(qr_out: Option<&Path>) -> Result<(Value, Value), CtlError> {
     let mut client = CreatorLoginClient::new().map_err(creator_login_err)?;
     let vm = WebsectigaVm::new();
     log("[1/5] 正在初始化 Creator 匿名设备并完成安全引导...");
     let cookies = client
         .qrcode_login(&vm, &mut |qr| {
             log("[3/5] 请使用小红书 App 扫描以下二维码：");
+            // log_qr 内部还会打印同句提示，Creator 步骤行保留在前、其余复用同一实现；
+            // 这里直接走 log_qr 的渲染/落盘部分，避免重复渲染两遍。
             if let Some(rendered) = render_qr_half_blocks(&qr.qr_url) {
                 eprint!("{rendered}");
             }
             log(&qr.qr_url);
+            if let Some(path) = qr_out {
+                match write_qr_image(&qr.qr_url, path) {
+                    Ok(()) => log(&format!("二维码图片已写入: {}", path.display())),
+                    Err(err) => log(&format!(
+                        "警告：二维码图片写入失败（{err}），请改用终端二维码或上方链接扫码"
+                    )),
+                }
+            }
             log("[4/5] 等待扫码和手机确认...");
         })
         .await
@@ -8063,6 +8139,33 @@ async fn cmd_im(action: ImAction) -> Result<(Value, Value), CtlError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn qr_svg_string_is_scaled_svg_document() {
+        let svg = qr_svg_string("https://www.xiaohongshu.com/mobile/login?qrId=1&ruleId=4")
+            .expect("登录链接应能生成二维码 SVG");
+        assert!(svg.contains("<svg"), "应为 SVG 文档: {svg}");
+        let width: u32 = svg
+            .split("width=\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .and_then(|text| text.parse().ok())
+            .expect("SVG 应带 width 属性");
+        assert!(width >= 480, "应按 min_dimensions 放大，实际 width={width}");
+        assert!(svg.contains("</svg>"), "SVG 应闭合: {svg}");
+    }
+
+    #[test]
+    fn write_qr_image_creates_parent_dirs_and_file() {
+        let base = std::env::temp_dir().join(format!("xhsctl-qr-out-test-{}", std::process::id()));
+        let path = base.join("nested").join("login.svg");
+        let _ = std::fs::remove_dir_all(&base);
+        write_qr_image("https://example.com/login?qrId=2", &path)
+            .expect("应能创建父目录并写入 SVG");
+        let content = std::fs::read_to_string(&path).expect("写入后应可读");
+        assert!(content.contains("<svg"));
+        std::fs::remove_dir_all(&base).expect("清理测试目录");
+    }
 
     #[test]
     fn csv_field_escapes_quotes_and_formulas() {

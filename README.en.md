@@ -504,16 +504,35 @@ cargo test -p xhsctl-core --lib pc_login_chain -- --ignored
 ---
 
 <a id="community"></a>
-## Community & Feedback
+## Community
 
-Please use [GitHub Issues](https://github.com/kabishou11/xhsctl/issues) for bug reports, usage questions, and feedback, or submit a Pull Request. To protect the maintainer's personal account privacy, this repository no longer publishes personal social-group or payment QR codes.
+**WeChat group: `xhsctl · AI Agent 与小红书实战群`**
+
+Topics: xhsctl install/usage/MCP wiring/protocol & signing questions, AI agents and open-source tooling, compliant Xiaohongshu operations and data reviews.
+Not welcome: gray-market activity, engagement pods, proxy pools/captcha bypass, spam ads, off-site funneling.
+
+**How to join:** scan the group QR code below; or start with [Issues](https://github.com/kabishou11/xhsctl/issues).
+
+<div align="center">
+  <img src="./docs/assets/community-qr.png" width="280" alt="xhsctl community WeChat QR code">
+  <p><sub>The group QR code is valid until 2026-12-31; if expired, please open an <a href="https://github.com/kabishou11/xhsctl/issues">Issue</a> to nudge the author for a new one.</sub></p>
+</div>
 
 ---
 
 <a id="sponsor"></a>
-## Support
+## Sponsor
 
-A ⭐ **Star / Watch**, an **Issue / PR**, or helping improve the docs is appreciated. This project is non-commercial study-ware — no paid services or revenue promises.
+If xhsctl helps you, a ⭐ **Star / Watch**, an **Issue / PR**, or a small tip for the author's next milk tea are all appreciated (entirely optional):
+
+<div align="center">
+  <img src="./docs/assets/donate-alipay.jpg" width="300" alt="Alipay tip QR code">
+  &nbsp;&nbsp;&nbsp;
+  <img src="./docs/assets/donate-wechat.jpg" width="300" alt="WeChat Pay tip QR code">
+  <p><sub>Alipay &nbsp;·&nbsp; WeChat Pay</sub></p>
+</div>
+
+> Tips are voluntary only; sponsorship never changes features or licensing. This project is non-commercial study-ware — no paid services, no revenue promises.
 
 ---
 

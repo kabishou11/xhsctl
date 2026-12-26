@@ -165,14 +165,33 @@ pub struct PcLoginClient {
     pub local_storage: IndexMap<String, String>,
 }
 
-fn validate_qr_completion(json: &serde_json::Value) -> Result<(), PcLoginError> {
-    let success = json.get("success").and_then(Value::as_bool) == Some(true);
-    let data = json.get("data").cloned().unwrap_or(serde_json::Value::Null);
-    let code_status = data.get("code_status").and_then(|value| {
+/// 最终登录接口最多尝试次数：轮询接口已确认成功后，最终接口偶发仍返回
+/// `code_status=1`（待确认阶段）的瞬时响应，短暂重试等待其翻转为终态。
+const QR_FINAL_MAX_ATTEMPTS: u32 = 8;
+
+fn qr_code_status(json: &serde_json::Value) -> Option<i64> {
+    json.get("data")?.get("code_status").and_then(|value| {
         value
             .as_i64()
             .or_else(|| value.as_str().and_then(|text| text.parse::<i64>().ok()))
-    });
+    })
+}
+
+/// 最终登录响应是否只是瞬时「待确认」（`success=true` 且 `code_status=1` 且无登录信息）。
+fn qr_completion_pending(json: &serde_json::Value) -> bool {
+    let success = json.get("success").and_then(Value::as_bool) == Some(true);
+    let has_login_info = json
+        .get("data")
+        .and_then(|data| data.get("login_info"))
+        .and_then(serde_json::Value::as_object)
+        .is_some_and(|object| !object.is_empty());
+    success && qr_code_status(json) == Some(1) && !has_login_info
+}
+
+fn validate_qr_completion(json: &serde_json::Value) -> Result<(), PcLoginError> {
+    let success = json.get("success").and_then(Value::as_bool) == Some(true);
+    let data = json.get("data").cloned().unwrap_or(serde_json::Value::Null);
+    let code_status = qr_code_status(json);
     let has_login_info = data
         .get("login_info")
         .and_then(serde_json::Value::as_object)
@@ -681,48 +700,60 @@ impl PcLoginClient {
         code: &str,
     ) -> Result<(), PcLoginError> {
         use crate::sign::ssk;
-        // 1) 新 X25519 密钥对
-        let mut private_key = [0u8; 32];
-        getrandom::fill(&mut private_key)
-            .map_err(|err| PcLoginError::Transport(err.to_string()))?;
-        let public_b64 = ssk::public_key_base64(&private_key);
-        // 2) 查询参数按插入序（urlencode 默认引号语义）
-        let query = url::form_urlencoded::Serializer::new(String::new())
-            .append_pair("qr_id", qr_id)
-            .append_pair("code", code)
-            .append_pair("client_public_key_base64", &public_b64)
-            .finish();
-        let api = format!("/api/sns/web/v1/login/qrcode/status?{query}");
-        let url = format!("{}{api}", self.endpoints.api);
-        // 3) 访客会话快照
+        // 访客会话快照（重试期间不变，供步骤 7 判断 Cookie 是否已被正式会话替换）
         let visitor_session = self
             .profile
             .cookie_map
             .get("web_session")
             .cloned()
             .unwrap_or_default();
-        // 4-5) 签名 GET + 合并响应（append_shared 四项移到末尾）
-        let response = self
-            .signed_request_absolute(
-                &url,
-                "",
-                "GET",
-                Some("0301"),
-                Some("qrcode_poll"),
-                None,
-                true,
-                HeaderKind::GetLoginMode,
-            )
-            .await?;
-        self.move_shared_to_end(&[
-            "web_session",
-            "id_token",
-            "x-rednote-datactry",
-            "x-rednote-holderctry",
-        ]);
-        let json = Self::parse_json(&response)?;
-        // 6) 校验最终状态（兼容新版响应：成功且带 login_info 时不再强制 code_status=2）
-        validate_qr_completion(&json)?;
+        // 1-6) 新 X25519 密钥对 + 签名 GET + 合并响应 + 校验最终状态。
+        // 轮询接口（userinfo）已返回 codeStatus=2 后，最终接口偶发仍返回
+        // code_status=1 的瞬时响应，此时以新密钥重试有界次数（每次尝试的私钥
+        // 必须与该次请求的公钥对应，最终 SSK 用最后一次尝试的私钥解密）。
+        let mut private_key = [0u8; 32];
+        let mut json = serde_json::Value::Null;
+        for attempt in 0..QR_FINAL_MAX_ATTEMPTS {
+            getrandom::fill(&mut private_key)
+                .map_err(|err| PcLoginError::Transport(err.to_string()))?;
+            let public_b64 = ssk::public_key_base64(&private_key);
+            // 查询参数按插入序（urlencode 默认引号语义）
+            let query = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("qr_id", qr_id)
+                .append_pair("code", code)
+                .append_pair("client_public_key_base64", &public_b64)
+                .finish();
+            let api = format!("/api/sns/web/v1/login/qrcode/status?{query}");
+            let url = format!("{}{api}", self.endpoints.api);
+            // 签名 GET + 合并响应（append_shared 四项移到末尾）
+            let response = self
+                .signed_request_absolute(
+                    &url,
+                    "",
+                    "GET",
+                    Some("0301"),
+                    Some("qrcode_poll"),
+                    None,
+                    true,
+                    HeaderKind::GetLoginMode,
+                )
+                .await?;
+            self.move_shared_to_end(&[
+                "web_session",
+                "id_token",
+                "x-rednote-datactry",
+                "x-rednote-holderctry",
+            ]);
+            let attempt_json = Self::parse_json(&response)?;
+            if qr_completion_pending(&attempt_json) && attempt + 1 < QR_FINAL_MAX_ATTEMPTS {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                continue;
+            }
+            // 校验最终状态（兼容新版响应：成功且带 login_info 时不再强制 code_status=2）
+            validate_qr_completion(&attempt_json)?;
+            json = attempt_json;
+            break;
+        }
         // 7) 正式会话
         let login_info = json["data"]["login_info"].clone();
         let session = login_info["session"].as_str().unwrap_or_default();
@@ -1433,6 +1464,45 @@ mod tests {
             "data": {"login_info": {"session": "s"}}
         });
         assert!(validate_qr_completion(&bad).is_err());
+    }
+
+    #[test]
+    fn qr_completion_pending_only_for_transient_code_status_1() {
+        // 复现 2026-12-26 真实响应：轮询已成功，最终接口首调返回 code_status=1
+        let pending = serde_json::json!({
+            "success": true,
+            "msg": "成功",
+            "data": {"code_status": 1}
+        });
+        assert!(
+            qr_completion_pending(&pending),
+            "瞬时待确认应判为 pending 以触发重试"
+        );
+        assert!(validate_qr_completion(&pending).is_err());
+
+        let done = serde_json::json!({
+            "success": true,
+            "msg": "成功",
+            "data": {"code_status": 2}
+        });
+        assert!(!qr_completion_pending(&done));
+
+        let with_login_info = serde_json::json!({
+            "success": true,
+            "msg": "成功",
+            "data": {"code_status": 1, "login_info": {"session": "s"}}
+        });
+        assert!(
+            !qr_completion_pending(&with_login_info),
+            "已带 login_info 不是瞬时态"
+        );
+
+        let failed = serde_json::json!({
+            "success": false,
+            "msg": "成功",
+            "data": {"code_status": 1}
+        });
+        assert!(!qr_completion_pending(&failed), "success=false 不重试");
     }
 
     #[test]

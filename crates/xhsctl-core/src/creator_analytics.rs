@@ -157,38 +157,40 @@ pub fn normalize_creator_stats(data: &Value, period: &str) -> Result<Value, Stri
     let mut rows = Vec::with_capacity(STAT_METRICS.len());
     for (raw_key, list_key, public_key, label, prefer_double) in STAT_METRICS {
         let total = stats_map.get(*raw_key).cloned().unwrap_or(Value::Null);
-        let series = stats_map
+        // `series` 只留数值会丢掉上游点里的 `date`（实测序列是最新在前），
+        // 并行输出 `dates` 保持下标对齐，调用方不必再靠猜。
+        let (series, dates) = stats_map
             .get(*list_key)
             .and_then(Value::as_array)
             .filter(|points| !points.is_empty())
-            .map_or(Value::Null, |points| {
-                Value::Array(
-                    points
-                        .iter()
-                        .map(|point| {
-                            if let Some(object) = point.as_object() {
-                                let value = if *prefer_double {
-                                    object
-                                        .get("count_with_double")
-                                        .or_else(|| object.get("count"))
-                                } else {
-                                    object
-                                        .get("count")
-                                        .or_else(|| object.get("count_with_double"))
-                                };
-                                value.cloned().unwrap_or(Value::Null)
-                            } else {
-                                point.clone()
-                            }
-                        })
-                        .collect(),
-                )
+            .map_or((Value::Null, Value::Null), |points| {
+                let mut values = Vec::with_capacity(points.len());
+                let mut stamps = Vec::with_capacity(points.len());
+                for point in points {
+                    values.push(if let Some(object) = point.as_object() {
+                        let value = if *prefer_double {
+                            object
+                                .get("count_with_double")
+                                .or_else(|| object.get("count"))
+                        } else {
+                            object
+                                .get("count")
+                                .or_else(|| object.get("count_with_double"))
+                        };
+                        value.cloned().unwrap_or(Value::Null)
+                    } else {
+                        point.clone()
+                    });
+                    stamps.push(point.get("date").cloned().unwrap_or(Value::Null));
+                }
+                (Value::Array(values), Value::Array(stamps))
             });
         rows.push(json!({
             "key": public_key,
             "label": label,
             "total": total,
             "series": series,
+            "dates": dates,
         }));
     }
     let has_any = rows
@@ -446,7 +448,10 @@ mod tests {
         let data = json!({
             "set_seven": {
                 "view_count": 0,
-                "view_list": [{"count": 1}, {"count": 2}],
+                "view_list": [
+                    {"date": 1_798_300_800_000i64, "count": 1},
+                    {"date": 1_797_782_400_000i64, "count": 2}
+                ],
                 "cover_click_rate": 17.0,
                 "cover_click_rate_list": [{"count": 16, "count_with_double": 17.2}],
                 "like_count": 5,
@@ -460,6 +465,11 @@ mod tests {
         assert_eq!(rows[0]["key"], "views");
         assert_eq!(rows[0]["total"], 0, "真实 0 与缺失区分");
         assert_eq!(rows[0]["series"], json!([1, 2]));
+        assert_eq!(
+            rows[0]["dates"],
+            json!([1_798_300_800_000i64, 1_797_782_400_000i64]),
+            "日期与 series 下标对齐（上游顺序：最新在前）"
+        );
         let ctr = rows
             .iter()
             .find(|row| row["key"] == "cover_click_rate")

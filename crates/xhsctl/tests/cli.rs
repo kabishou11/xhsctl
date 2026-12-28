@@ -3148,3 +3148,23 @@ fn creator_topics_returns_items_like_mcp() {
     assert_eq!(json["data"]["topic_info_dtos"], Value::Null);
     assert_eq!(json["meta"]["count"], 1);
 }
+
+#[test]
+fn discover_suggest_returns_items_like_mcp() {
+    let home = temp_home();
+    let server = common::MockServer::start();
+    common::write_mock_session(&home);
+    let endpoints = server.endpoints_json();
+    let env = [("XHSCTL_TEST_ENDPOINTS", endpoints.as_str())];
+
+    let (code, json, _) = run_env(
+        &["--format", "json", "discover", "suggest", "密码学"],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["items"][0]["text"], "密码学被ai冲击");
+    // 上游字段名不再直接暴露。
+    assert_eq!(json["data"]["sug_items"], Value::Null);
+    assert_eq!(json["meta"]["count"], 2);
+}

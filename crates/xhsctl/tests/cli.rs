@@ -3168,3 +3168,26 @@ fn discover_suggest_returns_items_like_mcp() {
     assert_eq!(json["data"]["sug_items"], Value::Null);
     assert_eq!(json["meta"]["count"], 2);
 }
+
+#[test]
+fn get_retries_on_transport_failure() {
+    let home = temp_home();
+    let server = common::MockServer::start();
+    common::write_mock_session(&home);
+    let endpoints = server.endpoints_json();
+    let env = [("XHSCTL_TEST_ENDPOINTS", endpoints.as_str())];
+    // 第一个连接在响应前断开：GET 应按重试策略重试，而不是直接失败。
+    server.set_drop_next(true);
+
+    // 走 request_response_with 的普通只读 GET（user/me 为避免 bootstrap 递归绕过了该路径）。
+    let (code, json, _) = run_env(
+        &["--format", "json", "discover", "suggest", "密码学"],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 0, "GET 传输失败应有界重试成功: {json}");
+    let attempts = server
+        .requests_matching("/api/sns/web/v1/search/recommend")
+        .len();
+    assert!(attempts >= 2, "应至少请求两次，实际 {attempts} 次");
+}

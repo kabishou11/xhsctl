@@ -50,6 +50,7 @@ pub struct MockServer {
     details: Arc<Mutex<Vec<RecordedRequest>>>,
     stop: Arc<AtomicBool>,
     fail_note_submit: Arc<AtomicBool>,
+    drop_next: Arc<AtomicBool>,
 }
 
 impl MockServer {
@@ -62,10 +63,12 @@ impl MockServer {
         let details = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
         let fail_note_submit = Arc::new(AtomicBool::new(false));
+        let drop_next = Arc::new(AtomicBool::new(false));
         let hits_clone = Arc::clone(&hits);
         let details_clone = Arc::clone(&details);
         let stop_clone = Arc::clone(&stop);
         let fail_clone = Arc::clone(&fail_note_submit);
+        let drop_clone = Arc::clone(&drop_next);
         thread::spawn(move || {
             while !stop_clone.load(Ordering::SeqCst) {
                 match listener.accept() {
@@ -73,7 +76,8 @@ impl MockServer {
                         let hits = Arc::clone(&hits_clone);
                         let details = Arc::clone(&details_clone);
                         let fail = Arc::clone(&fail_clone);
-                        thread::spawn(move || handle(&mut stream, &hits, &details, &fail));
+                        let drop = Arc::clone(&drop_clone);
+                        thread::spawn(move || handle(&mut stream, &hits, &details, &fail, &drop));
                     }
                     // 非阻塞 accept 可能因并发/信号返回 WouldBlock/EINTR/ECONNABORTED 等瞬时错误，继续监听
                     Err(_) => {
@@ -88,12 +92,18 @@ impl MockServer {
             details,
             stop,
             fail_note_submit,
+            drop_next,
         }
     }
 
     /// 控制 `/web_api/sns/v2/note` 提交是否返回业务失败（用于端到端测试失败重试）。
     pub fn set_fail_note_submit(&self, fail: bool) {
         self.fail_note_submit.store(fail, Ordering::SeqCst);
+    }
+
+    /// 让下一个连接在响应前直接断开（模拟传输层失败，用于重试测试）。
+    pub fn set_drop_next(&self, drop: bool) {
+        self.drop_next.store(drop, Ordering::SeqCst);
     }
 
     /// `XHSCTL_TEST_ENDPOINTS` 环境变量值（所有站点指向 mock）。
@@ -144,6 +154,7 @@ fn handle(
     hits: &Mutex<Vec<String>>,
     details: &Mutex<Vec<RecordedRequest>>,
     fail_note_submit: &AtomicBool,
+    drop_next: &AtomicBool,
 ) {
     // macOS 上 accept 出来的连接会继承监听 socket 的非阻塞标志；这里显式改回阻塞，
     // 否则偶发在请求字节到达前读到 WouldBlock 并提前关闭连接（客户端 SendRequest 错误）。
@@ -198,6 +209,10 @@ fn handle(
         headers: headers.clone(),
         body: String::from_utf8_lossy(&body).into_owned(),
     });
+    // 请求已记录、响应未发出就断开：模拟「请求已发出、响应前连接被重置」。
+    if drop_next.swap(false, Ordering::SeqCst) {
+        return;
+    }
     if path.split('?').next() == Some("/a/short") {
         let response = "HTTP/1.1 302 Found\r\nlocation: https://www.xiaohongshu.com/explore/note-3?xsec_token=tok-3&xsec_source=pc_share\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
         let _ = stream.write_all(response.as_bytes());

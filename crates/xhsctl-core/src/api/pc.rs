@@ -741,9 +741,27 @@ impl PcApi {
         }
         let mut retries_done: u32 = 0;
         loop {
-            let response = self
+            let response = match self
                 .request_signed(api, body, method, target_origin, extra_headers)
-                .await?;
+                .await
+            {
+                Ok(response) => response,
+                // GET 幂等：传输层失败（连接被拒 / 重置 / 超时）按重试策略有界重试。
+                // 写操作不重试，避免重复提交；无状态码的失败也不会绕过 461 判定。
+                Err(err)
+                    if method.eq_ignore_ascii_case("GET")
+                        && matches!(err, ApiError::Transport(_))
+                        && retries_done < self.retry_policy.max_retries =>
+                {
+                    retries_done += 1;
+                    let delay = self
+                        .retry_policy
+                        .backoff_with_jitter_ms(retries_done, random_unit());
+                    tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                    continue;
+                }
+                Err(err) => return Err(err),
+            };
             let status = response.status;
             match classify_status(status) {
                 StatusClass::Ok => return Ok(response),

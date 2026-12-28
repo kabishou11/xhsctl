@@ -5249,6 +5249,19 @@ async fn cmd_benchmark(action: &BenchmarkAction) -> Result<(Value, Value), CtlEr
 
 async fn cmd_discover(action: DiscoverAction) -> Result<(Value, Value), CtlError> {
     let mut api = load_api()?;
+    // 搜索下拉联想：统一成 `items`，不再暴露上游 `sug_items`（与 MCP 对齐）。
+    if let DiscoverAction::Suggest { keyword } = &action {
+        let result = api.get_search_keyword(keyword).await.map_err(api_err)?;
+        ensure_success(&result)?;
+        let items = result
+            .data()
+            .get("sug_items")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let count = items.len();
+        return Ok((json!({"items": items}), json!({"count": count})));
+    }
     let result = match action {
         DiscoverAction::Trending {
             source,

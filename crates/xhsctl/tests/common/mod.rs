@@ -223,6 +223,9 @@ fn scripted(path: &str, body: &str, fail_note_submit: bool) -> String {
         "/api/sns/web/v2/user/me" => {
             r#"{"success":true,"msg":"","data":{"user_id":"u1","guest":false,"nickname":"测试用户"}}"#.to_owned()
         }
+        "/api/sns/web/v1/search/recommend" => {
+            r#"{"success":true,"msg":"","data":{"sug_items":[{"type":"top_note","text":"密码学被ai冲击","search_type":"notes"},{"type":"top_note","text":"密码学原理","search_type":"notes"}]}}"#.to_owned()
+        }
         "/api/sns/web/v1/search/notes" => r#"{"success":true,"msg":"","data":{"items":[{"id":"note-1","xsec_token":"tok-1","note_card":{"display_title":"咖啡探店指南","user":{"user_id":"u1","nickname":"测试用户"},"interact_info":{"liked_count":"1.2万","collected_count":"300","comment_count":"45","share_count":"10"}}},{"id":"note-2","xsec_token":"tok-2","note_card":{"display_title":"咖啡器具清单","user":{"user_id":"u2","nickname":"作者B"},"interact_info":{"liked_count":"200","collected_count":"50","comment_count":"5","share_count":"1"}}}],"has_more":false}}"#.to_owned(),
         "/api/sns/web/v1/feed" => {
             if body.contains("note-xyz") {

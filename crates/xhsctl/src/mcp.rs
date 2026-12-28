@@ -1242,7 +1242,14 @@ async fn dispatch_search_suggest(args: &JsonObject) -> Result<Value, CtlError> {
     let mut api = load_api()?;
     let result = api.get_search_keyword(&keyword).await.map_err(api_err)?;
     ensure_success(&result)?;
-    Ok(result.data().clone())
+    // 与 CLI 对齐：统一成 `items`，不再暴露上游 `sug_items`。
+    let items = result
+        .data()
+        .get("sug_items")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    Ok(apply_controls(json!({"items": items}), args))
 }
 
 /// 补全 `xsec_token`：先查本地已追踪 / 最近列表索引，再退回笔记页 HTML。

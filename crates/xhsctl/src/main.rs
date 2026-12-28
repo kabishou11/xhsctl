@@ -824,7 +824,11 @@ enum Command {
     /// 清除本地会话
     Logout,
     /// 查看登录状态
-    Status,
+    Status {
+        /// 联网校验会话是否仍然有效（消耗 1 次请求预算；默认只读本地会话文件）
+        #[arg(long)]
+        verify: bool,
+    },
     /// 自己的信息（user/me）
     Me,
     /// 搜索笔记（--users 搜用户；支持 6 维筛选）
@@ -1652,7 +1656,37 @@ async fn run(cli: Cli) -> Result<(Value, Value), CtlError> {
             write_audit("session_logout", "pc", "{}", "success", "session cleared")?;
             Ok((json!({"cleared": true}), json!({})))
         }
-        Command::Status => cmd_status(),
+        Command::Status { verify } => {
+            if !verify {
+                return cmd_status();
+            }
+            let (mut data, meta) = cmd_status()?;
+            if data.get("logged_in").and_then(Value::as_bool) != Some(true) {
+                data["session_valid"] = json!(false);
+                return Ok((data, meta));
+            }
+            // 联网验收：只有会话类错误才判定为失效；限流/风控等不能推断会话状态。
+            let verified = match load_api() {
+                Ok(mut api) => match api.get_user_me().await {
+                    Ok(result) => ensure_success(&result),
+                    Err(err) => Err(api_err(err)),
+                },
+                Err(err) => Err(err),
+            };
+            match verified {
+                Ok(()) => data["session_valid"] = json!(true),
+                Err(err) if err.kind() == ErrorKind::NotLoggedIn => {
+                    data["logged_in"] = json!(false);
+                    data["session_valid"] = json!(false);
+                    data["verify_error"] = json!(err.message());
+                }
+                Err(err) => {
+                    data["session_valid"] = Value::Null;
+                    data["verify_error"] = json!(err.message());
+                }
+            }
+            Ok((data, meta))
+        }
         Command::Me => {
             let mut api = load_api()?;
             Ok((ensure_data(api.get_user_me().await)?, json!({})))
@@ -6681,7 +6715,17 @@ async fn cmd_creator(action: CreatorAction) -> Result<(Value, Value), CtlError> 
         }
         CreatorAction::Topics { keyword } => {
             let mut api = load_creator_api()?;
-            Ok((ensure_data(api.get_topic(&keyword).await)?, json!({})))
+            let result = api.get_topic(&keyword).await.map_err(api_err)?;
+            ensure_success(&result)?;
+            // 与 MCP `xhs_get_creator_topics` 对齐：统一成 `items`，不再暴露上游 `topic_info_dtos`。
+            let items = result
+                .data()
+                .get("topic_info_dtos")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let count = items.len();
+            Ok((json!({"items": items}), json!({"count": count})))
         }
         CreatorAction::Publish {
             title,

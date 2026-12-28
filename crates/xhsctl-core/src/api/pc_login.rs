@@ -55,8 +55,17 @@ pub enum PcLoginError {
     #[error("webprofile succeeded without issuing gid ({0})")]
     MissingGid(String),
     /// 登录链响应缺少正式 `web_session`。
-    #[error("二维码登录响应缺少正式 web_session")]
-    MissingFormalSession,
+    #[error(
+        "二维码登录响应缺少正式 web_session（code_status={code_status}, login_info={has_login_info}, 已尝试 {attempts} 次）"
+    )]
+    MissingFormalSession {
+        /// 最终响应的 `code_status`（响应不带该字段时为 `null`）。
+        code_status: String,
+        /// 最终响应是否带非空 `login_info`。
+        has_login_info: bool,
+        /// 实际尝试次数。
+        attempts: u32,
+    },
     /// 手机号登录响应缺少必需字段。
     #[error("{0}")]
     MissingField(String),
@@ -711,9 +720,13 @@ impl PcLoginClient {
         // 轮询接口（userinfo）已返回 codeStatus=2 后，最终接口偶发仍返回
         // code_status=1 的瞬时响应，此时以新密钥重试有界次数（每次尝试的私钥
         // 必须与该次请求的公钥对应，最终 SSK 用最后一次尝试的私钥解密）。
+        // 终态响应也可能暂时不带正式会话（2026-12-28 实测：轮询已确认、最终接口
+        // success=true，但既无 login_info.session 也没换掉访客 cookie），同样按瞬时处理。
         let mut private_key = [0u8; 32];
         let mut json = serde_json::Value::Null;
+        let mut attempts = 0u32;
         for attempt in 0..QR_FINAL_MAX_ATTEMPTS {
+            attempts = attempt + 1;
             getrandom::fill(&mut private_key)
                 .map_err(|err| PcLoginError::Transport(err.to_string()))?;
             let public_b64 = ssk::public_key_base64(&private_key);
@@ -745,12 +758,17 @@ impl PcLoginClient {
                 "x-rednote-holderctry",
             ]);
             let attempt_json = Self::parse_json(&response)?;
-            if qr_completion_pending(&attempt_json) && attempt + 1 < QR_FINAL_MAX_ATTEMPTS {
+            let last_attempt = attempt + 1 >= QR_FINAL_MAX_ATTEMPTS;
+            if qr_completion_pending(&attempt_json) && !last_attempt {
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                 continue;
             }
             // 校验最终状态（兼容新版响应：成功且带 login_info 时不再强制 code_status=2）
             validate_qr_completion(&attempt_json)?;
+            if !last_attempt && !self.has_formal_session(&attempt_json, &visitor_session) {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                continue;
+            }
             json = attempt_json;
             break;
         }
@@ -765,7 +783,14 @@ impl PcLoginClient {
                 .cloned()
                 .unwrap_or_default();
             if current.is_empty() || current == visitor_session {
-                return Err(PcLoginError::MissingFormalSession);
+                return Err(PcLoginError::MissingFormalSession {
+                    code_status: qr_code_status(&json)
+                        .map_or_else(|| "null".to_owned(), |value| value.to_string()),
+                    has_login_info: login_info
+                        .as_object()
+                        .is_some_and(|object| !object.is_empty()),
+                    attempts,
+                });
             }
         } else {
             self.profile.set_cookie("web_session", session);
@@ -790,6 +815,24 @@ impl PcLoginClient {
             );
         }
         Ok(())
+    }
+
+    /// 最终登录响应是否已给出正式会话：`login_info.session` 非空，
+    /// 或响应 Cookie 已把访客 `web_session` 换掉。
+    fn has_formal_session(&self, json: &serde_json::Value, visitor_session: &str) -> bool {
+        let session = json["data"]["login_info"]["session"]
+            .as_str()
+            .unwrap_or_default();
+        if !session.is_empty() {
+            return true;
+        }
+        let current = self
+            .profile
+            .cookie_map
+            .get("web_session")
+            .cloned()
+            .unwrap_or_default();
+        !current.is_empty() && current != visitor_session
     }
 
     /// 步骤 5.5：`user/me` 验收（GET `/api/sns/web/v2/user/me`，默认策略：`0301` 稳态档 + 缓存 b1）。

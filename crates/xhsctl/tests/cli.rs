@@ -3083,3 +3083,68 @@ fn opencli_bridge_whitelists_read_commands_and_wraps_envelope() {
             .contains("npm install -g @jackwener/opencli")
     );
 }
+
+#[test]
+fn status_stays_offline_and_verify_confirms_live_session() {
+    let home = temp_home();
+    let server = common::MockServer::start();
+    common::write_mock_session(&home);
+    let endpoints = server.endpoints_json();
+    let env = [("XHSCTL_TEST_ENDPOINTS", endpoints.as_str())];
+
+    // 默认只读本地会话文件，不联网。
+    let (code, json, _) = run_env(&["--format", "json", "status"], &home, &env);
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["logged_in"], true);
+    assert_eq!(json["data"]["session_valid"], Value::Null);
+    assert!(server.requests().is_empty(), "默认 status 不应发请求");
+
+    // --verify 联网验收：mock 的 user/me 返回成功。
+    let (code, json, _) = run_env(&["--format", "json", "status", "--verify"], &home, &env);
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["logged_in"], true);
+    assert_eq!(json["data"]["session_valid"], true);
+    assert!(!server.requests().is_empty(), "--verify 应发验收请求");
+}
+
+#[test]
+fn status_verify_flags_expired_local_session() {
+    let home = temp_home();
+    // 本地会话文件存在但缺 web_session：status 仍报 logged_in，--verify 才判定失效。
+    std::fs::write(
+        std::path::Path::new(&home).join("session.json"),
+        r#"{"cookies":"a1=abc123; webId=wid; loadts=1760000000000; webBuild=6.57.6","user_id":"u1","login_source":"qrcode","dsl":"1792000000123;1792000000123"}"#,
+    )
+    .expect("写入会话");
+
+    let (code, json, _) = run(&["--format", "json", "status"], &home);
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["logged_in"], true);
+
+    let (code, json, _) = run(&["--format", "json", "status", "--verify"], &home);
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["logged_in"], false);
+    assert_eq!(json["data"]["session_valid"], false);
+    assert!(json["data"]["verify_error"].is_string(), "{json}");
+}
+
+#[test]
+fn creator_topics_returns_items_like_mcp() {
+    let home = temp_home();
+    let server = common::MockServer::start();
+    common::write_mock_creator_session(&home);
+    let endpoints = server.endpoints_json();
+    let env = [("XHSCTL_TEST_ENDPOINTS", endpoints.as_str())];
+
+    let (code, json, _) = run_env(
+        &["--format", "json", "creator", "topics", "测试"],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["data"]["items"][0]["name"], "测试");
+    assert_eq!(json["data"]["items"][0]["id"], "t1");
+    // 上游字段名不再直接暴露。
+    assert_eq!(json["data"]["topic_info_dtos"], Value::Null);
+    assert_eq!(json["meta"]["count"], 1);
+}

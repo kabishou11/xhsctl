@@ -511,6 +511,21 @@ impl SearchSessionStore {
     }
 }
 
+/// 单次风控事件（用于观察账号信任度趋势）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RiskEvent {
+    /// 触发时间（毫秒时间戳）。
+    pub triggered_at: i64,
+    /// 触发时的 HTTP 状态码（461 / 471）。
+    pub status: u16,
+    /// 人工验证完成时间（`None` 表示该次仍处于暂停）。
+    #[serde(default)]
+    pub recovered_at: Option<i64>,
+}
+
+/// 历史风控事件最多保留条数（只留最近一段，避免文件无限增长）。
+const RISK_HISTORY_LIMIT: usize = 20;
+
 /// 风控事件状态（`~/.xhsctl/risk.json`）。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RiskState {
@@ -532,6 +547,9 @@ pub struct RiskState {
     /// 恢复后限流是否减半。
     #[serde(default)]
     pub rate_halved: bool,
+    /// 历史风控事件（最近 `RISK_HISTORY_LIMIT` 条，最旧在前）。
+    #[serde(default)]
+    pub history: Vec<RiskEvent>,
 }
 
 impl RiskState {
@@ -554,12 +572,46 @@ impl RiskState {
         self.verify_uuid = verify_uuid;
         self.verify_type = verify_type;
         self.recovered_at = None;
+        // 同一事件不重复入历史（重试或重复写状态时 triggered_at 相同）。
+        if self.history.last().map(|event| event.triggered_at) != Some(timestamp_ms) {
+            self.history.push(RiskEvent {
+                triggered_at: timestamp_ms,
+                status,
+                recovered_at: None,
+            });
+            if self.history.len() > RISK_HISTORY_LIMIT {
+                let excess = self.history.len() - RISK_HISTORY_LIMIT;
+                self.history.drain(..excess);
+            }
+        }
+    }
+
+    /// 旧状态文件没有 `history` 字段：用当前事件补一条，避免升级后计数为 0。
+    fn backfill_history(&mut self) {
+        if self.history.is_empty()
+            && let Some(triggered_at) = self.triggered_at
+            && let Some(status) = self.status
+        {
+            self.history.push(RiskEvent {
+                triggered_at,
+                status,
+                recovered_at: self.recovered_at,
+            });
+        }
     }
 
     /// 人工验证完成：解除暂停并标记限流减半。
     pub fn recover(&mut self, timestamp_ms: i64) {
         self.recovered_at = Some(timestamp_ms);
         self.rate_halved = true;
+        if let Some(triggered) = self.triggered_at
+            && let Some(event) = self
+                .history
+                .iter_mut()
+                .find(|event| event.triggered_at == triggered)
+        {
+            event.recovered_at = Some(timestamp_ms);
+        }
     }
 }
 
@@ -595,7 +647,11 @@ impl RiskStore {
     /// # Errors
     /// IO 或 JSON 解析失败。
     pub fn load(&self) -> Result<Option<RiskState>, String> {
-        load_private(&self.path, "风控状态文件")
+        let state: Option<RiskState> = load_private(&self.path, "风控状态文件")?;
+        Ok(state.map(|mut state| {
+            state.backfill_history();
+            state
+        }))
     }
 
     /// 写入状态（创建目录；Unix 下文件权限 0600）。
@@ -872,16 +928,59 @@ mod tests {
         assert!(loaded.active());
         assert_eq!(loaded.status, Some(461));
         assert_eq!(loaded.verify_uuid.as_deref(), Some("uuid-1"));
+        assert_eq!(loaded.history.len(), 1, "每次触发都进历史");
+        assert_eq!(loaded.history[0].triggered_at, 1000);
+        assert_eq!(loaded.history[0].recovered_at, None);
         let mut loaded = loaded;
         loaded.recover(2000);
         assert!(!loaded.active());
         assert!(loaded.rate_halved);
+        assert_eq!(
+            loaded.history[0].recovered_at,
+            Some(2000),
+            "恢复时间回填到历史"
+        );
+
+        // 多次触发各自留痕；同一 triggered_at 不重复入历史。
+        loaded.record(471, None, None, 3000);
+        loaded.record(471, None, None, 3000);
+        assert_eq!(loaded.history.len(), 2);
+        assert_eq!(loaded.history[1].status, 471);
+        // 历史有上限，只留最近一段。
+        for index in 0..40 {
+            loaded.record(461, None, None, 4000 + index);
+        }
+        assert_eq!(loaded.history.len(), RISK_HISTORY_LIMIT);
+        assert_eq!(loaded.history.last().expect("末条").triggered_at, 4000 + 39);
+        // 回到已恢复状态，不影响后续断言。
+        loaded.recover(9000);
+        assert!(!loaded.active());
         store.save(&loaded).expect("save recovered");
         let again = store.load().expect("load").expect("some");
         assert!(!again.active());
         assert!(again.rate_halved);
         store.clear().expect("clear");
         assert!(store.load().expect("empty").is_none());
+    }
+
+    #[test]
+    fn risk_state_backfills_history_from_legacy_file() {
+        let dir = std::env::temp_dir().join(format!("xhsctl-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("risk.json");
+        // 升级前写下的状态文件：没有 history 字段。
+        std::fs::write(
+            &path,
+            r#"{"triggered_at":1000,"status":461,"verify_uuid":"u","verify_type":"124","recovered_at":2000,"rate_halved":true}"#,
+        )
+        .expect("write");
+        let state = RiskStore::new(path).load().expect("load").expect("some");
+        assert_eq!(state.history.len(), 1, "旧文件应回填当前事件");
+        assert_eq!(state.history[0].triggered_at, 1000);
+        assert_eq!(state.history[0].recovered_at, Some(2000));
+        // 没有触发记录的文件不应凭空造历史。
+        let empty = RiskState::default();
+        assert!(empty.history.is_empty());
     }
 
     #[test]

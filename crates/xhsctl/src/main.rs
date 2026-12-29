@@ -2130,6 +2130,17 @@ pub(crate) fn risk_rate_halved() -> bool {
 pub(crate) fn risk_status_data() -> Result<Value, CtlError> {
     let store = RiskStore::default_location();
     let state = store.load().map_err(store_err)?.unwrap_or_default();
+    let history: Vec<Value> = state
+        .history
+        .iter()
+        .map(|event| {
+            json!({
+                "triggered_at": event.triggered_at,
+                "status": event.status,
+                "recovered_at": event.recovered_at,
+            })
+        })
+        .collect();
     Ok(json!({
         "active": state.active(),
         "triggered_at": state.triggered_at,
@@ -2138,6 +2149,8 @@ pub(crate) fn risk_status_data() -> Result<Value, CtlError> {
         "verify_type": state.verify_type,
         "recovered_at": state.recovered_at,
         "rate_halved": state.rate_halved,
+        "trigger_count": history.len(),
+        "history": history,
         "risk_file": store.path().display().to_string(),
     }))
 }

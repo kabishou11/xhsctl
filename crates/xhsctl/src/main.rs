@@ -1265,7 +1265,10 @@ fn print_envelope(ok: bool, data: &Value, error: Option<&Value>, meta: &Value) {
         error,
         meta,
     };
-    println!(
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    let _ = writeln!(
+        out,
         "{}",
         serde_json::to_string_pretty(&envelope).unwrap_or_default()
     );
@@ -1360,17 +1363,18 @@ fn print_table(data: &Value, meta: &Value) {
                 .and_then(Value::as_i64)
                 .unwrap_or(0),
         );
+        let risk_label = if ops.get("risk_active").and_then(Value::as_bool) == Some(true) {
+            ops.get("risk_status")
+                .and_then(Value::as_i64)
+                .map_or_else(|| "暂停".to_owned(), |status| format!("暂停({status})"))
+        } else if ops.get("risk_rate_halved").and_then(Value::as_bool) == Some(true) {
+            "正常(限流减半)".to_owned()
+        } else {
+            "正常".to_owned()
+        };
         let _ = writeln!(
             out,
-            "运维: 风控={} 预算已用/剩余={}/{} 发布失败={} 对标账号={}",
-            ops.get("risk_status").and_then(Value::as_i64).map_or_else(
-                || if ops.get("risk_active").and_then(Value::as_bool) == Some(true) {
-                    "暂停".to_owned()
-                } else {
-                    "正常".to_owned()
-                },
-                |status| format!("暂停({status})"),
-            ),
+            "运维: 风控={risk_label} 预算已用/剩余={}/{} 发布失败={} 对标账号={}",
             ops.get("budget_used_today")
                 .and_then(Value::as_i64)
                 .unwrap_or(0),
@@ -1608,6 +1612,31 @@ fn compact_item(item: &Value) -> String {
             text("media_kind"),
             text("title"),
             text("note_id")
+        );
+    }
+    // Creator 逐篇指标（creator notes --with-metrics）
+    if item.get("impressions").is_some() && item.get("cover_ctr").is_some() {
+        let num = |key: &str| -> String {
+            item.get(key)
+                .and_then(Value::as_i64)
+                .map_or_else(|| "-".to_owned(), |value| value.to_string())
+        };
+        let ctr = item
+            .get("cover_ctr")
+            .and_then(Value::as_f64)
+            .map_or_else(|| "-".to_owned(), |value| format!("{value:.1}%"));
+        return format!(
+            "#{}\t{}\t曝光:{}\t观看:{}\tCTR:{}\t赞:{}\t藏:{}\t评:{}\t涨粉:{}\t{}",
+            item["rank"],
+            text("date"),
+            num("impressions"),
+            num("views"),
+            ctr,
+            num("likes"),
+            num("collects"),
+            num("comments"),
+            num("followers_gained"),
+            text("title")
         );
     }
     let pick = |keys: &[&str]| -> Option<String> {
@@ -4201,16 +4230,14 @@ fn render_overview_markdown(data: &Value) -> String {
     }
     let ops = &data["ops"];
     let _ = writeln!(out, "\n## 运维状态\n");
-    let risk = ops["risk_status"].as_i64().map_or_else(
-        || {
-            if ops["risk_active"].as_bool().unwrap_or(false) {
-                "暂停".to_owned()
-            } else {
-                "正常".to_owned()
-            }
-        },
-        |status| format!("暂停（HTTP {status}）"),
-    );
+    let risk = if ops["risk_active"].as_bool().unwrap_or(false) {
+        ops["risk_status"].as_i64().map_or_else(
+            || "暂停".to_owned(),
+            |status| format!("暂停（HTTP {status}）"),
+        )
+    } else {
+        "正常".to_owned()
+    };
     let _ = writeln!(
         out,
         "- 风控: {risk} · 限流减半: {}",

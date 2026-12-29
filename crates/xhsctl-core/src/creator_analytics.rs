@@ -207,6 +207,25 @@ pub fn normalize_creator_stats(data: &Value, period: &str) -> Result<Value, Stri
     }))
 }
 
+/// 归一化封面点击率到百分比口径（0–100，保留 1 位小数）。
+///
+/// 创作者中心 `/note/analyze/list` 的 `coverClickRate` 实测返回 0–1 小数比例
+/// （如 `0.249` 表示 `24.9%`），而 `creator stats` / `creator note-detail`
+/// 返回 0–100 百分比；这里统一到百分比口径，并兼容已为百分比的值。
+fn normalize_cover_ctr(value: Value) -> Value {
+    let Some(raw) = value.as_f64() else {
+        return value;
+    };
+    if !raw.is_finite() {
+        return Value::Null;
+    }
+    if raw > 0.0 && raw <= 1.0 {
+        let pct = (raw * 1000.0).round() / 10.0;
+        return json!(pct);
+    }
+    value
+}
+
 /// 归一化 Creator 逐篇笔记指标列表（`/note/analyze/list` 的 `data.note_infos`）。
 #[must_use]
 pub fn normalize_creator_note_analytics(infos: &[Value]) -> Vec<Value> {
@@ -233,7 +252,7 @@ pub fn normalize_creator_note_analytics(infos: &[Value]) -> Vec<Value> {
                 "impressions": field_or_null(item, &["imp_count"]),
                 "followers_gained": field_or_null(item, &["increase_fans_count"]),
                 "avg_watch_sec": field_or_null(item, &["view_time_avg"]),
-                "cover_ctr": field_or_null(item, &["coverClickRate", "cover_click_rate"]),
+                "cover_ctr": normalize_cover_ctr(field_or_null(item, &["coverClickRate", "cover_click_rate"])),
                 "cover_url": field_or_null(item, &["cover_url"]),
                 "url": if id.is_empty() {
                     Value::Null
@@ -539,6 +558,18 @@ mod tests {
                 .unwrap_or("")
                 .ends_with("noteId=6954f5e3000000001f0079f9")
         );
+
+        // 上游实测 `/note/analyze/list` 返回 0–1 小数比例，统一转百分比口径
+        let ratios = normalize_creator_note_analytics(&[
+            json!({"id": "n1", "coverClickRate": 0.249}),
+            json!({"id": "n2", "coverClickRate": 0.0}),
+            json!({"id": "n3", "coverClickRate": 1.0}),
+            json!({"id": "n4"}),
+        ]);
+        assert_eq!(ratios[0]["cover_ctr"], 24.9);
+        assert_eq!(ratios[1]["cover_ctr"], 0.0);
+        assert_eq!(ratios[2]["cover_ctr"], 100.0);
+        assert!(ratios[3]["cover_ctr"].is_null());
     }
 
     #[test]

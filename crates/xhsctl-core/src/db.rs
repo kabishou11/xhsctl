@@ -201,8 +201,38 @@ fn set_private_permissions(path: &Path) {
     let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
 }
 
+#[cfg(unix)]
+fn ensure_private_file_and_dir(path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+    if let Some(parent) = path.parent() {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(parent)
+            .map_err(|err| format!("创建目录失败: {err}"))?;
+    }
+    match std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(path)
+    {
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(err) => Err(format!("初始化数据库文件失败: {err}")),
+    }
+}
+
 #[cfg(not(unix))]
 fn set_private_permissions(_path: &Path) {}
+
+#[cfg(not(unix))]
+fn ensure_private_file_and_dir(path: &Path) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| format!("创建目录失败: {err}"))?;
+    }
+    Ok(())
+}
 
 /// 当前库结构版本（`PRAGMA user_version`）。改表时必须递增。
 const SCHEMA_VERSION: i64 = 1;
@@ -226,9 +256,7 @@ impl Db {
     /// # Errors
     /// 建目录或打开 / 初始化失败。
     pub fn open(path: &Path) -> Result<Self, String> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|err| format!("创建目录失败: {err}"))?;
-        }
+        ensure_private_file_and_dir(path)?;
         let conn = Connection::open(path).map_err(|err| format!("打开数据库失败: {err}"))?;
         conn.busy_timeout(std::time::Duration::from_secs(5))
             .map_err(|err| format!("设置数据库 busy_timeout 失败: {err}"))?;

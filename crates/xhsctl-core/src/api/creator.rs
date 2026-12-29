@@ -252,7 +252,7 @@ impl CreatorProfile {
         let cookie = self.document_cookie();
         let time_origin = crate::sign::b1::js_number(self.b1_state.time_origin_ms);
         build_creator_profile_data(
-            &template,
+            template,
             &CreatorProfileOptions {
                 timestamp_ms,
                 document_cookie: &cookie,

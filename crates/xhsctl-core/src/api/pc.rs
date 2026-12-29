@@ -1018,12 +1018,15 @@ pub fn extract_first_url(text: &str) -> String {
     candidate.to_owned()
 }
 
-/// 是否为 `xhslink.com` 短链。
+/// 是否为 `xhslink.com` 短链（仅接受 `http` / `https` 协议）。
 #[must_use]
 pub fn is_short_link(url: &str) -> bool {
     let Ok(parsed) = url::Url::parse(url) else {
         return false;
     };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
     let Some(host) = parsed.host_str() else {
         return false;
     };
@@ -1035,6 +1038,11 @@ pub fn is_short_link(url: &str) -> bool {
 ///
 /// 短链服务只返回跳转地址；调用方负责限流/风控守卫与解析目标链接。
 pub async fn resolve_short_link(url: &str) -> Result<String, ApiError> {
+    let parsed_input =
+        url::Url::parse(url).map_err(|err| ApiError::Api(format!("短链格式非法: {err}")))?;
+    if !matches!(parsed_input.scheme(), "http" | "https") || parsed_input.host_str().is_none() {
+        return Err(ApiError::Api(format!("短链仅支持 http/https 协议: {url}")));
+    }
     let release = crate::profile::PcReleaseProfile::v6_57_6();
     let http = WireClient::open(&release.tls_emulation).map_err(ApiError::Transport)?;
     let request = WireRequest {
@@ -3150,6 +3158,8 @@ mod extra_tests {
         assert_eq!(extract_first_url("没有链接"), "");
         assert!(is_short_link("http://xhslink.com/a/short"));
         assert!(is_short_link("https://www.xhslink.com/a/short"));
+        assert!(!is_short_link("ftp://xhslink.com/a/short"));
+        assert!(!is_short_link("javascript://xhslink.com/%0aalert(1)"));
         assert!(!is_short_link(
             "https://www.xiaohongshu.com/explore/n1?xsec_token=tok"
         ));

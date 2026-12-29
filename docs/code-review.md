@@ -116,6 +116,20 @@
 
 验证：`cargo fmt --all -- --check` / `cargo clippy --workspace --all-targets -- -D warnings` / `cargo test --workspace --locked` 全绿；KAT + b1 链通过；真实账号验证 `creator notes` 返回 30 条（含 `view_count`）、换筛选搜索开新会话、无 token 笔记报错为可操作文案。
 
+## 1.5 第六轮审查：安全加固 + 热路径与编码提速 + 缺陷修复（2026-12-29）
+
+| 发现 | 处理 | 效果 |
+|---|---|---|
+| `mns 0101` 的 `custom_b58` 每轮 `value.drain(..)` 触发约 200 次 O(n) 内存搬移；`pack_plaintext` / `sign_tier` 对 16B `raw_ds_sig`、24B `material`、异或副本和前缀拼接存在多余堆分配 | `custom_b58` 改游标 + `58^4` 批量短除；`mns` 改栈数组 `[u8; 16]` / `[u8; 24]`、编译期 `const XXTEA_KEY_WORDS`、就地异或与 `custom_b64_into` | `mns 0101` **27.67 → 7.87 µs**（3.5× 提速，allocs 17→7）；`mns 0301` allocs 10→4；`mns 0201` allocs 11→6；KAT 194 逐字节通过 |
+| `ordered_wire_headers` 热路径先整表 `clone()` 输入头、校验缺失时重复克隆值、空 `optional` 仍全量小写分配 | 改借用 `(&str, &str)` 切片与热路径零分配校验，空 Cookie/空 `optional` 走快路径，仅输出阶段分配一次 | `ordered_wire_headers` **1.96 → 1.20 µs**，allocs **138 → 51**（-63%），字节 **5913 → 2428 B** |
+| `ProfileTemplate::embedded_pc`/`embedded_creator` 每次重解析内嵌 JSON；`encode_profile_data` 为序列化深拷贝整棵 84 字段对象、再拷贝整个 Base64 补零并用 `write!("{byte:02x}")` 格式化 | 模板改 `LazyLock` 返回 `&'static ProfileTemplate`；直接 `serde_json::to_string(fields)`、`as_chunks::<8>()` 零拷贝 DES 块加密 + 十六进制查表 | `profileData` **600.3 → 498.0 µs**（-80 KB/次），登录不再重解析 JSON 模板 |
+| 媒体下载 `fetch_media_with` 未校验 URL 协议，且读满整个响应体到内存后才检查 `max_total_bytes`；同名文件防覆盖在循环内改写 `name` 导致生成 `a-1-2-3.jpg` | `validate_media_url` 仅允许 `http`/`https` + 非空主机；`WireClient::execute_bounded` 先验 `Content-Length` 再做剩余字节上限拦截；抽出 `unique_output_path` 顺序生成 `a-1.jpg`/`a-2.jpg` | 防非 HTTP 协议调用、防大响应体先 OOM 再拒、修同名文件链式拼接 Bug |
+| `is_short_link` / `resolve_short_link` 未校验 `http`/`https` 协议（如 `ftp://xhslink.com/...` 可通过） | 入口显式限制仅接受 `http`/`https` 且带主机名 | 收紧短链输入边界 |
+| 私有目录 `~/.xhsctl` 沿用默认 umask（0755）；`Db::open` 先建库（0644）后 chmod（0600）存在短暂权限窗口 | Unix 新建私有目录改 `DirBuilder::mode(0o700)`；`Db::open` 前用 `create_new + 0o600` 原子预创建空文件 | 消除建库权限竞态与同机列举目录风险 |
+| HTTP MCP `constant_time_eq` 长度不等提前返回暴露长度；未拦截浏览器跨站 `Origin`（本地回环易受跨站/DNS 重绑定调用）；无显式请求体上限 | `constant_time_eq` 合并长度异或全量遍历；新增 `guard_http_mcp_request` 拒绝非回环浏览器 `Origin`（403）并限制请求体 1 MiB（413） | 收紧本地/远端 HTTP MCP 安全边界 |
+
+验证：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace --locked`、KAT 194 项与 `b1-chain` 对拍、`bench_sign` 14 项全部通过。
+
 ## 2. 微基准（本机 macOS arm64 / Apple M5，release，2026-12-25）
 
 | 项 | 平均耗时 | 堆分配 |
@@ -148,9 +162,9 @@
 
 | 项 | 说明 |
 |---|---|
-| `api/pc.rs`、`src/main.rs`、`src/mcp.rs` 偏长 | 40+ 方法/大量只读命令/49 个工具集中定义；如需拆分可按域分文件，纯重排不影响行为 |
-| `mns 0101`（Base58 编码）53µs/次、`profileData`（build+encode）~1.2ms/次 | 两者都不在每请求主路径上（0101 仅未就绪内容域；profileData 仅登录链），后续可单独做 Base58 查表与 profile 模板深拷贝收敛 |
-| `ordered_wire_headers` 仍有 ~138 次分配/次 | 主要来自输入头克隆、cookie 解析与结果字符串；「cookie 已规范化」快路径需要额外等价性测试后再做 |
+| `api/pc.rs`（3,178 行）、`api/creator.rs`（2,718 行）、`src/main.rs`（8,519 行）、`src/mcp.rs`（2,165 行）偏长 | 40+ 方法/150 个顶层函数/45+ 个工具集中定义；建议下一阶段按域拆成 `cli/{auth,research,creator,track,export,format}.rs` 等模块（纯重排不影响行为） |
+| `profileData` 的 `build_profile_fields` 仍深拷贝 84 字段模板 `Map` | 仅登录链低频调用；已缓存模板并消除 `encode_profile_data` 克隆，剩余拷贝属低优先级 |
+| `WireClient::execute_bounded` 受 `--locked` 约束未开启 `wreq/stream` | 已先校验 `Content-Length` + 后验体积上限；若未来更新依赖可启用 `wreq/stream` 做真流式分块中止 |
 | `live listen` 依赖会话里的 `RWP_LOGIN_TOKEN` | 无令牌时给出重新扫码登录提示；真实直播间事件尚未实测（等待账号风控恢复） |
 | 账号粉丝变化 / Creator 后台统计 | 尚未验证接口可得性，未纳入 `overview`（避免臆造数据） |
 | release.yml 的 musl 交叉构建 | 尚未在真实 tag 上验证（需 `musl-gcc` + BoringSSL cmake） |

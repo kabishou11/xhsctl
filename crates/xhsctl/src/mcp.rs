@@ -1863,18 +1863,91 @@ fn is_loopback_host(addr: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
-/// 常量时间比较（避免 token 前缀匹配的时序侧信道）。
+/// 常量时间比较（避免 token 前缀与长度的时序侧信道）。
 fn constant_time_eq(expected: &str, provided: &str) -> bool {
     let expected = expected.as_bytes();
     let provided = provided.as_bytes();
-    if expected.len() != provided.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (left, right) in expected.iter().zip(provided) {
-        diff |= left ^ right;
+    let mut diff = expected.len() ^ provided.len();
+    for (index, &byte) in expected.iter().enumerate() {
+        let other = provided.get(index).copied().unwrap_or(0);
+        diff |= usize::from(byte ^ other);
     }
     diff == 0
+}
+
+/// 校验 HTTP MCP 请求的 `Origin` 头（存在时仅允许回环来源，防浏览器跨站/DNS 重绑定调用本地服务）。
+fn is_allowed_origin(origin: &str) -> bool {
+    let Some(rest) = origin
+        .strip_prefix("http://")
+        .or_else(|| origin.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    if rest.is_empty()
+        || rest.contains(['/', '?', '#', '@', '\\'])
+        || rest.bytes().any(|byte| byte.is_ascii_whitespace())
+    {
+        return false;
+    }
+    let host = if let Some(inner) = rest.strip_prefix('[') {
+        let Some((ipv6, tail)) = inner.split_once(']') else {
+            return false;
+        };
+        if !tail.is_empty() && !tail.starts_with(':') {
+            return false;
+        }
+        ipv6
+    } else {
+        rest.rsplit_once(':').map_or(rest, |(host, _)| host)
+    };
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// HTTP MCP 单次请求体上限（1 MiB）。
+const MAX_HTTP_MCP_BODY_BYTES: usize = 1024 * 1024;
+
+/// HTTP MCP 安全护栏中间件：拒绝非回环浏览器 `Origin`（防跨站/DNS 重绑定）与超大请求体。
+async fn guard_http_mcp_request(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::response::IntoResponse as _;
+
+    if let Some(origin) = request
+        .headers()
+        .get(axum::http::header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+        && !is_allowed_origin(origin)
+    {
+        return (
+            axum::http::StatusCode::FORBIDDEN,
+            axum::Json(json!({
+                "error": "forbidden_origin",
+                "hint": "HTTP MCP 仅允许来自回环地址的浏览器 Origin"
+            })),
+        )
+            .into_response();
+    }
+    if let Some(len) = request
+        .headers()
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<usize>().ok())
+        && len > MAX_HTTP_MCP_BODY_BYTES
+    {
+        return (
+            axum::http::StatusCode::PAYLOAD_TOO_LARGE,
+            axum::Json(json!({
+                "error": "payload_too_large",
+                "max_bytes": MAX_HTTP_MCP_BODY_BYTES
+            })),
+        )
+            .into_response();
+    }
+    next.run(request).await.into_response()
 }
 
 /// 启动 Streamable HTTP MCP 服务（默认只绑回环地址，如 `127.0.0.1:8765`）。
@@ -1913,7 +1986,12 @@ pub async fn serve_http(addr: &str, token: Option<&str>) -> Result<(), CtlError>
         Arc::new(LocalSessionManager::default()),
         StreamableHttpServerConfig::default().with_json_response(true),
     );
-    let mut app = axum::Router::new().route("/mcp", axum::routing::any_service(service));
+    let mut app = axum::Router::new()
+        .route("/mcp", axum::routing::any_service(service))
+        .layer(axum::extract::DefaultBodyLimit::max(
+            MAX_HTTP_MCP_BODY_BYTES,
+        ))
+        .layer(axum::middleware::from_fn(guard_http_mcp_request));
     if let Some(expected) = token {
         let expected = expected.to_owned();
         app = app.layer(axum::middleware::from_fn(
@@ -1983,6 +2061,18 @@ mod tests {
         assert!(constant_time_eq("secret-token", "secret-token"));
         assert!(!constant_time_eq("secret-token", "secret-tokeX"));
         assert!(!constant_time_eq("secret-token", "secret"));
+        assert!(!constant_time_eq("secret", "secret-token"));
+        assert!(!constant_time_eq("secret", ""));
+    }
+
+    #[test]
+    fn allowed_origin_permits_only_loopback() {
+        assert!(is_allowed_origin("http://localhost:3000"));
+        assert!(is_allowed_origin("http://127.0.0.1:8765"));
+        assert!(is_allowed_origin("https://[::1]:8443"));
+        assert!(!is_allowed_origin("https://evil.example"));
+        assert!(!is_allowed_origin("http://localhost.evil.com"));
+        assert!(!is_allowed_origin("null"));
     }
 
     #[test]

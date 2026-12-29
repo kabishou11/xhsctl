@@ -66,11 +66,47 @@ pub fn filename_for(url: &str) -> String {
     }
 }
 
+/// 校验媒体下载 URL：只允许 `http` / `https` 且必须带有效主机名。
+fn validate_media_url(url: &str) -> Result<(), String> {
+    let parsed = url::Url::parse(url).map_err(|err| format!("非法媒体 URL: {err}"))?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err(format!("不支持的媒体 URL 协议或缺少主机名: {url}"));
+    }
+    Ok(())
+}
+
+/// 为避免同名覆盖生成顺序文件名（`base.ext` → `base-1.ext` → `base-2.ext`）。
+fn unique_output_path(out_dir: &Path, initial_name: &str) -> PathBuf {
+    let mut path = out_dir.join(initial_name);
+    if !path.exists() {
+        return path;
+    }
+    let (stem, ext) = match initial_name.rsplit_once('.') {
+        Some((stem, ext)) => (stem, format!(".{ext}")),
+        None => (initial_name, String::new()),
+    };
+    let mut counter = 1usize;
+    while path.exists() {
+        path = out_dir.join(format!("{stem}-{counter}{ext}"));
+        counter += 1;
+    }
+    path
+}
+
 /// 用一个共享的客户端抓单个媒体 URL 的字节（下载一批时复用客户端，省去重复构造）。
 ///
 /// # Errors
-/// 传输失败或 HTTP 非 2xx。
+/// URL 非法、传输失败、超过上限或 HTTP 非 2xx。
 pub async fn fetch_media_with(http: &WireClient, url: &str) -> Result<Vec<u8>, String> {
+    fetch_media_bounded(http, url, DEFAULT_MAX_DOWNLOAD_BYTES).await
+}
+
+async fn fetch_media_bounded(
+    http: &WireClient,
+    url: &str,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    validate_media_url(url)?;
     let release = PcReleaseProfile::v6_57_6();
     let request = WireRequest {
         method: "GET".to_owned(),
@@ -88,7 +124,7 @@ pub async fn fetch_media_with(http: &WireClient, url: &str) -> Result<Vec<u8>, S
         timeout: Some(MEDIA_TIMEOUT),
     };
     let response = http
-        .execute(&request)
+        .execute_bounded(&request, max_bytes)
         .await
         .map_err(|err| format!("传输失败: {err}"))?;
     if !(200..300).contains(&response.status) {
@@ -160,7 +196,8 @@ pub async fn download_media_to_dir_with(
         if let Some(store) = budget {
             store.persist(limiter);
         }
-        let bytes = fetch_media_with(&http, url).await?;
+        let remaining = limits.max_total_bytes.saturating_sub(total_bytes);
+        let bytes = fetch_media_bounded(&http, url, remaining).await?;
         total_bytes = total_bytes.saturating_add(bytes.len());
         if total_bytes > limits.max_total_bytes {
             return Err(format!(
@@ -168,18 +205,7 @@ pub async fn download_media_to_dir_with(
                 limits.max_total_bytes
             ));
         }
-        let mut name = filename_for(url);
-        let mut path = out_dir.join(&name);
-        let mut counter = 1;
-        while path.exists() {
-            let (stem, ext) = match name.rsplit_once('.') {
-                Some((stem, ext)) => (stem.to_owned(), format!(".{ext}")),
-                None => (name.clone(), String::new()),
-            };
-            name = format!("{stem}-{counter}{ext}");
-            path = out_dir.join(&name);
-            counter += 1;
-        }
+        let path = unique_output_path(out_dir, &filename_for(url));
         std::fs::write(&path, &bytes)
             .map_err(|err| format!("写入 {} 失败: {err}", path.display()))?;
         saved.push(path);
@@ -207,5 +233,29 @@ mod tests {
         );
         assert_eq!(filename_for("https://ci.xiaohongshu.com/..."), "media.jpg");
         assert_eq!(filename_for(""), "media.jpg");
+    }
+
+    #[test]
+    fn media_url_validation_rejects_non_http_schemes() {
+        assert!(validate_media_url("https://ci.xiaohongshu.com/a.jpg").is_ok());
+        assert!(validate_media_url("http://127.0.0.1:8080/a.jpg").is_ok());
+        assert!(validate_media_url("file:///etc/passwd").is_err());
+        assert!(validate_media_url("ftp://example.com/a.jpg").is_err());
+        assert!(validate_media_url("not-a-url").is_err());
+    }
+
+    #[test]
+    fn unique_output_path_increments_cleanly_without_chaining() {
+        let dir = std::env::temp_dir().join(format!("xhsctl-dl-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("建测试目录");
+        let p0 = unique_output_path(&dir, "photo.jpg");
+        assert_eq!(p0.file_name().and_then(|n| n.to_str()), Some("photo.jpg"));
+        std::fs::write(&p0, b"0").expect("写 0");
+        let p1 = unique_output_path(&dir, "photo.jpg");
+        assert_eq!(p1.file_name().and_then(|n| n.to_str()), Some("photo-1.jpg"));
+        std::fs::write(&p1, b"1").expect("写 1");
+        let p2 = unique_output_path(&dir, "photo.jpg");
+        assert_eq!(p2.file_name().and_then(|n| n.to_str()), Some("photo-2.jpg"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

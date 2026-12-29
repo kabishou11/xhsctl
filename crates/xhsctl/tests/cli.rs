@@ -2031,6 +2031,45 @@ fn mock_endpoints_end_to_end_flow() {
     assert!(brief.contains("## 追踪表现"), "{brief}");
     assert!(brief.contains("咖啡探店指南"), "{brief}");
     assert!(brief.contains("## 运维状态"), "{brief}");
+    assert!(brief.contains("- 风控: 正常"), "{brief}");
+
+    // 风控触发后已恢复（status=461 保留用于追溯，但 recovered_at 已写入）：
+    // overview 表格与 Markdown 均不能误报为“暂停”
+    std::fs::write(
+        format!("{home}/risk.json"),
+        r#"{"triggered_at":1700000000000,"status":461,"recovered_at":1700000060000,"rate_halved":true,"trigger_count":1}"#,
+    )
+    .expect("写已恢复风控状态");
+    let (code, table, _) = run_raw_env(
+        &["--format", "table", "overview", "--days", "7", "--offline"],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 0);
+    assert!(table.contains("风控=正常(限流减半)"), "{table}");
+    assert!(!table.contains("暂停(461)"), "{table}");
+    let recovered_md = format!("{home}/overview-recovered.md");
+    let (code, json, _) = run_env(
+        &[
+            "--format",
+            "json",
+            "overview",
+            "--days",
+            "7",
+            "--offline",
+            "--md",
+            &recovered_md,
+        ],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 0, "{json}");
+    let recovered_brief = std::fs::read_to_string(&recovered_md).expect("已恢复概览简报");
+    assert!(
+        recovered_brief.contains("- 风控: 正常 · 限流减半: 是"),
+        "{recovered_brief}"
+    );
+    std::fs::remove_file(format!("{home}/risk.json")).expect("清理测试风控状态");
     // 不带 xsec_token 的链接复用本地已追踪笔记缓存的 token
     let (code, json, _) = run_env(
         &[
@@ -2779,6 +2818,10 @@ fn budget_exhausted_exits_4_without_network_requests() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "覆盖 Creator 资料/统计/逐篇指标/表格与单篇详情端到端验证"
+)]
 fn mock_creator_analytics_commands_end_to_end() {
     let home = temp_home();
     common::write_mock_creator_session(&home);
@@ -2839,6 +2882,23 @@ fn mock_creator_analytics_commands_end_to_end() {
     assert_eq!(items[0]["cover_ctr"], 18.2);
     assert_eq!(json["data"]["total"], 2);
     assert_eq!(json["meta"]["truncated"], false);
+
+    let (code, metrics_table, _) = run_raw_env(
+        &[
+            "--format",
+            "table",
+            "creator",
+            "notes",
+            "--with-metrics",
+            "--limit",
+            "2",
+        ],
+        &home,
+        &env,
+    );
+    assert_eq!(code, 0);
+    assert!(metrics_table.contains("观看:1200"), "{metrics_table}");
+    assert!(metrics_table.contains("CTR:18.2%"), "{metrics_table}");
 
     let (code, json, _) = run_env(
         &[

@@ -1,494 +1,251 @@
 <div align="center">
   <img src="./docs/assets/banner.svg" alt="xhsctl banner" width="100%">
 
-  # xhsctl
+  <h1>xhsctl</h1>
 
-  **An AI-native control plane for Xiaohongshu operations**
-  One Rust binary that is simultaneously a **CLI**, a **stdio MCP server**, and a **Streamable HTTP MCP server** — for humans and AI agents.
+  <p><strong>Single-binary Rust CLI &amp; MCP Server for Xiaohongshu (RedNote)</strong><br>
+  Zero Python / Node / browser deps · ~8.6 µs native signing · 49 read-only MCP tools · Local-first SQLite ops workbench</p>
 
-  [简体中文](README.md) · **English**
+  <p><a href="README.md">简体中文</a> · <strong>English</strong></p>
 
-  [![CI](https://github.com/kabishou11/xhsctl/actions/workflows/ci.yml/badge.svg)](https://github.com/kabishou11/xhsctl/actions/workflows/ci.yml)
-  ![Rust](https://img.shields.io/badge/Rust-stable-orange?logo=rust)
-  ![MCP](https://img.shields.io/badge/MCP-stdio%20%2B%20HTTP-blue)
-  ![Tools](https://img.shields.io/badge/MCP%20tools-49%20read--only-blueviolet)
-  ![Prompts](https://img.shields.io/badge/MCP-4%20prompts%20%2B%2010%20resources-9cf)
-  ![OpenCLI](https://img.shields.io/badge/OpenCLI-optional%20bridge%20%2B%20adapter-teal)
-  ![Skills](https://img.shields.io/badge/Agent%20skills-2%20bundled-yellow)
-  ![License](https://img.shields.io/badge/license-Non--Commercial-red)
-  ![Version](https://img.shields.io/badge/version-0.1.0-blue)
+  <p>
+    <a href="https://github.com/kabishou11/xhsctl/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/kabishou11/xhsctl/ci.yml?branch=main&style=flat-square&label=CI" alt="CI"></a>
+    <img src="https://img.shields.io/badge/Rust-single%20binary-ea580c?style=flat-square&logo=rust&logoColor=white" alt="Rust">
+    <img src="https://img.shields.io/badge/MCP-49%20read--only%20tools-6366f1?style=flat-square" alt="MCP">
+    <img src="https://img.shields.io/badge/Skills-8%20modular-eab308?style=flat-square" alt="Skills">
+    <img src="https://img.shields.io/badge/Signing-~8.6%20%C2%B5s%20%7C%20194%20KAT-10b981?style=flat-square" alt="Signing">
+    <img src="https://img.shields.io/badge/License-Non--Commercial-ef4444?style=flat-square" alt="License">
+  </p>
 
-  [About](#about) · [Features](#features) · [Comparison](#comparison) · [Quick start](#quickstart) · [MCP](#mcp) · [Data & Safety](#safety) · [Roadmap](#roadmap) · [Community](#community) · [Sponsor](#sponsor)
+  <p>
+    <a href="#quickstart">Quick Start</a> ·
+    <a href="#agents">Works With</a> ·
+    <a href="#comparison">Comparison</a> ·
+    <a href="#features">Features</a> ·
+    <a href="#mcp">MCP &amp; Skills</a> ·
+    <a href="#safety">Safety</a> ·
+    <a href="#community">Community</a> ·
+    <a href="#sponsor">Sponsor</a>
+  </p>
 </div>
 
 ---
 
-<a id="about"></a>
-## About
+<table>
+  <tr>
+    <td width="25%" valign="top">
+      <strong>⚡ Pure Rust · Zero Runtime Deps</strong><br>
+      <sub>One ~16 MB binary with embedded QuickJS &amp; Chrome TLS fingerprints — no Python, Node, Docker, or browser. <strong>~8.6 µs</strong> signing, 194 byte-exact KAT vectors.</sub>
+    </td>
+    <td width="25%" valign="top">
+      <strong>🤖 Built for AI Agents</strong><br>
+      <sub>CLI + stdio MCP + Streamable HTTP MCP in one binary. 49 read-only tools, 4 prompts, 10 resources, 8 modular skills, plus <code>limit</code> / <code>fields</code> / <code>summary</code> context controls.</sub>
+    </td>
+    <td width="25%" valign="top">
+      <strong>📊 Local-First Ops Loop</strong><br>
+      <sub>Direct signed Creator Center analytics (impressions, CTR, traffic sources, audience demographics) + local SQLite for tracking, calendars, benchmarks, assets &amp; HTML/XLSX reports.</sub>
+    </td>
+    <td width="25%" valign="top">
+      <strong>🛡️ Guardrails in Code</strong><br>
+      <sub>Cross-process rate limits &amp; daily budget; instant halt on 461/471 for human QR verification; writes gated behind <code>dry-run → --yes → audit</code>; atomic <code>0700</code>/<code>0600</code> local storage.</sub>
+    </td>
+  </tr>
+</table>
 
-Xiaohongshu (RedNote) offers no open API for content operations. Doing serious research, publishing, or performance reviews usually means juggling a browser, scattered scripts, spreadsheets, and several AI tools.
-
-**xhsctl collapses that pipeline into a local-first Rust control plane:**
-
-- **One binary, two entry points**: developers drive the CLI, AI agents connect via stdio / Streamable HTTP MCP; same capabilities, same local data.
-- **A complete operations loop**: research → topics → assets → publish → track → report, with every step persisted in local SQLite and your working directory.
-- **A safety envelope built in**: rate limiting, a daily request budget, field projection, 461/471 human verification, and write operations gated behind dry-run / `--yes` / a four-state audit log; conservative by default, traceable by design.
-
-> **Positioning:** not a "mass-signup / auto-engagement marketing tool" — a local-first Xiaohongshu workbench for developers, operators, and AI agents.
-
-### What problem does it solve?
-
-| Common pain | xhsctl's answer |
-|---|---|
-| Signatures, cookies, and security contexts are hard to maintain | Pure-Rust reimplementation of the signing and session state machines; QuickJS embedded for JSVMP — no Python, no Node |
-| Scripts, spreadsheets, and AI tools each live on an island | One binary provides CLI + MCP (49 read-only tools) over one shared local dataset |
-| Research evaporates; reviews have no data | SQLite stores tracked notes, time series, topics, benchmarks, assets, and publish history; HTML/XLSX reports |
-| Agents return walls of JSON and burn context | `limit` truncates at fetch time, `fields` projects dot-paths, `summary` picks a default field set |
-| Fear of accidents and risk control | Default rate limit + daily budget; 461/471 halts immediately for human verification; writes are single-shot, `--yes`-confirmed, and audited |
-
-```text
-topics/research ──►  search / research / discover / benchmark  ──►  topic & benchmark stores
-    │                                                                    │
-    ▼                                                                    ▼
-notes/users/comments ◄── note / comments / user / collect       publish packages / assets
-    │                                                                    │
-    ▼                                                                    ▼
-local data layer  ──►  track / report / export / overview  ◄──  creator publish (dry-run → --yes → audit)
-```
-
-### Three typical users
-
-- **Developers**: search, user/comment analysis, bulk collection, and Creator publishing from the terminal; pipe `--format json` into your own scripts.
-- **AI agents**: 49 read-only MCP tools for research, competitor analysis, topics, and reviews; writes stay with the human at the CLI.
-- **Operators**: `track` / `report` / `overview` for weekly and monthly reviews, `asset` + `creator publish` for media and publishing.
-
-### Who it's for
-
-| Good fit | Not a fit |
-|---|---|
-| Developers who want AI agents to do Xiaohongshu research/reviews | People who want auto-like, auto-comment, bulk DMs |
-| Operators who need local data assets and periodic reports | People who want account farms, proxy pools, fingerprint rotation |
-| Teams that need pure-local, pure-Rust, no Python/Node environments | Users expecting a "fully automated managed account" |
-
-> This project builds on unofficial interfaces, for study and personal non-commercial use only; respect platform rules and use it at low frequency with human confirmation.
-
-### 60-second demo
-
-<img src="./docs/assets/demo.svg" alt="xhsctl terminal demo" width="100%">
-
-**Status (2026-12-25)**: M0–M10 complete; verified on a real account — PC QR login, official redcaptcha QR risk-control recovery, `me` / `user me --notes` / `search`, Creator QR login with a single image-text publish, and Creator profile / stats / per-note metrics / note detail. See [docs/live-test.md](docs/live-test.md) (Chinese).
-
----
-
-<a id="agents"></a>
-## Works with your AI agent
-
-`xhsctl` speaks both **stdio MCP** and **Streamable HTTP MCP**, so it drops straight into mainstream agent clients:
-
-| Claude Code | Claude Desktop | OpenAI Codex | Cursor |
-|:---:|:---:|:---:|:---:|
-| <img src="./docs/assets/agents/claude.svg" width="44" alt="Claude Code"><br>**Claude Code**<br><sub>one-shot `mcp install`</sub> | <img src="./docs/assets/agents/claude.svg" width="44" alt="Claude Desktop"><br>**Claude Desktop**<br><sub>one-shot `mcp install`</sub> | <img src="./docs/assets/agents/openai.svg" width="44" alt="OpenAI Codex"><br>**OpenAI Codex**<br><sub>one-shot `mcp install`</sub> | <img src="./docs/assets/agents/cursor.svg" width="44" alt="Cursor"><br>**Cursor**<br><sub>one-shot `mcp install`</sub> |
-| <img src="./docs/assets/agents/zcode.png" width="44" alt="ZCode"><br>**ZCode**<br><sub>stdio MCP</sub> | <img src="./docs/assets/agents/opencode.svg" width="44" alt="OpenCode"><br>**OpenCode**<br><sub>stdio MCP</sub> | <img src="./docs/assets/agents/gemini.svg" width="44" alt="Gemini CLI"><br>**Gemini CLI**<br><sub>one-shot `mcp install`</sub> | <img src="./docs/assets/agents/mcp.svg" width="44" alt="MCP"><br>**Any MCP client**<br><sub>stdio / HTTP MCP</sub> |
-
-> One-shot config writers are built in for `claude-code` / `claude-desktop` / `codex` / `cursor` / `gemini`; `xhsctl mcp install --client auto` detects installed clients. ZCode, OpenCode, OpenClaw, and any other MCP-capable client can connect to `xhsctl mcp` (stdio) or `xhsctl mcp --http ...` (Streamable HTTP) directly.
-
----
-
-<a id="features"></a>
-## Features
-
-| Module | Capabilities |
-|---|---|
-| **Protocol & signing** | Three-tier MNS, `x-s` envelope (webSsk x5/x6/x7), `x-s-common`, `b1`, `profileData`, `x-rap-param`, SSK handshake, Creator upload signatures and `XYW_`; pure Rust with embedded QuickJS running `websectiga` / Creator `_dsf`; 194 KAT vectors byte-identical to reference implementations |
-| **Two interfaces** | One binary: CLI (`xhsctl`) + stdio MCP (`xhsctl mcp`) + Streamable HTTP MCP (`--http`, `--token` mandatory off-loopback) |
-| **Agent context control** | 49 read-only MCP tools; list/query tools support `limit` (applied at fetch time, `truncated` when capped), `fields` (dot-path projection, e.g. `note_card.display_title`), `summary=true` default field sets; `search` / `feed` / `user` / `comments` also expose flat `rows` (rank/title/author/likes/collects/comments/url…), `note` adds a `summary` object |
-| **Operations data layer** | SQLite-backed tracked notes, engagement time series, audit log, topic bank, benchmark accounts, asset library, publish history; `track`, `report` (HTML/XLSX), `export`, `overview`, `research`, `topic`, `benchmark`, `collect` |
-| **Creator analytics** | Account profile (followers/following/likes/growth level), 7/30-day overviews (views/impressions/cover CTR/completion/interactions/follower gains + daily trends), per-note metrics (views/likes/collects/comments/shares/impressions/followers/completion), single-note detail (base/interactions/traffic sources/audience profile/trends); `creator profile / stats / note-detail / notes --with-metrics` plus 4 read-only MCP tools — direct signed API, no browser |
-| **Creator publishing** | 12-step security bootstrap, image-text and video publishing (MP4 parsing + OpenH264 cover extraction + transcode polling), topics/locations, asset reuse, a 7-item pre-publish checklist, `creator retry` reusing uploaded fileIds |
-| **Risk & compliance** | Default 1 rps / burst 3 / daily budget 800 (cross-process `budget.json`); 461/471 auto-halt writing `risk.json`; `risk verify --qr` drives the official redcaptcha human QR flow; writes limited to `creator publish` / `im send` — single-shot + `--yes` + four-state audit |
-
-### Project layout
-
-```text
-crates/
-├── xhsctl-core/   # signing/session/HTTP transport/API clients/SQLite/analytics/publish checks/XLSX/video
-└── xhsctl/        # CLI orchestration + MCP service (49 read-only tools)
-docs/              # architecture, behavior specs, upstream parity, comparison, live tests, compliance
-skills/            # Modular Agent Skills (tooling, research, strategy, voice, visual, publishing, review)
-packaging/         # Dockerfile
-scripts/           # install script
-spikes/            # signing vectors and benchmarks
-```
-
----
-
-<a id="comparison"></a>
-## Why xhsctl (comparison)
-
-> Snapshot: 2026-12-24 (public GitHub data and project READMEs; star counts approximate). Full analysis in [docs/comparison.md](docs/comparison.md) (Chinese).
-
-| Project | Language / form | Stars | Core capability | Positioning & limits |
-|---|---|---|---|---|
-| **xhsctl (this project)** | **Rust single binary** | new | **CLI + stdio/HTTP MCP + local operations data layer + compliance guardrails** | Study/non-commercial license only; by design: no PC write endpoints, no auto-engagement, no captcha bypass |
-| [jackwener/OpenCLI](https://github.com/jackwener/OpenCLI) | Node + Chrome extension (browser bridge) | 33.8k | Generic browser automation adapters for 170+ sites (incl. Xiaohongshu search/notes/comments/user/Creator analytics/publishing/comments) | Needs Node 20 + a logged-in Chrome + extension; Xiaohongshu via page scraping / in-page store (fragile to redesigns); no local ops data layer or cross-process rate limiting/audit; writes outside this project's compliance envelope |
-| [cv-cat/Spider_XHS](https://github.com/cv-cat/Spider_XHS) | Python + Node | 8.9k | Protocol reverse-engineering & API library: PC/Creator/Pugongying/Qianfan/live IM/download | Spawns Node processes per request; no rate limiting, CLI, MCP, or audit; no license text |
-| [xpzouying/xiaohongshu-mcp](https://github.com/xpzouying/xiaohongshu-mcp) | Go (Docker / browser plugin) | 17.9k | MCP: search, post detail/comments, image & video publishing, comments | MCP/browser oriented; no CLI or local ops layer; deployment needs Docker/browser |
-| [jackwener/xiaohongshu-cli](https://github.com/jackwener/xiaohongshu-cli) | Python | 2.8k | CLI: search/read/comments/user/feed/trending/engagement/Creator publish/notifications | Needs Python/uv; no MCP; no local ops data layer |
-| [Cloxl/xhshow](https://github.com/Cloxl/xhshow) | Python | 1.1k | Signing library: `x-s` / `x-s-common` / `a1` / `b1` / `x-rap-param` / XYW | Library only, not a product (MIT) |
-| [aki66938/XHS_RS_TOOLS](https://github.com/aki66938/XHS_RS_TOOLS) | Rust + Python + Docker | 148 | Rust API service + Python signing agent + browser visitor state | Still depends on Python, Docker, undetected-chromedriver; no CLI/MCP |
-| [Panniantong/Agent-Reach](https://github.com/Panniantong/Agent-Reach) | Python | 123k | Multi-platform read-only CLI/MCP (Twitter/Reddit/YouTube/GitHub/Bilibili/Xiaohongshu…) | Breadth-first multi-platform tool; Xiaohongshu is just one channel; no XHS operations or publishing (MIT) |
-| [NanmiCoder/MediaCrawler](https://github.com/NanmiCoder/MediaCrawler) | Python | 71.8k (historic) | Multi-platform crawler | Archived and source removed 2026-12-08; unmaintained |
-| Qiangua, Xinhong, Huitun, Chanxiaohong | Commercial SaaS | — | Analytics dashboards | No automation; pricing from ¥168 to ¥1,599+/month (third-hand, unverified) |
-
-### Capability matrix (direct competitors / main references)
-
-Legend: ✅ native; ◐ partial; — not offered or out of scope.
-
-| Capability | xhsctl | OpenCLI | Spider_XHS | xiaohongshu-mcp | xiaohongshu-cli |
-|---|---|---|---|---|---|
-| Pure Rust; no Python/Node/Docker/browser | ✅ (QuickJS embedded) | — (Node + Chrome extension) | — | — | — |
-| CLI | ✅ | ✅ (170+ site adapters) | scripts | — | ✅ |
-| stdio MCP | ✅ | ◐ (agent skills + browser bridge) | — | — (HTTP MCP) | — |
-| Streamable HTTP MCP | ✅ (`--token` required off-loopback) | — | — | ✅ | — |
-| PC read endpoints (search/notes/comments/user/discover/notifications) | ✅ | ✅ (browser DOM/captured API) | ✅ | ◐ | ✅ |
-| Creator analytics (profile/overview/per-note/detail) | ✅ (direct API, CLI + MCP) | ✅ (browser capture + DOM) | ◐ | — | ◐ |
-| Flat info rows (rank/title/author/likes/collects/comments/url) | ✅ (`rows`, raw `items` kept) | ✅ | — | — | ◐ |
-| Local operations data layer (tracking/topics/benchmarks/assets/history/audit) | ✅ | — | — | — | — |
-| Rate limiting / daily budget / risk pause / audit | ✅ | ◐ | — | — | ◐ |
-| Browser automation / arbitrary sites | — | ✅ | — | — | — |
-| Engagement/actuation writes (comment/follow/delete/drafts) | — (compliance boundary) | ✅ | ✅ | ◐ | ✅ |
-| Creator image-text publishing | ✅ (single-shot + `--yes` + audit) | ✅ | ✅ | ✅ | ✅ |
-| Creator video publishing | ✅ (MP4 parsing + OpenH264 cover + transcode polling) | ✅ | ✅ | ✅ | — |
-| Pugongying / Qianfan read-only | ✅ | — | ✅ | — | — |
-| Local pre-publish check & preview | ✅ (7-item checklist blocks on failure) | — | — | — | — |
-
-**Five things we believe:**
-
-1. **One binary, zero external runtimes**: no Python / Node / Docker / browser; `websectiga` and Creator `_dsf` run on embedded QuickJS, with 194 KAT vectors matching reference implementations.
-2. **CLI and MCP share one capability set**: humans use the terminal, agents use MCP, and data lands in the same local workspace.
-3. **Efficiency comes from context control, not unbounded scraping**: `limit` / `fields` / `summary` spend tokens on signal.
-4. **A local-first operations loop**: topics, benchmarks, assets, publishing, tracking, and reviews accumulate as reusable assets in local SQLite.
-5. **Compliance is part of the product**: conservative rate limits, budgets, risk pauses, human-confirmed writes with audit trails; no auto-engagement, no account farms.
-
-**Picking a tool:** protocol/signing research → Spider_XHS + xhshow; agent MCP only → xiaohongshu-mcp; Python CLI habit → xiaohongshu-cli; generic web/browser automation → OpenCLI; multi-platform read-only → Agent-Reach; pure Rust single binary + browserless direct API + Creator analytics + CLI/MCP + local operations and compliance guardrails → **xhsctl**.
-
-<a id="opencli-bridge"></a>
-## Coexisting with OpenCLI (optional browser bridge)
-
-[OpenCLI](https://github.com/jackwener/OpenCLI) (Node + Chrome extension, 170+ sites) and xhsctl are not substitutes — they compose as a "dual engine":
-
-- **xhsctl native (default, pure Rust / browserless)**: direct signed API, 49 read-only MCP tools, Creator analytics, local ops data layer, rate limiting/budget/risk/audit.
-- **OpenCLI (optional, only when you need a browser)**: ask-with-sources `ask`, page-level `suggest` / `live-comments` / drafts, and other non-Xiaohongshu sites.
-
-xhsctl ships a **read-only bridge** that never makes Node/Chrome a hard dependency:
-
-```bash
-npm install -g @jackwener/opencli   # optional; also install the OpenCLI Browser Bridge extension
-xhsctl ext status                   # detect opencli and list whitelisted commands
-xhsctl ask "上海露营需要注意什么？" --timeout 90 --source-limit 10
-xhsctl ext opencli xiaohongshu suggest "露营"
-xhsctl ext opencli xiaohongshu live-comments <room-url>
-```
-
-Boundaries:
-
-- Only whitelisted Xiaohongshu read/ask commands are bridged; comment, follow, publish, delete and other write/interaction commands are **refused**.
-- While locally paused on 461/471, external Xiaohongshu bridging is refused; OpenCLI requests do not count against xhsctl's `budget.json` and produce no xhsctl audit entries.
-- Not installing OpenCLI does not affect any core xhsctl feature; OpenCLI uses your own Chrome login state — privacy and compliance are your call.
-- Agent-side, you can enable **xhsctl MCP** and the **OpenCLI browser skill** in the same client: deterministic queries and analytics via xhsctl, browser-only capabilities via OpenCLI.
-
-### The reverse direction: register xhsctl as an OpenCLI site
-
-The repo ships a reverse adapter ([integrations/opencli/](integrations/opencli/README.md)) so agents already living in OpenCLI workflows can call xhsctl's browserless API capabilities (still subject to xhsctl's own rate limiting and risk guard):
-
-```bash
-ln -s "$(pwd)/integrations/opencli/xhsctl" ~/.opencli/clis/xhsctl
-opencli adapter check xhsctl          # 7 commands, 0 errors
-opencli xhsctl search "咖啡" --limit 5
-opencli xhsctl creator-stats --period seven
-```
-
-Seven read-only commands: `search / note / comments / profile / creator-stats / creator-notes / creator-note-detail`; xhsctl errors map onto OpenCLI error codes and sysexits exit codes. Verified end-to-end on opencli 2.2.0 with a real account.
-
-### Bundled agent skills
-
-The `skills/` directory contains eight decoupled skills: [`xhsctl`](skills/xhsctl/SKILL.md) for tool usage, [`xhs-operations`](skills/xhs-operations/SKILL.md) as a thin workflow router, and six independent research/strategy/voice/visual/publishing/review modules. Run `xhsctl skill install` to install all modules. MCP also exposes separate resources (`xhsctl://research`, `strategy`, `voice`, `visual`, `publishing`, `review`).
-
-**Human voice and privacy:** writing guidance requires first-hand source material and the creator's own writing samples; with no source material, the agent asks questions or returns an outline instead of inventing first-person experiences. A blank operator-profile template is created locally under `$XHSCTL_HOME`; filled profiles, writing samples, account metrics, note links, and drafts must never be committed to GitHub. `.gitignore` protects common local paths; run `scripts/check-public-data.sh` before publishing changes, then manually review the diff.
-
----
-
-<a id="upstream"></a>
-## Upstream absorption audit (as of 2026-12-24)
-
-| Reference repo (HEAD) | Absorbed | Landed & verified |
-|---|---|---|
-| [cv-cat/Spider_XHS](https://github.com/cv-cat/Spider_XHS) `7b5a8f3` | Protocol specs (28 header-order tables, 9-step PC login, 12-step Creator login), PC read endpoints, Creator publishing chain, Pugongying/Qianfan, live/IM, download | Pure-Rust rewrite; mock contracts + KAT + real-account logs in [docs/live-test.md](docs/live-test.md) |
-| [Cloxl/xhshow](https://github.com/Cloxl/xhshow) `b242a84` | `a1`/`webId`, three-tier MNS, `x-s`, `x-s-common`, `b1`, `x-rap-param`, `XYW_` | `crates/xhsctl-core/src/sign/`; 194 KAT vectors + b1 chain comparison |
-| [jackwener/xiaohongshu-cli](https://github.com/jackwener/xiaohongshu-cli) `ff27766` | CLI shape (short indices, output envelope, rate limiting/backoff, SKILL), new online protocol (search v1 edith + session cache/preheat, `user_posted` `image_scenes`, `web_session_sec`, dropped legacy RAP/xy), official redcaptcha QR risk recovery | Aligned and extended; see `docs/parity.md`, `docs/live-test.md`, commit `33d1d01` |
-| [jackwener/OpenCLI](https://github.com/jackwener/OpenCLI) (observed 2026-12-25, Apache-2.0) | Creator Center endpoint family (`account/base`, `note/analyze/list`, `note/base`, `audience/source*`, `personal_info`) and field/paging semantics | Pure-Rust direct signing (no browser/Node): `creator profile/stats/note-detail/notes --with-metrics` + 4 MCP tools; mock + real-account verified |
-
-**Boundaries & gaps (honest notes):**
-
-- Core protocol, PC/Creator read endpoints, Creator login & publishing chain, Pugongying/Qianfan, live/IM, and download are all implemented in `xhsctl-core` with mock/KAT/real-account records (per-item in [docs/parity.md](docs/parity.md), Chinese).
-- Verified on a real account: PC QR login, official redcaptcha recovery, `me` / `user me --notes` / `search`, Creator QR login and a single `--privacy 1` image-text publish, Creator profile/stats/per-note metrics/note detail; not yet verified live: `live listen`, PC `--sign-format xyw`, Pugongying/Qianfan reads, Creator video publishing.
-- Deliberately not built, per the compliance boundary: PC write endpoints, Pugongying `send_invite`, live-danmaku sending, bulk DMs/read-marking, unattended loops, proxy pools, fingerprint rotation, automatic captcha bypass, account farms.
-- A few low-frequency helper endpoints (`share_code`, `get_widgets`, `worldcup_*`, `*_config`, `celestial_lt`) remain implemented/tested in core but are not surfaced as daily CLI/MCP entries; login supports official QR, phone number, and cookie import — no automatic browser cookie extraction.
+> **Positioning:** Not an auto-engagement or account-farm tool — a **local-first Xiaohongshu workbench** for developers, operators, and AI agents (**study &amp; personal non-commercial use only**).
 
 ---
 
 <a id="quickstart"></a>
-## Quick start
+## 30-Second Quick Start
 
 ### 1. Install
 
 ```bash
-# Option A: prebuilt GitHub Releases package (XHSCTL_DOWNLOAD_BASE can point to a mirror)
+# Option A: prebuilt release binary (SHA-256 verified; set XHSCTL_DOWNLOAD_BASE for mirrors)
 curl -fsSL https://raw.githubusercontent.com/kabishou11/xhsctl/main/scripts/install.sh | bash
 
-# Option B: build from source (BoringSSL needs cmake)
-cargo build --release -p xhsctl
-./target/release/xhsctl --version
+# Option B: build from source (cmake required for BoringSSL)
+cargo build --release --locked -p xhsctl
 
-# Option C: Docker (data volume mounted at /data)
+# Option C: Docker (mount persistent state at /data)
 docker build -f packaging/Dockerfile -t xhsctl .
 docker run --rm -it -v xhsctl-data:/data xhsctl --help
 ```
 
-### 2. Three minutes in
+### 2. Four Commands to Full Loop
 
 ```bash
-# 1) Log in (QR / phone / cookie import) and self-check
-xhsctl login
-xhsctl doctor
+# 1) Log in (QR / --phone / --cookie / headless --qr-out login.svg) & self-check
+xhsctl login && xhsctl doctor
 
-# 2) Read-only research: search + engagement distribution + title word frequency + topic capture
+# 2) Read-only research: search + engagement distribution + keywords + Markdown brief
 xhsctl research "AI 工具" --limit 20 --sort 2 --note-time 2 --save --md brief.md
 
-# 3) Track and review
-xhsctl track "<share link / share text / xhslink short link>"
-xhsctl report --days 7 --html report.html
-xhsctl overview --days 7 --offline --md overview.md
-
-# 4) Pre-publish check (dry-run by default), then a single confirmed publish with audit
+# 3) Direct Creator Center analytics (no browser needed)
 xhsctl creator login
-xhsctl creator publish --title "Title" --desc "Body" --topics "topic" --images cover.png --dry-run
-xhsctl creator publish --title "Title" --desc "Body" --topics "topic" --images cover.png --yes
+xhsctl creator stats --period thirty
+xhsctl creator notes --with-metrics --limit 20
 
-# 5) Wire up your AI agent
+# 4) Wire up Claude Code / Cursor / Codex / Gemini CLI in one shot
 xhsctl mcp install --client auto
+xhsctl skill install
 ```
 
-<details>
-<summary><b>Full command examples (research / review / publish / engagement / risk / MCP)</b></summary>
+<p align="center">
+  <img src="./docs/assets/demo.svg" alt="xhsctl terminal demo" width="100%">
+</p>
 
-```bash
-# ── Research, search & collection ──────────────────────────────
-xhsctl discover trending                       # trending queries; also channels/onebox/filter/board/dqa/suggest
-xhsctl search "露营装备" --sort 2 --note-time 2 --limit 40   # 6-dimension filters
-xhsctl note 1                                  # short index: item #1 of the last listing
-xhsctl note "<full share text / xhslink.com short link>"  # extract URL, follow 302, parse xsec_token
-xhsctl note <note_id> --xsec-token <token> --xsec-source pc_search
-xhsctl comments 1                              # comment aggregation (short index / note_id / link)
-xhsctl sub-comments 1 <comment_id>             # nested replies
-xhsctl user "<user_url>" --likes --limit 50    # also --notes / --collects
-xhsctl user me --notes --limit 20              # your own profile
-xhsctl feed --category food --limit 20         # channel aliases: food/fashion/gaming …
-xhsctl benchmark add <user_url> --name "bench-A" --tags outdoor
-xhsctl benchmark analyze <user_url|user_id> --limit 30 --md bench.md
-xhsctl collect search "露营装备" --limit 10 --out ./collect   # try --xlsx for Excel
-xhsctl collect search "露营装备" --no-detail --sort 2 --out ./fast
-xhsctl collect note 1 --out ./archive --with-media
-xhsctl download "<note_url>" --out ./media     # watermark-free image/video download
-
-# ── Tracking & review ───────────────────────────────────────────
-xhsctl track "<share link / share text / xhslink short link>"
-xhsctl track --all                             # bulk refresh using cached xsec_tokens
-xhsctl track --all --stale-hours 24            # only notes unsampled for >24h
-xhsctl track --file notes.txt                  # one reference per line; # comments
-xhsctl report --days 7                         # velocity / daily buckets / inflection / ranking
-xhsctl report --days 7 --html report.html
-xhsctl report --days 7 --xlsx report.xlsx
-xhsctl overview --days 7 --offline --md overview.md
-xhsctl export --out notes.csv                  # snapshot; --series time series; --json; --xlsx
-xhsctl topic add "露营装备" --conclusion "median 300 likes" --plan-date 2026-12-31
-xhsctl topic calendar --days 30 --md calendar.md
-xhsctl pgy users --limit 20                    # Pugongying read-only
-xhsctl qf users --choice -1 --limit 20         # Qianfan read-only
-xhsctl audit list --limit 20                   # local write audit
-xhsctl db backup --out backup.db               # db restore backup.db --yes
-
-# ── Creator publishing & assets ────────────────────────────────
-xhsctl creator login                           # QR; or creator login --phone ...
-xhsctl creator status && xhsctl creator notes --limit 20
-xhsctl creator topics "露营"                   # topic search
-xhsctl asset add a.png --tags cover            # asset library (auto cover from video)
-xhsctl asset scan ./assets --recursive --tags cover
-xhsctl creator publish --from-topic 1 --images a.png          # pull from topic and link it
-xhsctl creator publish --title "Video" --desc "Body" --video demo.mp4
-xhsctl creator history --limit 20
-xhsctl creator retry <history_id> --yes        # retry reusing uploaded fileIds
-
-# ── Engagement, DMs & live (read-only) ─────────────────────────
-xhsctl notify mentions --limit 20              # mentions/likes/connections/unread/inbox
-xhsctl comments "<share link/short index>" --md comments.md
-xhsctl im chats --limit 50                     # chats/history/unread/following/inbox
-xhsctl live categories && xhsctl live room <room_id>
-xhsctl live listen <room_id> --seconds 30      # bounded read-only event stats (no messages sent)
-xhsctl im send <user_id> --content "hello" --yes  # write: single-shot + human confirmation
-
-# ── MCP ────────────────────────────────────────────────────────
-xhsctl mcp                                     # stdio
-xhsctl mcp --http 127.0.0.1:8765               # Streamable HTTP (--token optional on loopback only)
-xhsctl mcp --http 0.0.0.0:8765 --token "$(openssl rand -hex 24)"
-xhsctl skill install                           # install all 8 modules + local blank profile template
-```
-
-</details>
-
-> Publishing defaults to a dry-run preview; `--privacy` defaults to `0` (public; `1` means self-only and emits a `privacy_warning` that it will get no distribution). A failed 7-item checklist blocks `--yes`.
+> **Live-verified status**: M0–M10 complete; verified on a real account for PC QR login, official redcaptcha QR risk recovery, `me` / `user` / `search`, Creator QR login, official Creator profile/stats/per-note metrics/note-detail, and single image-text publish. See [docs/live-test.md](docs/live-test.md) (Chinese).
 
 ---
 
-<a id="commands"></a>
-## Command map
+<a id="agents"></a>
+## Works With Your AI Agent
 
-| Scenario | Commands |
+`xhsctl` speaks both **stdio MCP** and **Streamable HTTP MCP**. Run `xhsctl mcp install --client auto` to detect installed clients and merge config safely (with automatic backups):
+
+| Claude Code | Claude Desktop | OpenAI Codex | Cursor |
+|:---:|:---:|:---:|:---:|
+| <img src="./docs/assets/agents/claude.svg" width="40" alt="Claude Code"><br>**Claude Code**<br><sub>one-shot `mcp install`</sub> | <img src="./docs/assets/agents/claude.svg" width="40" alt="Claude Desktop"><br>**Claude Desktop**<br><sub>one-shot `mcp install`</sub> | <img src="./docs/assets/agents/openai.svg" width="40" alt="OpenAI Codex"><br>**OpenAI Codex**<br><sub>one-shot `mcp install`</sub> | <img src="./docs/assets/agents/cursor.svg" width="40" alt="Cursor"><br>**Cursor**<br><sub>one-shot `mcp install`</sub> |
+| <img src="./docs/assets/agents/gemini.svg" width="40" alt="Gemini CLI"><br>**Gemini CLI**<br><sub>one-shot `mcp install`</sub> | <img src="./docs/assets/agents/zcode.png" width="40" alt="ZCode"><br>**ZCode**<br><sub>stdio MCP</sub> | <img src="./docs/assets/agents/opencode.svg" width="40" alt="OpenCode"><br>**OpenCode**<br><sub>stdio MCP</sub> | <img src="./docs/assets/agents/mcp.svg" width="40" alt="Any MCP Client"><br>**Any MCP Client**<br><sub>stdio / HTTP MCP</sub> |
+
+---
+
+<a id="comparison"></a>
+## Why xhsctl?
+
+> Direct comparison against mainstream alternatives (full breakdown in [docs/comparison.md](docs/comparison.md)). Legend: ✅ native · ◐ partial · — not provided
+
+| Capability | **xhsctl** | OpenCLI | xiaohongshu-mcp | Spider_XHS | xiaohongshu-cli |
+|---|:---:|:---:|:---:|:---:|:---:|
+| Pure Rust single binary (no Python / Node / Docker / browser) | ✅ | — | — | — | — |
+| CLI + stdio MCP + Streamable HTTP MCP | ✅ | ◐ | ◐ | — | ◐ |
+| Creator analytics (overview / per-note CTR / audience portrait) | ✅ (direct API) | ✅ (browser) | — | ◐ | ◐ |
+| Local operations layer (SQLite tracking / calendar / benchmarks / audit) | ✅ | — | — | — | — |
+| Cross-process rate limit / daily budget / 461 human gate / audit | ✅ | ◐ | — | — | ◐ |
+| Creator image &amp; video publish (7-item check + `fileIds` retry) | ✅ | ✅ | ✅ | ✅ | ◐ |
+| Auto-engagement writes (comment / follow / bulk DM) | — (compliance) | ✅ | ◐ | ✅ | ✅ |
+
+**Choosing a tool:** multi-site browser automation → OpenCLI; protocol/signing study → Spider_XHS / xhshow; **single-binary Rust + browserless direct API + Creator analytics + CLI/MCP + local ops &amp; compliance guardrails** → **xhsctl**.
+
+---
+
+<a id="features"></a>
+## Architecture &amp; Capabilities
+
+```text
+Research & Discovery   search / research / discover / benchmark / pgy / qf
+         │
+         ▼
+Local SQLite Assets    topic calendar · benchmarks · media assets · time series · 4-state audit
+         │
+         ▼
+Publish & Review       creator publish (7-check dry-run → --yes) → creator stats / note-detail → HTML/XLSX
+```
+
+| Area | Highlights |
 |---|---|
-| Login/status | `login` · `logout` · `status` · `doctor` · `config show` · `completions` |
-| Research | `search` · `note` · `comments` · `sub-comments` · `user` · `feed` · `research` · `discover` · `benchmark` · `collect` · `download` |
-| Operations/review | `track` · `report` · `export` · `overview` · `topic` · `db` · `audit` |
-| Publish/assets | `creator` (login/status/me/profile/stats/note-detail/notes --with-metrics/topics/publish/history/retry) · `asset` |
-| Engagement/competitors | `notify` · `im` · `live` · `pgy` · `qf` |
-| Risk/integrations | `risk` (status/verify/clear) · `mcp` · `skill` · `ask` (optional OpenCLI browser bridge) · `ext` |
+| **Protocol &amp; Signing** | Three-tier MNS, `x-s` (webSsk x5/x6/x7), `x-s-common`, `b1`, `profileData`, `x-rap-param`, SSK handshake, Creator upload signatures &amp; `XYW_`; embedded QuickJS for `websectiga` / `_dsf`; **194 KAT vectors** + `b1` chain verified in CI |
+| **Creator Analytics &amp; Publishing** | `creator profile / stats / notes --with-metrics / note-detail` via direct API; image &amp; video publish (MP4 parsing + OpenH264 cover extraction + 7-item checklist + `creator retry` reusing uploaded `fileIds`) |
+| **Agent Context Controls** | 49 read-only MCP tools with fetch-time `limit` + `truncated` flag, dot-path `fields` projection, `summary=true` presets, and flat `rows` views to keep LLM token usage low |
+| **Local Ops &amp; Exports** | `track` (single / `--file` / `--all --stale-hours`), `report` (velocity, inflection, period-over-period delta, HTML/XLSX), `overview --md`, `topic calendar`, `collect --no-detail --xlsx`, watermark-free `download` |
+| **CLI Ergonomics** | `--format auto|json|table` (pipe-safe `BrokenPipe` handling), short indices (`note 1`), full share-text &amp; `xhslink.com` short-link parsing, `completions` for 5 shells |
 
-Every command supports `--format auto|json|table`: readable tables in a terminal, and a JSON envelope `{ok, schema_version, data, error, meta}` when piped.
+<details>
+<summary><b>Expand: full CLI command map &amp; exit codes</b></summary>
 
-| Exit code | Meaning | Exit code | Meaning |
-|---|---|---|---|
-| 0 | success | 5 | not found |
-| 1 | generic error | 6 | risk verification (human) |
-| 2 | usage error | 7 | protocol drift |
-| 3 | not logged in | 8 | write blocked |
-| 4 | rate limited | | |
+| Area | Commands |
+|---|---|
+| Auth / Health | `login` · `logout` · `status [--verify]` · `doctor` · `config show` · `completions` |
+| Research / Collect | `search` · `note` · `comments` · `sub-comments` · `user` · `feed` · `research` · `discover` · `benchmark` · `collect` · `download` |
+| Ops / Review | `track` · `report` · `export` · `overview` · `topic` · `db` · `audit` |
+| Creator / Assets | `creator` (`login/status/me/profile/stats/note-detail/notes/topics/publish/history/retry`) · `asset` |
+| Inbox / Market | `notify` · `im` · `live` · `pgy` · `qf` |
+| Risk / Integrations | `risk` (`status/verify/clear`) · `mcp` · `skill` · `ask` · `ext` |
+
+**Exit codes**: `0` ok · `1` error · `2` usage · `3` not logged in · `4` rate limited · `5` not found · `6` risk verification (human) · `7` protocol drift · `8` write blocked.
+
+</details>
+
+<details>
+<summary><b>Expand: optional coexistence with OpenCLI (read-only bridge &amp; reverse adapter)</b></summary>
+
+`xhsctl` composes with [OpenCLI](https://github.com/jackwener/OpenCLI) without ever making Node/Chrome a core dependency:
+
+```bash
+# Direction A: whitelisted read-only bridge from xhsctl to OpenCLI (writes refused)
+xhsctl ext status
+xhsctl ask "上海露营需要注意什么？" --timeout 90 --source-limit 10
+
+# Direction B: register xhsctl as an OpenCLI site (7 browserless API commands)
+ln -s "$(pwd)/integrations/opencli/xhsctl" ~/.opencli/clis/xhsctl
+opencli adapter check xhsctl
+opencli xhsctl creator-stats --period seven
+```
+
+See [integrations/opencli/README.md](integrations/opencli/README.md).
+
+</details>
 
 ---
 
 <a id="mcp"></a>
-## MCP tools (49, read-only)
+## MCP Server &amp; Modular Skills
 
-Six groups: status/self-check, search & discovery, notes & users, research & operations, notifications & creator, engagement & competitors. List/query tools support `limit` / `fields` / `summary` as needed; write operations (likes, comments, follows, DMs, publish submission, Pugongying invites) are **deliberately not exposed over MCP**.
-
-Beyond tools, the server also offers **4 workflow prompts** and **10 local resources** (for clients with prompts/resources support):
-
-- **Prompts**: `xhs-research-brief` (keyword research brief), `xhs-weekly-review` (N-day data review), `xhs-publish-check` (pre-publish checklist), `xhs-account-audit` (account audit) — one-click expandable workflow templates (Chinese).
-- **Resources**: `xhsctl://guide`, `xhsctl://operations`, `xhsctl://research`, `xhsctl://strategy`, `xhsctl://voice`, `xhsctl://visual`, `xhsctl://publishing`, `xhsctl://review`, `xhsctl://status`, and `xhsctl://doctor`. Operational modules are independently readable to keep task context focused.
+- **49 read-only MCP tools**: writes (likes, comments, follows, DMs, publishing, invites) are **intentionally excluded** from MCP to prevent unintended agent side effects.
+- **4 workflow prompts**: `xhs-research-brief` · `xhs-weekly-review` · `xhs-publish-check` · `xhs-account-audit`.
+- **10 local resources**: `xhsctl://guide`, `operations`, `research`, `strategy`, `voice`, `visual`, `publishing`, `review`, `status`, `doctor`.
+- **8 decoupled Agent Skills** (`xhsctl skill install`): separates tooling from research, strategy, voice, visual, publishing, and review; generates a local-only `$XHSCTL_HOME/operator-profile.template.md` so personal account data never enters git.
 
 <details>
-<summary><b>All 49 read-only tools</b></summary>
+<summary><b>Expand: all 49 read-only MCP tools</b></summary>
 
-- Basics: `xhs_status` · `xhs_doctor` · `xhs_risk_status` · `xhs_get_me` · `xhs_download_note`
-- Search & discovery: `xhs_search_notes` · `xhs_search_users` · `xhs_search_suggest` · `xhs_search_filter` · `xhs_get_trending` · `xhs_search_onebox` · `xhs_get_feed_channels` · `xhs_get_user_board`
-- Notes & users: `xhs_get_note` · `xhs_get_note_comments` · `xhs_comment_analysis` · `xhs_get_user` · `xhs_get_user_notes` · `xhs_get_user_likes` · `xhs_get_user_collects` · `xhs_get_feed`
-- Research & operations: `xhs_research` · `xhs_list_tracked` · `xhs_report` · `xhs_audit_list` · `xhs_list_topics` · `xhs_topic_calendar` · `xhs_list_benchmarks` · `xhs_list_assets` · `xhs_list_publish_history` · `xhs_analyze_user` · `xhs_publish_preview`
-- Notifications & creator: `xhs_get_notifications` · `xhs_get_notifications_detail` · `xhs_get_inbox` · `xhs_get_creator_me` · `xhs_get_creator_profile` · `xhs_get_creator_stats` · `xhs_get_creator_note_detail` · `xhs_get_creator_notes_metrics` · `xhs_get_creator_notes` · `xhs_get_creator_topics`
-- Engagement & competitors: `xhs_live_categories` · `xhs_live_room` · `xhs_im_chats` · `xhs_im_history` · `xhs_pgy_users` · `xhs_pgy_user_detail` · `xhs_qf_users`
+- **Core**: `xhs_status` · `xhs_doctor` · `xhs_risk_status` · `xhs_get_me` · `xhs_download_note`
+- **Search &amp; Discovery**: `xhs_search_notes` · `xhs_search_users` · `xhs_search_suggest` · `xhs_search_filter` · `xhs_get_trending` · `xhs_search_onebox` · `xhs_get_feed_channels` · `xhs_get_user_board`
+- **Notes &amp; Users**: `xhs_get_note` · `xhs_get_note_comments` · `xhs_comment_analysis` · `xhs_get_user` · `xhs_get_user_notes` · `xhs_get_user_likes` · `xhs_get_user_collects` · `xhs_get_feed`
+- **Research &amp; Ops**: `xhs_research` · `xhs_list_tracked` · `xhs_report` · `xhs_audit_list` · `xhs_list_topics` · `xhs_topic_calendar` · `xhs_list_benchmarks` · `xhs_list_assets` · `xhs_list_publish_history` · `xhs_analyze_user` · `xhs_publish_preview`
+- **Notifications &amp; Creator**: `xhs_get_notifications` · `xhs_get_notifications_detail` · `xhs_get_inbox` · `xhs_get_creator_me` · `xhs_get_creator_profile` · `xhs_get_creator_stats` · `xhs_get_creator_note_detail` · `xhs_get_creator_notes_metrics` · `xhs_get_creator_notes` · `xhs_get_creator_topics`
+- **Inbox &amp; Competitors**: `xhs_live_categories` · `xhs_live_room` · `xhs_im_chats` · `xhs_im_history` · `xhs_pgy_users` · `xhs_pgy_user_detail` · `xhs_qf_users`
 
 </details>
 
 ---
 
-<a id="optional-services"></a>
-## Optional third-party services
-
-> These are independent commercial services — not xhsctl dependencies and outside its non-commercial license. The author may earn a commission from referral links. xhsctl never calls them automatically and never falls back to them on 461/471. Evaluate data handling and platform compliance yourself.
-
-### EveryInfra (Xiaohongshu public-data REST / MCP)
-
-[![EveryInfra API (optional · affiliate)](https://img.shields.io/badge/EveryInfra-Optional%20API%20%C2%B7%20Affiliate-2ea44f?style=flat-square)](https://everyinfra.com/claim/xhsctl)
-
-- Structured JSON for Xiaohongshu public pages (23 read-only endpoints; core capability from ~$5.56 per 1k calls; video transcripts, Pugongying content square priced differently; failed synchronous calls are not billed — see official terms).
-- Uses its own API key and prepaid balance; no local Xiaohongshu cookies required. MCP endpoint `https://api.everyinfra.com/mcp/all`, REST entry `POST https://api.everyinfra.com/api/v1/social`.
-- Optional entry: [everyinfra.com/claim/xhsctl](https://everyinfra.com/claim/xhsctl) (first top-up +10%, up to $10; the author may earn a commission).
-- Reminder: never send API keys, local cookies, or sensitive queries to third parties; verify their data sourcing and platform compliance yourself.
-
----
-
 <a id="safety"></a>
-## Data & account safety
+## Data, Security &amp; Compliance Boundaries
 
-### On-disk locations (`~/.xhsctl/`, override with `XHSCTL_HOME`)
+### 1. Local Storage (`~/.xhsctl/`, Unix `0700` dir · atomic `0600` files)
 
 | File | Contents | Mode |
 |---|---|---|
-| `session.json` | PC session (cookies / localStorage / dsl / user_id) | 0600 |
-| `creator_session.json` | Creator session (incl. dsl / ds_program) | 0600 |
-| `risk.json` | risk pause/recovery state (461/471) | 0600 |
-| `budget.json` | requests used today (cross-process budget) | 0600 |
-| `xhsctl.db` | tracked notes, engagement time series, audit, topics, benchmarks, assets, publish history | 0600 |
-| `index.json` | last listing index (`note 1` / `comments 1` / `sub-comments 1 <cid>`) | 0600 |
-| `covers/` | asset-library video cover cache (JPEG) | — |
+| `session.json` / `creator_session.json` | PC &amp; Creator session state | `0600` |
+| `risk.json` / `budget.json` | 461/471 risk history &amp; cross-process daily budget | `0600` |
+| `xhsctl.db` | Tracked notes, time series, topics, benchmarks, assets, publish history, audit log | `0600` |
+| `index.json` / `search_sessions.json` | Short-index cache &amp; search session cache | `0600` |
 
-### Multiple accounts / workspace isolation (manual)
+> Designed for a **single account** (no account farms, proxy pools, or anti-linking; isolate workspaces manually via `XHSCTL_HOME`). HTTP MCP binds loopback by default, rejects non-loopback browser `Origin` headers (anti-CSRF/DNS-rebinding), caps request bodies at 1 MiB, and requires a ≥16-char constant-time verified `--token` off-loopback.
 
-`xhsctl` is designed for **one account**: no account farms, auto-switching, proxy pools, fingerprint rotation, or automated engagement. If you personally need local data for multiple accounts (study/research), isolate them with `XHSCTL_HOME` (session, risk, budget, database, index, and publish history never mix):
+### 2. Handling 461 / 471 in Three Steps
 
-```bash
-XHSCTL_HOME=~/.xhsctl-new xhsctl login
-XHSCTL_HOME=~/.xhsctl-new xhsctl status
-XHSCTL_HOME=~/.xhsctl-new xhsctl creator login
-```
+1. Any 461/471 halts immediately with exit code **6** and writes `risk.json`; subsequent commands are blocked locally (no retries, no bypass).
+2. Run `xhsctl risk verify --qr` (or `--qr-out verify.svg`) and confirm in the official Xiaohongshu app — automatically resumes at halved rate (`0.5 rps`).
+3. If verified externally, run `xhsctl risk clear` and verify with a single `xhsctl me`.
 
-- One account per workspace; never copy account A's cookies into account B.
-- Multiple accounts on one device/IP can still be linked by the platform; xhsctl does **no anti-linking** and promises nothing about "absolute account safety".
-- Safe habits: official app QR confirmation; single account at low frequency; no bulk follow/like/comment/DM; no duplicate reposting.
+### 3. Honest Limitations &amp; Engineering Quality
 
-### 461/471 in three steps
+- Built on unofficial interfaces; protocol longevity is not guaranteed. `live listen`, `--sign-format xyw`, Pugongying/Qianfan reads, and Creator video publishing are mock-verified so far; all core read/analytics/image-publish paths are live-verified ([docs/live-test.md](docs/live-test.md)).
+- `unsafe_code = "deny"` (zero unsafe), `clippy::pedantic -D warnings`, offline 194-vector KAT + `b1` chain in CI; see [docs/code-review.md](docs/code-review.md) and [docs/benchmark.md](docs/benchmark.md).
 
-1. The command exits with code **6**, writing `~/.xhsctl/risk.json` (with `verifyuuid` / `verifytype`); subsequent commands are blocked locally — no retries, no bypass.
-2. Run `xhsctl risk verify --qr` to render the official redcaptcha QR code, scan it with the official app and confirm on your phone (automatically lifts the pause and halves the rate limit on success).
-3. If needed, `xhsctl risk clear` to reset manually; then a single low-frequency `xhsctl me` to confirm recovery before resuming read-only work.
-
-> `note` / `comments` / `sub-comments` / `track` / `download` / `collect note` and the MCP note tools accept share links, full share text, `xhslink.com` short links, and explicit `--xsec-token` / `--xsec-source`; short-link requests count against the rate limit and daily budget and honor the risk guard.
-
----
-
-<a id="roadmap"></a>
-## Status & roadmap
-
-**Done (2026-12-24)**
-
-- M0–M10: signing/session/protocol, PC reads, Creator login and image/video publishing, IM/live, Pugongying/Qianfan reads, 49 read-only MCP tools, operations data layer, rate limiting/budget/audit/risk guardrails.
-- Real-account verification: PC QR login, official redcaptcha QR recovery, `me` / `user notes` / `search`, Creator QR login and single image-text publish.
-
-**Next**
-
-- Safe browser-cookie import and workspace session TTL hints;
-- safe refresh of expired `xsec_token` (461/471 still halts);
-- raw comment export (CSV/XLSX);
-- aligning 6-dimension filters and channel aliases across `research` / `collect search` / MCP;
-- more real-account verification: `live listen`, `--sign-format xyw`, Pugongying/Qianfan reads, Creator video publishing.
-
----
-
-## Known limitations
-
-- Built on unofficial reverse-engineered interfaces; no promise the protocol stays valid. You may hit 461/471 verification or account risk — respect platform rules, go slow.
-- Real-account coverage is in [docs/live-test.md](docs/live-test.md); unverified capabilities rest on mock tests, and the docs invent no data.
-- The 194 KAT vectors depend on external vector files (`spikes/sign/vectors/`) and are `#[ignore]`d by default; CI runs `cargo fmt` / `clippy` / `cargo test --workspace`.
-- Single-account tool; no account farms; no automatic browser cookie extraction (use `login --cookie` to import).
-- `~/.xhsctl/` sessions, `risk.json`, and `xhsctl.db` contain sensitive data (0600) — never commit or share them.
-
----
-
-## Development
+<details>
+<summary><b>Expand: development &amp; verification commands</b></summary>
 
 ```bash
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --locked
 
-# 194 KAT byte-exact signatures + b1 chain comparison (keystreams ship in-repo in sign/data — fully offline; CI runs these too)
+# Offline byte-exact verification: 194 KAT vectors + b1 login chain
 XHSCTL_KAT_VECTORS=$PWD/spikes/sign/vectors/core_vectors.json \
 XHSCTL_KAT_KEYSTREAMS=$PWD/crates/xhsctl-core/src/sign/data \
 XHSCTL_RAP_VECTORS=$PWD/spikes/sign/vectors/rap_vectors.json \
@@ -498,24 +255,27 @@ XHSCTL_B1_CHAIN_VECTORS=$PWD/spikes/sign/vectors/b1_chain.json \
 cargo test -p xhsctl-core --lib pc_login_chain -- --ignored
 ```
 
-- Tests: unit / integration / CLI / MCP mock end-to-end / KAT / b1 chain comparison (the last two run in CI).
-- Dependencies: wreq, rmcp, rquickjs, rusqlite, openh264, jpeg-encoder, qrcode, clap_complete, toml_edit, and more.
+</details>
+
+---
+
+<a id="optional-services"></a>
+## Optional Third-Party Integrations
+
+> Independent commercial services — not xhsctl dependencies and outside its non-commercial license. The author may earn referral commissions. xhsctl never calls them automatically or falls back to them on 461/471.
+
+- **EveryInfra (Xiaohongshu Public-Data REST / MCP)** [![EveryInfra](https://img.shields.io/badge/EveryInfra-Optional%20API%20%C2%B7%20Affiliate-2ea44f?style=flat-square)](https://everyinfra.com/claim/xhsctl) — 23 read-only endpoints with independent API keys (no local cookies needed); optional entry [everyinfra.com/claim/xhsctl](https://everyinfra.com/claim/xhsctl) (+10% on first top-up, up to $10; never send local cookies to third parties).
 
 ---
 
 <a id="community"></a>
 ## Community
 
-**WeChat group: `xhsctl · AI Agent 与小红书实战群`**
-
-Topics: xhsctl install/usage/MCP wiring/protocol & signing questions, AI agents and open-source tooling, compliant Xiaohongshu operations and data reviews.
-Not welcome: gray-market activity, engagement pods, proxy pools/captcha bypass, spam ads, off-site funneling.
-
-**How to join:** scan the group QR code below; or start with [Issues](https://github.com/kabishou11/xhsctl/issues).
+**WeChat Group: `xhsctl · AI Agent 与小红书实战群`** — setup, MCP/Skill workflows, signing &amp; compliant analytics (no gray-market activity, engagement pods, proxy pools, captcha bypass, or spam).
 
 <div align="center">
-  <img src="./docs/assets/community-qr.png" width="280" alt="xhsctl community WeChat QR code">
-  <p><sub>The group QR code is valid until 2026-12-31; if expired, please open an <a href="https://github.com/kabishou11/xhsctl/issues">Issue</a> to nudge the author for a new one.</sub></p>
+  <img src="./docs/assets/community-qr.png" width="260" alt="xhsctl community WeChat QR code">
+  <p><sub>Valid until 2026-12-31; if expired, open an <a href="https://github.com/kabishou11/xhsctl/issues">Issue</a> to request a fresh QR code.</sub></p>
 </div>
 
 ---
@@ -523,16 +283,14 @@ Not welcome: gray-market activity, engagement pods, proxy pools/captcha bypass, 
 <a id="sponsor"></a>
 ## Sponsor
 
-If xhsctl helps you, a ⭐ **Star / Watch**, an **Issue / PR**, or a small tip for the author's next milk tea are all appreciated (entirely optional):
+If `xhsctl` saves you time, a ⭐ **Star**, an **Issue / PR**, or a voluntary milk tea tip is always appreciated:
 
 <div align="center">
-  <img src="./docs/assets/donate-alipay.jpg" width="300" alt="Alipay tip QR code">
+  <img src="./docs/assets/donate-alipay.jpg" width="260" alt="Alipay tip QR code">
   &nbsp;&nbsp;&nbsp;
-  <img src="./docs/assets/donate-wechat.jpg" width="300" alt="WeChat Pay tip QR code">
-  <p><sub>Alipay &nbsp;·&nbsp; WeChat Pay</sub></p>
+  <img src="./docs/assets/donate-wechat.jpg" width="260" alt="WeChat Pay tip QR code">
+  <p><sub>Alipay &nbsp;·&nbsp; WeChat Pay (strictly voluntary; does not affect features or licensing)</sub></p>
 </div>
-
-> Tips are voluntary only; sponsorship never changes features or licensing. This project is non-commercial study-ware — no paid services, no revenue promises.
 
 ---
 
@@ -540,23 +298,18 @@ If xhsctl helps you, a ⭐ **Star / Watch**, an **Issue / PR**, or a small tip f
 ## Star History
 
 <a href="https://www.star-history.com/?type=date&repos=kabishou11%2Fxhsctl">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=kabishou11/xhsctl&type=date&theme=dark&legend=top-left" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=kabishou11/xhsctl&type=date&legend=top-left" />
-   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=kabishou11/xhsctl&type=date&legend=top-left" />
- </picture>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=kabishou11/xhsctl&type=date&theme=dark&legend=top-left" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=kabishou11/xhsctl&type=date&legend=top-left" />
+    <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=kabishou11/xhsctl&type=date&legend=top-left" />
+  </picture>
 </a>
 
 ---
 
-## License
+## License, Compliance &amp; Acknowledgments
 
-**This project is for study, technical research, and personal non-commercial use only; commercial use is prohibited** (same stance as upstream cv-cat/Spider_XHS). Full terms in [LICENSE](LICENSE).
-
-## Compliance statement
-
-- This is an unofficial tool with no affiliation with Xiaohongshu.
-- Read and follow Xiaohongshu's user agreement and community guidelines before use. Xiaohongshu explicitly prohibits publishing content via technical means, simulating human interaction in comments and DMs, and having AI operate accounts.
-- Therefore xhsctl ships no unattended automation: every write is a single, human-confirmed, audited action.
-- 461/471 risk verification only pauses for a human; it is never bypassed.
-- Any account restriction or ban resulting from use of this project is the user's responsibility.
+- **License**: **Study, technical research, and personal non-commercial use only; commercial use is prohibited** (see [LICENSE](LICENSE)).
+- **Compliance**: Unofficial tool unaffiliated with Xiaohongshu. Ships no unattended automation, simulated engagement, account farms, or captcha bypass; every write is single-shot, human-confirmed, and audited. Users are solely responsible for platform compliance.
+- **Acknowledgments**: Built upon protocol behavior research and engineering inspiration from [cv-cat/Spider_XHS](https://github.com/cv-cat/Spider_XHS), [Cloxl/xhshow](https://github.com/cloxl/xhshow) (MIT), [jackwener/xiaohongshu-cli](https://github.com/jackwener/xiaohongshu-cli) (Apache-2.0), [jackwener/OpenCLI](https://github.com/jackwener/OpenCLI) (Apache-2.0), OpenH264 (BSD-2-Clause), and jpeg-encoder (MIT).
+- **More docs**: [Architecture](docs/architecture.md) · [Comparison](docs/comparison.md) · [Compliance](docs/compliance.md) · [Parity](docs/parity.md) · [Live Tests](docs/live-test.md) · [Benchmarks](docs/benchmark.md) · [Code Review](docs/code-review.md) · [Agent Skills](skills/README.md)

@@ -23,7 +23,7 @@
 
     <text x="36" y="362" fill="#FF6B7E">$</text>
     <text x="58" y="362" fill="#E6EDF3">xhsctl mcp install --client auto</text>
-    <text x="58" y="390" fill="#7FD48A">✓ 49 个只读工具 · 4 prompts / 4 resources · Agent 配置已写入（先备份）</text>
+    <text x="58" y="390" fill="#7FD48A">✓ 49 个只读工具 · 4 prompts / 10 resources · Agent 配置已写入（先备份）</text>
 
     <text x="36" y="442" fill="#FF6B7E">$</text>
     <text x="58" y="442" fill="#E6EDF3">xhsctl mcp</text>

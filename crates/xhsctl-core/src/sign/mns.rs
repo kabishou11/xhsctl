@@ -10,7 +10,7 @@
 
 use base64::Engine as _;
 
-use crate::sign::encoding::{ALPHABET_MNS, ALPHABET_MNS_0101, custom_b58, custom_b64};
+use crate::sign::encoding::{ALPHABET_MNS, ALPHABET_MNS_0101, custom_b58, custom_b64_into};
 use crate::sign::hash::{dsf, md5};
 
 /// 签名档位。
@@ -192,21 +192,22 @@ pub fn pack_plaintext(input: &MnsInput<'_>) -> Result<Vec<u8>, MnsError> {
     };
     let md5_url = input.md5_url.unwrap_or_else(|| md5(input.api.as_bytes()));
 
-    // 设备签名：DS 未就绪时直接用 md5(api)；否则取调用方给的，或用静态哈希算
-    let mut raw_ds_sig: Vec<u8> = if input.device_tag == "nop" {
-        md5_url.to_vec()
+    // 设备签名：DS 未就绪时直接用 md5(api)；否则取调用方给的，或用静态哈希算（全栈分配，固定 16 字节）
+    let mut raw_ds_sig: [u8; 16] = if input.device_tag == "nop" {
+        md5_url
     } else {
         match input.ds_sig {
             DsSig::Provided(bytes) => {
-                if bytes.len() != 16 {
+                let Ok(fixed): Result<[u8; 16], _> = bytes.try_into() else {
                     return Err(MnsError::DsSigLength(bytes.len()));
-                }
-                bytes.to_vec()
+                };
+                fixed
             }
             DsSig::Static => {
-                let mut material = le64(input.ts).to_vec();
-                material.extend_from_slice(&md5_url);
-                dsf(&material).to_vec()
+                let mut material = [0u8; 24];
+                material[..8].copy_from_slice(&le64(input.ts));
+                material[8..].copy_from_slice(&md5_url);
+                dsf(&material)
             }
         }
     };
@@ -253,6 +254,12 @@ pub fn pack_plaintext(input: &MnsInput<'_>) -> Result<Vec<u8>, MnsError> {
 
 const XXTEA_DELTA: u32 = 1_013_904_243; // 0x3c6e_f372，不是标准的黄金分割常数
 const XXTEA_KEY: &[u8; 16] = b"e6483ca2a1eed5e3";
+const XXTEA_KEY_WORDS: [u32; 4] = [
+    u32::from_le_bytes([XXTEA_KEY[0], XXTEA_KEY[1], XXTEA_KEY[2], XXTEA_KEY[3]]),
+    u32::from_le_bytes([XXTEA_KEY[4], XXTEA_KEY[5], XXTEA_KEY[6], XXTEA_KEY[7]]),
+    u32::from_le_bytes([XXTEA_KEY[8], XXTEA_KEY[9], XXTEA_KEY[10], XXTEA_KEY[11]]),
+    u32::from_le_bytes([XXTEA_KEY[12], XXTEA_KEY[13], XXTEA_KEY[14], XXTEA_KEY[15]]),
+];
 
 fn xxtea_mx(sum: u32, y: u32, z: u32, p: usize, e: usize, key: &[u32; 4]) -> u32 {
     ((z >> 5) ^ (y << 2)).wrapping_add((y >> 3) ^ (z << 4))
@@ -304,27 +311,20 @@ fn from_words_le(words: &[u32]) -> Vec<u8> {
     out
 }
 
-fn xxtea_key_words() -> [u32; 4] {
-    let words = to_words_le(XXTEA_KEY, false);
-    [words[0], words[1], words[2], words[3]]
-}
-
 /// `0201` 档的加密：明文带上长度字一起过 XXTEA，得到 148 字节。
 #[must_use]
 pub fn encrypt_0201(plain: &[u8]) -> Vec<u8> {
     let mut words = to_words_le(plain, true);
-    xxtea_encrypt(&mut words, &xxtea_key_words());
+    xxtea_encrypt(&mut words, &XXTEA_KEY_WORDS);
     from_words_le(&words)
 }
 
 // ---------- 统一入口 ----------
 
-fn xor_with_keystream(plain: &[u8], keystream: &[u8]) -> Vec<u8> {
-    plain
-        .iter()
-        .enumerate()
-        .map(|(index, &byte)| byte ^ keystream.get(index).copied().unwrap_or(0))
-        .collect()
+fn xor_in_place(plain: &mut [u8], keystream: &[u8]) {
+    for (byte, &key) in plain.iter_mut().zip(keystream) {
+        *byte ^= key;
+    }
 }
 
 /// 按档位签名，返回带前缀的完整字符串。
@@ -333,7 +333,7 @@ pub fn sign_tier(
     tier: Tier,
     keystreams: &Keystreams,
 ) -> Result<String, MnsError> {
-    let plain = pack_plaintext(input)?;
+    let mut plain = pack_plaintext(input)?;
     Ok(match tier {
         Tier::T0101 => {
             if plain.len() > keystreams.mns_0101.len() {
@@ -342,25 +342,30 @@ pub fn sign_tier(
                     plain.len(),
                 ));
             }
-            format!(
-                "{}{}",
-                Tier::T0101.prefix(),
-                custom_b58(
-                    &xor_with_keystream(&plain, &keystreams.mns_0101),
-                    ALPHABET_MNS_0101
-                )
-            )
+            xor_in_place(&mut plain, &keystreams.mns_0101);
+            let encoded = custom_b58(&plain, ALPHABET_MNS_0101);
+            let prefix = Tier::T0101.prefix();
+            let mut out = String::with_capacity(prefix.len() + encoded.len());
+            out.push_str(prefix);
+            out.push_str(&encoded);
+            out
         }
-        Tier::T0201 => format!(
-            "{}{}",
-            Tier::T0201.prefix(),
-            custom_b64(&encrypt_0201(&plain), ALPHABET_MNS)
-        ),
-        Tier::T0301 => format!(
-            "{}{}",
-            Tier::T0301.prefix(),
-            custom_b64(&xor_with_keystream(&plain, &keystreams.main), ALPHABET_MNS)
-        ),
+        Tier::T0201 => {
+            let cipher = encrypt_0201(&plain);
+            let prefix = Tier::T0201.prefix();
+            let mut out = String::with_capacity(prefix.len() + cipher.len().div_ceil(3) * 4);
+            out.push_str(prefix);
+            custom_b64_into(&cipher, ALPHABET_MNS, &mut out);
+            out
+        }
+        Tier::T0301 => {
+            xor_in_place(&mut plain, &keystreams.main);
+            let prefix = Tier::T0301.prefix();
+            let mut out = String::with_capacity(prefix.len() + plain.len().div_ceil(3) * 4);
+            out.push_str(prefix);
+            custom_b64_into(&plain, ALPHABET_MNS, &mut out);
+            out
+        }
     })
 }
 
@@ -453,7 +458,7 @@ mod tests {
 
     #[test]
     fn xxtea_roundtrip_with_matching_decrypt() {
-        let key = xxtea_key_words();
+        let key = XXTEA_KEY_WORDS;
         let plain: Vec<u32> = (0..37u32)
             .map(|index| index.wrapping_mul(0x9e37_79b9))
             .collect();

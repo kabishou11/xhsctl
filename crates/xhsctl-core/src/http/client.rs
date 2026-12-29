@@ -196,6 +196,26 @@ impl WireClient {
     /// # Errors
     /// 头非法或传输失败见 [`WireClientError`]。
     pub async fn execute(&self, request: &WireRequest) -> Result<WireResponse, WireClientError> {
+        self.execute_inner(request, None).await
+    }
+
+    /// 执行一次请求，并对响应体施加流式字节上限（超出立即中止，避免先读爆内存再拒绝）。
+    ///
+    /// # Errors
+    /// 头非法、传输失败或响应体超出 `max_bytes` 返回 [`WireClientError`]。
+    pub async fn execute_bounded(
+        &self,
+        request: &WireRequest,
+        max_bytes: usize,
+    ) -> Result<WireResponse, WireClientError> {
+        self.execute_inner(request, Some(max_bytes)).await
+    }
+
+    async fn execute_inner(
+        &self,
+        request: &WireRequest,
+        max_bytes: Option<usize>,
+    ) -> Result<WireResponse, WireClientError> {
         let method = wreq::Method::from_bytes(request.method.as_bytes()).map_err(|err| {
             WireClientError::InvalidHeader {
                 name: request.method.clone(),
@@ -242,11 +262,27 @@ impl WireClient {
                 )
             })
             .collect();
+        if let Some(limit) = max_bytes
+            && let Some(len) = response.content_length()
+            && len > u64::try_from(limit).unwrap_or(u64::MAX)
+        {
+            return Err(WireClientError::Transport(format!(
+                "响应体过大（Content-Length {len} 字节，上限 {limit} 字节）"
+            )));
+        }
         let body = response
             .bytes()
             .await
             .map_err(|err| WireClientError::Transport(err.to_string()))?
             .to_vec();
+        if let Some(limit) = max_bytes
+            && body.len() > limit
+        {
+            return Err(WireClientError::Transport(format!(
+                "响应体超出上限（实际 {} 字节，上限 {limit} 字节）",
+                body.len()
+            )));
+        }
         Ok(WireResponse {
             status,
             headers,

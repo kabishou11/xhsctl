@@ -79,68 +79,87 @@ pub fn ordered_wire_headers(
     strict: bool,
     optional: &[&str],
 ) -> Result<Vec<(String, String)>, WireHeaderError> {
-    // 1) 收集值（忽略 authority）。头名都是 ASCII，用免分配的忽略大小写比较。
-    let mut values: Vec<(String, String)> = headers
-        .iter()
-        .filter(|(name, _)| !name.eq_ignore_ascii_case("authority"))
-        .cloned()
-        .collect();
-    let lookup = |values: &[(String, String)], name: &str| -> Option<String> {
+    // 1) 借用输入头（忽略 authority 与显式 cookie，后者统一由 `cookies` 覆盖），避免无谓深拷贝。
+    let cookie_value = if cookies.is_empty() {
+        String::new()
+    } else {
+        cookie_header(&parse_cookie_kv(cookies))
+    };
+
+    let mut values: Vec<(&str, &str)> = Vec::with_capacity(headers.len() + 2);
+    let mut has_accept_encoding = false;
+    for (name, value) in headers {
+        if name.eq_ignore_ascii_case("authority") || name.eq_ignore_ascii_case("cookie") {
+            continue;
+        }
+        if name.eq_ignore_ascii_case("accept-encoding") {
+            has_accept_encoding = true;
+        }
+        values.push((name.as_str(), value.as_str()));
+    }
+    // 2) 缺省补 accept-encoding
+    if !has_accept_encoding {
+        values.push(("accept-encoding", accept_encoding));
+    }
+    // 3) 非空 Cookie 注入
+    if !cookie_value.is_empty() {
+        values.push(("cookie", cookie_value.as_str()));
+    }
+
+    let lookup = |name: &str| -> Option<&str> {
         values
             .iter()
             .find(|(key, _)| key.eq_ignore_ascii_case(name))
-            .map(|(_, value)| value.clone())
+            .map(|(_, value)| *value)
     };
     let in_optional = |name: &str| optional.iter().any(|item| item.eq_ignore_ascii_case(name));
     let in_order = |name: &str| order.iter().any(|item| item.eq_ignore_ascii_case(name));
 
-    // 2) 缺省补 accept-encoding
-    if lookup(&values, "accept-encoding").is_none() {
-        values.push(("accept-encoding".to_owned(), accept_encoding.to_owned()));
-    }
-
-    // 3) Cookie 覆盖或删除
-    let cookie_map = parse_cookie_kv(cookies);
-    let cookie_value = cookie_header(&cookie_map);
-    values.retain(|(name, _)| !name.eq_ignore_ascii_case("cookie"));
-    if !cookie_value.is_empty() {
-        values.push(("cookie".to_owned(), cookie_value));
-    }
-
-    // 5/6) 契约检查（仅在报错路径构造 missing / unexpected 文案）
-    let missing: Vec<String> = order
+    // 5/6) 契约检查：热路径零分配，只在发现缺失或多余头时构造报错集合
+    let has_missing = order
         .iter()
-        .filter(|name| lookup(&values, name).is_none() && !in_optional(name))
-        .map(|name| name.to_ascii_lowercase())
-        .collect();
-    if !missing.is_empty() || strict {
+        .any(|name| lookup(name).is_none() && !in_optional(name));
+    let has_unexpected = strict
+        && values
+            .iter()
+            .any(|(name, _)| !in_order(name) && !in_optional(name));
+    if has_missing || has_unexpected {
+        let missing: Vec<String> = order
+            .iter()
+            .filter(|name| lookup(name).is_none() && !in_optional(name))
+            .map(|name| name.to_ascii_lowercase())
+            .collect();
         let mut unexpected: Vec<String> = values
             .iter()
+            .filter(|(name, _)| !in_order(name) && !in_optional(name))
             .map(|(name, _)| name.to_ascii_lowercase())
-            .filter(|name| !in_order(name) && !in_optional(name))
             .collect();
         unexpected.sort();
         unexpected.dedup();
-        if !missing.is_empty() || !unexpected.is_empty() {
-            return Err(WireHeaderError::Drift {
-                missing,
-                unexpected,
-            });
-        }
+        return Err(WireHeaderError::Drift {
+            missing,
+            unexpected,
+        });
     }
 
-    // 8) 按表输出
+    // 8) 按表输出（表项均小写 ASCII，直接 clone 值一次）
     let mut result: Vec<(String, String)> = Vec::with_capacity(values.len());
     for name in order {
-        if let Some(value) = lookup(&values, name) {
-            result.push((name.to_ascii_lowercase(), value));
+        if let Some(value) = lookup(name) {
+            let key = if name.bytes().any(|byte| byte.is_ascii_uppercase()) {
+                name.to_ascii_lowercase()
+            } else {
+                (*name).to_owned()
+            };
+            result.push((key, value.to_owned()));
         }
     }
-    // 9) 可选项若不在表里则按插入序追加
-    for (name, value) in &values {
-        let lower = name.to_ascii_lowercase();
-        if in_optional(&lower) && !in_order(&lower) {
-            result.push((lower, value.clone()));
+    // 9) 可选项若不在表里则按插入序追加（空 optional 跳过整轮扫描）
+    if !optional.is_empty() {
+        for (name, value) in &values {
+            if in_optional(name) && !in_order(name) {
+                result.push((name.to_ascii_lowercase(), (*value).to_owned()));
+            }
         }
     }
     Ok(result)

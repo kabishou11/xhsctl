@@ -274,7 +274,7 @@ fn bench_b1_and_profile() -> Vec<(&'static str, BenchResult)> {
         exact_fields: None,
     };
     let profile_us = bench("profileData (build+encode)", 500, || {
-        let fields = build_profile_fields(&template, &options).expect("profile fields");
+        let fields = build_profile_fields(template, &options).expect("profile fields");
         encode_profile_data(&fields)
     });
     vec![

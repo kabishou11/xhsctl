@@ -3,7 +3,7 @@
 //! 生成链是“字段表 → JSON → 标准 Base64 → DES-ECB（固定密钥、零填充）→ 小写十六进制”。
 //! 算法与模板分离：字段模板由调用方提供，本模块只做确定性的装配与编码。
 
-use std::fmt::Write as _;
+use std::sync::LazyLock;
 
 use base64::Engine as _;
 use cipher::{BlockEncrypt, KeyInit};
@@ -96,23 +96,34 @@ impl ProfileTemplate {
 
     /// 内嵌的 PC `webProfile` 模板（来自上游 `xhs_pc/js/reference_profile.json`
     /// 的 `webProfile` 节点，数据文件 `data/pc_web_profile.json`）。
+    ///
+    /// 返回 `&'static` 共享引用，避免每次登录重复解析内嵌 JSON。
     #[must_use]
-    pub fn embedded_pc() -> Self {
-        let text = include_str!("data/pc_web_profile.json");
-        let value: Value = serde_json::from_str(text)
-            .unwrap_or_else(|err| panic!("内嵌 webProfile 模板损坏: {err}"));
-        Self::from_web_profile(&value).unwrap_or_else(|| panic!("内嵌 webProfile 模板缺少 fields"))
+    pub fn embedded_pc() -> &'static Self {
+        static EMBEDDED: LazyLock<ProfileTemplate> = LazyLock::new(|| {
+            let text = include_str!("data/pc_web_profile.json");
+            let value: Value = serde_json::from_str(text)
+                .unwrap_or_else(|err| panic!("内嵌 webProfile 模板损坏: {err}"));
+            ProfileTemplate::from_web_profile(&value)
+                .unwrap_or_else(|| panic!("内嵌 webProfile 模板缺少 fields"))
+        });
+        &EMBEDDED
     }
 
     /// 内嵌的 Creator `webProfile` 模板（来自上游 `xhs_creator/js/reference_profile.json`
     /// 的 `webProfile` 节点，数据文件 `data/creator_web_profile.json`）。
+    ///
+    /// 返回 `&'static` 共享引用，避免每次构建重复解析内嵌 JSON。
     #[must_use]
-    pub fn embedded_creator() -> Self {
-        let text = include_str!("data/creator_web_profile.json");
-        let value: Value = serde_json::from_str(text)
-            .unwrap_or_else(|err| panic!("内嵌 Creator webProfile 模板损坏: {err}"));
-        Self::from_web_profile(&value)
-            .unwrap_or_else(|| panic!("内嵌 Creator webProfile 模板缺少 fields"))
+    pub fn embedded_creator() -> &'static Self {
+        static EMBEDDED: LazyLock<ProfileTemplate> = LazyLock::new(|| {
+            let text = include_str!("data/creator_web_profile.json");
+            let value: Value = serde_json::from_str(text)
+                .unwrap_or_else(|err| panic!("内嵌 Creator webProfile 模板损坏: {err}"));
+            ProfileTemplate::from_web_profile(&value)
+                .unwrap_or_else(|| panic!("内嵌 Creator webProfile 模板缺少 fields"))
+        });
+        &EMBEDDED
     }
 }
 
@@ -438,30 +449,36 @@ pub fn build_creator_profile_data(
 /// 把字段表编码成 `profileData`：JSON → Base64 → DES-ECB（零填充）→ 小写十六进制。
 #[must_use]
 pub fn encode_profile_data(fields: &Map<String, Value>) -> String {
-    let serialized = Value::Object(fields.clone()).to_string();
+    // 直接序列化引用，省去 `Value::Object(fields.clone())` 的整树深拷贝
+    let serialized = serde_json::to_string(fields).unwrap_or_default();
     let base64_text = base64::engine::general_purpose::STANDARD.encode(serialized.as_bytes());
     encrypt_des_ecb_zero_padded(base64_text.as_bytes())
 }
 
 /// DES-ECB 加密：补零到 8 字节的倍数（已对齐时不补），输出小写十六进制。
 fn encrypt_des_ecb_zero_padded(data: &[u8]) -> String {
-    let mut padded = data.to_vec();
-    let remainder = padded.len() % 8;
-    if remainder != 0 {
-        padded.extend(std::iter::repeat_n(0u8, 8 - remainder));
-    }
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+
     let cipher = Des::new_from_slice(DES_KEY).expect("8 字节密钥");
-    let mut hex = String::with_capacity(padded.len() * 2);
-    for block in padded.chunks(8) {
-        let mut buffer = [0u8; 8];
-        buffer.copy_from_slice(block);
+    let padded_len = data.len().div_ceil(8) * 8;
+    let mut hex = Vec::with_capacity(padded_len * 2);
+    let mut emit_block = |mut buffer: [u8; 8]| {
         cipher.encrypt_block((&mut buffer).into());
         for byte in buffer {
-            // 写入 String 的格式化不会失败
-            let _ = write!(hex, "{byte:02x}");
+            hex.push(HEX[usize::from(byte >> 4)]);
+            hex.push(HEX[usize::from(byte & 0x0f)]);
         }
+    };
+    let (chunks, rem) = data.as_chunks::<8>();
+    for &block in chunks {
+        emit_block(block);
     }
-    hex
+    if !rem.is_empty() {
+        let mut buffer = [0u8; 8];
+        buffer[..rem.len()].copy_from_slice(rem);
+        emit_block(buffer);
+    }
+    String::from_utf8(hex).expect("十六进制查找表只包含 ASCII")
 }
 
 #[cfg(test)]
@@ -600,7 +617,7 @@ mod creator_tests {
     fn creator_profile_fields_follow_js_template() {
         let template = ProfileTemplate::embedded_creator();
         let fields = build_creator_profile_fields(
-            &template,
+            template,
             &CreatorProfileOptions {
                 timestamp_ms: 1_760_000_001_234,
                 document_cookie: "a1=x; loadts=1",
@@ -638,7 +655,7 @@ mod creator_tests {
     fn creator_profile_rejects_unknown_override() {
         let template = ProfileTemplate::embedded_creator();
         let error = build_creator_profile_fields(
-            &template,
+            template,
             &CreatorProfileOptions {
                 timestamp_ms: 1,
                 document_cookie: "",

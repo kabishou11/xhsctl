@@ -12,10 +12,9 @@ pub const ALPHABET_MNS: &[u8; 64] =
 pub const ALPHABET_MNS_0101: &[u8; 58] =
     b"NOPQRStuvwxWXYZabcyz012DEFTKLMdefghijkl4563GHIJBC7mnop89+/";
 
-/// 标准 Base64 位布局，字母表可替换，末尾用 `=` 补齐到 4 的倍数。
-#[must_use]
-pub fn custom_b64(bytes: &[u8], alphabet: &[u8; 64]) -> String {
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+/// 标准 Base64 位布局，把结果直接追加到已有的 `String`（省去调用方再 `format!` 拼接前缀）。
+pub fn custom_b64_into(bytes: &[u8], alphabet: &[u8; 64], out: &mut String) {
+    out.reserve(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let a = chunk[0];
         let b = chunk.get(1).copied();
@@ -33,42 +32,65 @@ pub fn custom_b64(bytes: &[u8], alphabet: &[u8; 64]) -> String {
             None => out.push('='),
         }
     }
+}
+
+/// 标准 Base64 位布局，字母表可替换，末尾用 `=` 补齐到 4 的倍数。
+#[must_use]
+pub fn custom_b64(bytes: &[u8], alphabet: &[u8; 64]) -> String {
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    custom_b64_into(bytes, alphabet, &mut out);
     out
 }
 
-/// 大端整数转 Base58：把字节串看成一个 256 进制的大数，反复除以 58。
+/// 大端整数转 Base58：把字节串看成一个 256 进制的大数，按 `58^4` 批量短除。
 ///
 /// 输入的前导零字节每个记为一个 `1`。
 #[must_use]
 pub fn custom_b58(bytes: &[u8], alphabet: &[u8; 58]) -> String {
-    let leading_zeros = bytes.iter().take_while(|&&byte| byte == 0).count();
+    const BASE4: u64 = 58 * 58 * 58 * 58; // 11_316_496，乘以 256 远小于 u64::MAX
 
-    // 去掉前导零后做短除法；148 字节左右的规模用 O(n²) 足够
-    let mut value: Vec<u8> = bytes[leading_zeros..].to_vec();
-    let mut digits: Vec<u8> = Vec::new();
-    while !value.is_empty() {
-        let mut remainder: u32 = 0;
-        for slot in &mut value {
-            let current = remainder * 256 + u32::from(*slot);
-            *slot = u8::try_from(current / 58).unwrap_or(u8::MAX);
-            remainder = current % 58;
-        }
-        digits.push(u8::try_from(remainder).unwrap_or(u8::MAX));
-        let nonzero = value
-            .iter()
-            .position(|&byte| byte != 0)
-            .unwrap_or(value.len());
-        value.drain(..nonzero);
+    let leading_zeros = bytes.iter().take_while(|&&byte| byte == 0).count();
+    let tail = &bytes[leading_zeros..];
+    if tail.is_empty() {
+        return "1".repeat(leading_zeros);
     }
-    digits.reverse();
+
+    // 用游标 `start` 代替 `drain(..)` 消除每轮 memmove；每轮除以 58^4 一次产出 4 位，
+    // 把短除轮数压缩到原来的 1/4。
+    let mut value = tail.to_vec();
+    let mut start = 0usize;
+    let mut digits: Vec<u8> = Vec::with_capacity(tail.len() * 138 / 100 + 4);
+    while start < value.len() {
+        let mut remainder: u64 = 0;
+        for slot in &mut value[start..] {
+            let current = (remainder << 8) | u64::from(*slot);
+            *slot = u8::try_from(current / BASE4).unwrap_or(u8::MAX);
+            remainder = current % BASE4;
+        }
+        while start < value.len() && value[start] == 0 {
+            start += 1;
+        }
+        let mut rem = u32::try_from(remainder).unwrap_or(u32::MAX);
+        if start < value.len() {
+            // 商仍非零：低位组必须补满 4 位（含组内前导 0）
+            for _ in 0..4 {
+                digits.push(u8::try_from(rem % 58).unwrap_or(u8::MAX));
+                rem /= 58;
+            }
+        } else {
+            // 最后一组（最高位）：只输出非零有效位
+            while rem > 0 {
+                digits.push(u8::try_from(rem % 58).unwrap_or(u8::MAX));
+                rem /= 58;
+            }
+        }
+    }
 
     let mut out = String::with_capacity(leading_zeros + digits.len());
     out.extend(std::iter::repeat_n('1', leading_zeros));
-    out.extend(
-        digits
-            .iter()
-            .map(|&digit| alphabet[usize::from(digit)] as char),
-    );
+    for &digit in digits.iter().rev() {
+        out.push(alphabet[usize::from(digit)] as char);
+    }
     out
 }
 

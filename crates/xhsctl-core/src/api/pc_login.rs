@@ -607,7 +607,7 @@ impl PcLoginClient {
             fields_overrides: Vec::new(),
             exact_fields: None,
         };
-        let fields = build_profile_fields(&template, &options)
+        let fields = build_profile_fields(template, &options)
             .map_err(|err| PcLoginError::BadResponse(format!("profileData 装配失败: {err}")))?;
         Ok(encode_profile_data(&fields))
     }

@@ -37,12 +37,27 @@ pub fn app_dir_from(xhsctl_home: Option<&str>, home: Option<&str>) -> PathBuf {
 
 /// 原子写私有文件：先写同目录临时文件（Unix 创建即 0600），再 rename 覆盖目标。
 ///
-/// 避免 `fs::write` + 事后 chmod 的暴露窗口，也避免进程中断留下半截 JSON。
+/// 避免 `fs::write` + 事后 chmod 的暴露窗口，也避免进程中断留下半截 JSON；
+/// 新建的父目录在 Unix 上使用 0700，防止同机其他用户列举私有目录。
 fn write_private(path: &Path, text: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|err| format!("创建目录失败: {err}"))?;
+        create_private_dir(parent).map_err(|err| format!("创建目录失败: {err}"))?;
     }
     write_private_bytes(path, text.as_bytes())
+}
+
+#[cfg(unix)]
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt as _;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+}
+
+#[cfg(not(unix))]
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)
 }
 
 /// 读取私有 JSON 文件：缺失返回 `Ok(None)`，错误文案按 `{file_label}` 组装。

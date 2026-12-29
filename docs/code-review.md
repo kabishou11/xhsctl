@@ -162,7 +162,7 @@
 
 | 项 | 说明 |
 |---|---|
-| `api/pc.rs`（3,178 行）、`api/creator.rs`（2,718 行）、`src/main.rs`（8,519 行）、`src/mcp.rs`（2,165 行）偏长 | 40+ 方法/150 个顶层函数/45+ 个工具集中定义；建议下一阶段按域拆成 `cli/{auth,research,creator,track,export,format}.rs` 等模块（纯重排不影响行为） |
+| `api/pc.rs`（3,178 行）、`api/creator.rs`（2,718 行）、`src/mcp.rs`（2,165 行）偏长 | `src/main.rs` 已拆分为 `src/cli/{args,output,auth,browse,analytics,collect,creator,engage,install}.rs`（主入口 8,519 → 616 行）；后续可按同样方式拆分 `api/pc.rs` 与 `mcp.rs` |
 | `profileData` 的 `build_profile_fields` 仍深拷贝 84 字段模板 `Map` | 仅登录链低频调用；已缓存模板并消除 `encode_profile_data` 克隆，剩余拷贝属低优先级 |
 | `WireClient::execute_bounded` 受 `--locked` 约束未开启 `wreq/stream` | 已先校验 `Content-Length` + 后验体积上限；若未来更新依赖可启用 `wreq/stream` 做真流式分块中止 |
 | `live listen` 依赖会话里的 `RWP_LOGIN_TOKEN` | 无令牌时给出重新扫码登录提示；真实直播间事件尚未实测（等待账号风控恢复） |
